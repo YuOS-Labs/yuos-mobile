@@ -1,0 +1,79 @@
+{
+  "expo": {
+    "name": "Yu",
+    "slug": "yuos-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "scheme": "yuos",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.yuos.mobile",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Yu uses the microphone when you choose voice input.",
+        "NSSpeechRecognitionUsageDescription": "Yu converts your speech to text when you use voice input.",
+        "NSCameraUsageDescription": "Yu uses the camera to scan your computer's pairing code and to take photos you attach to a chat.",
+        "NSPhotoLibraryUsageDescription": "Yu uses only the photos you choose to attach to a chat.",
+        "NSFaceIDUsageDescription": "Yu uses Face ID to unlock the app when you enable app lock.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#ffffff"
+      },
+      "package": "app.yuos.mobile",
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA"
+      ],
+      "softwareKeyboardLayoutMode": "resize",
+      "edgeToEdgeEnabled": true,
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-sqlite",
+      "expo-secure-store",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/icon.png",
+          "color": "#ffffff"
+        }
+      ],
+      "expo-web-browser",
+      "expo-dev-client",
+      "expo-speech-recognition",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Yu uses only the photos you choose to attach to a chat.",
+          "savePhotosPermission": "Yu saves images from your computer only when you ask.",
+          "isAccessMediaLocationEnabled": false
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Yu uses the camera to scan your computer's pairing code."
+        }
+      ]
+    ],
+    "extra": {
+      "router": {}
+    }
+  }
+}

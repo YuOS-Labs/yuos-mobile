@@ -1,0 +1,237 @@
+/**
+ * Client for the Yu agent web server running on the paired computer
+ * (`yu agent serve`).
+ */
+import { savePairing, type Pairing } from './tokenStorage';
+
+const TOKEN_TTL_SECONDS = 60 * 60;
+const TOKEN_REFRESH_MARGIN_MS = 60_000;
+
+let pairing: Pairing | null = null;
+
+export function setPairing(next: Pairing | null) {
+  pairing = next;
+}
+
+export function getPairingState(): Pairing | null {
+  return pairing;
+}
+
+export function normalizeBaseUrl(url: string): string {
+  let value = url.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(value)) value = `http://${value}`;
+  return value;
+}
+
+async function errorFromResponse(resp: Response): Promise<Error> {
+  const text = await resp.text().catch(() => '');
+  try {
+    const body = JSON.parse(text);
+    if (body?.error) return new Error(String(body.error));
+  } catch { /* not JSON */ }
+  return new Error(text || `Request failed (${resp.status})`);
+}
+
+/** Exchange the computer's pairing code for a short-lived access token. */
+export async function exchangeToken(baseUrl: string, code: string): Promise<Pairing> {
+  const resp = await fetch(`${baseUrl}/api/auth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bootstrap ${code}` },
+    body: JSON.stringify({ ttl_seconds: TOKEN_TTL_SECONDS }),
+  });
+  if (resp.status === 401 || resp.status === 403) throw new Error('Invalid pairing code');
+  if (!resp.ok) throw await errorFromResponse(resp);
+  const data = await resp.json();
+  return { baseUrl, code, token: data.access_token, expiresAt: data.expires_at * 1000 };
+}
+
+let refreshPromise: Promise<Pairing> | null = null;
+
+async function refreshToken(): Promise<Pairing> {
+  if (!pairing) throw new Error('Not connected to a computer');
+  if (!refreshPromise) {
+    const { baseUrl, code } = pairing;
+    refreshPromise = exchangeToken(baseUrl, code)
+      .then(async (next) => {
+        pairing = next;
+        await savePairing(next);
+        return next;
+      })
+      .finally(() => { refreshPromise = null; });
+  }
+  return refreshPromise;
+}
+
+/** Base URL and a valid bearer token, refreshing the token when it is about to expire. */
+export async function getAccess(forceRefresh = false): Promise<{ baseUrl: string; token: string }> {
+  if (!pairing) throw new Error('Not connected to a computer');
+  let current = pairing;
+  if (forceRefresh || !current.token || !current.expiresAt || current.expiresAt - TOKEN_REFRESH_MARGIN_MS < Date.now()) {
+    current = await refreshToken();
+  }
+  return { baseUrl: current.baseUrl, token: current.token! };
+}
+
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const send = async (forceRefresh: boolean) => {
+    const { baseUrl, token } = await getAccess(forceRefresh);
+    return fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init.headers as Record<string, string>),
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  };
+  let resp = await send(false);
+  if (resp.status === 401) resp = await send(true);
+  if (!resp.ok) throw await errorFromResponse(resp);
+  const text = await resp.text();
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+function post<T>(path: string, body: unknown = {}): Promise<T> {
+  return request<T>(path, { method: 'POST', body: JSON.stringify(body) });
+}
+
+// ── Computer ──────────────────────────────────────────────────────────────
+
+export interface ComputerMeta {
+  hostname: string;
+  model: string;
+  provider: string;
+  version: string;
+  started_at: number;
+  ui?: { title?: string; subtitle?: string };
+}
+
+export function getMeta() {
+  return request<ComputerMeta>('/api/meta');
+}
+
+// ── Sessions ─────────────────────────────────────────────────────────────
+
+export interface SessionSummary {
+  id: string;
+  title?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  archived?: boolean;
+  deleted?: boolean;
+}
+
+export interface HistoryMessage {
+  id: number | string;
+  role: 'user' | 'assistant';
+  text: string;
+  ts_ms: number;
+  task_id?: string | null;
+  tool_calls?: Array<{ id?: string; name?: string }>;
+}
+
+export function listSessions() {
+  return request<{ n: number; sessions: SessionSummary[] }>('/api/sessions');
+}
+
+export function getSessionHistory(sessionId: string) {
+  return request<{ messages: HistoryMessage[] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/history`,
+  );
+}
+
+// ── Agent tasks ──────────────────────────────────────────────────────────
+
+export interface AgentTask {
+  id: string;
+  session_id: string;
+  status: string;
+  title: string;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  error?: string | null;
+}
+
+export function listTasks() {
+  return request<{ n: number; tasks: AgentTask[] }>('/api/tasks');
+}
+
+export function stopTask(id: string) {
+  return post(`/api/tasks/${encodeURIComponent(id)}/stop`);
+}
+
+// ── Notifications ────────────────────────────────────────────────────────
+
+export interface YuNotification {
+  id: string;
+  title?: string | null;
+  body: string;
+  kind: string;
+  severity: string;
+  state: string;
+  created_at_ms: number;
+  session_id?: string | null;
+  task_id?: string | null;
+}
+
+export function getNotifications() {
+  return request<{ cursor: number; notifications: YuNotification[] }>('/api/notifications');
+}
+
+export function markAllNotificationsRead() {
+  return post('/api/notifications/read-all');
+}
+
+// ── Apps ─────────────────────────────────────────────────────────────────
+
+const appViews = new Map<string, string>();
+
+async function openApp(appId: string): Promise<string> {
+  const resp = await post<{ status: string; view_id?: string; error?: string }>(
+    `/api/apps/${appId}/open`,
+  );
+  if (resp.status !== 'ready' || !resp.view_id) {
+    throw new Error(
+      resp.status === 'review_required'
+        ? `Open the ${appId} app on your computer to approve it first.`
+        : resp.error || `Could not open the ${appId} app`,
+    );
+  }
+  appViews.set(appId, resp.view_id);
+  return resp.view_id;
+}
+
+/** Call a tool of an installed App and return the JSON payload of its result. */
+export async function appCall<T>(appId: string, tool: string, args: Record<string, unknown> = {}): Promise<T> {
+  const call = async (viewId: string) => {
+    const resp = await post<{ result: { content?: Array<{ type: string; text?: string }>; isError?: boolean } }>(
+      `/api/apps/${appId}/call`,
+      { view_id: viewId, tool, arguments: args },
+    );
+    const text = resp.result?.content?.find((c) => c.type === 'text')?.text ?? '';
+    let data: any = {};
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (resp.result?.isError) throw new Error(text || 'App call failed');
+    }
+    if (resp.result?.isError || data?.error) throw new Error(String(data?.error ?? text));
+    return data as T;
+  };
+  const cached = appViews.get(appId);
+  if (cached) {
+    try {
+      return await call(cached);
+    } catch (err) {
+      // The view may have expired with the server or the token; reopen once.
+      appViews.delete(appId);
+      if (!(err instanceof Error) || !/view|Web App/i.test(err.message)) throw err;
+    }
+  }
+  return call(await openApp(appId));
+}
+
+export function resetAppViews() {
+  appViews.clear();
+}

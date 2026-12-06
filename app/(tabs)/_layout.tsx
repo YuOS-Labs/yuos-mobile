@@ -1,0 +1,37 @@
+import { useEffect } from 'react';
+import { View } from 'react-native';
+import { Tabs } from 'expo-router';
+import { useCalendarStore } from '../../stores/calendarStore';
+import { refreshTodayData } from '../../hooks/today/useTodayData';
+import { ToastContainer } from '../../components/ui/Toast';
+import { GlassTabBar } from '../../components/layout/GlassTabBar';
+
+export default function AppLayout() {
+  const events = useCalendarStore((s) => s.events);
+  const todayStr = new Date().toDateString();
+  const todayBadgeCount = events.filter((e) => new Date(e.start_at).toDateString() === todayStr).length;
+
+  // Prefetch Today data shortly after launch so the chat history request goes first.
+  useEffect(() => {
+    const timer = setTimeout(() => { refreshTodayData(); }, 150);
+    return () => clearTimeout(timer);
+  }, []);
+
+  return (
+    <View style={{ flex: 1 }}>
+      <ToastContainer />
+      <Tabs
+        screenOptions={{
+          headerShown: false,
+          lazy: true,
+          tabBarStyle: { position: 'absolute', borderTopWidth: 0 },
+        }}
+        tabBar={(props) => <GlassTabBar {...props} badge={todayBadgeCount} />}
+      >
+        <Tabs.Screen name="index" options={{ title: 'Chat' }} />
+        <Tabs.Screen name="today" options={{ title: 'Today' }} />
+        <Tabs.Screen name="settings" options={{ title: 'Me' }} />
+      </Tabs>
+    </View>
+  );
+}

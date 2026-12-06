@@ -1,0 +1,283 @@
+import { memo } from 'react';
+import { View, Text, Pressable, type ViewProps } from 'react-native';
+import { Icon, type IconName } from './Icon';
+import * as Haptics from 'expo-haptics';
+import { useThemeColors } from '../../hooks/useThemeColors';
+
+/**
+ * primitives.
+ *
+ * The design has no cards. A screen is a white page where hierarchy comes
+ * from three things only: an uppercase section label, a hairline between
+ * rows, and whitespace. Everything here exists so screens don't have to
+ * re-derive those three rules.
+ *
+ * Content aligns to a single 26px gutter (`px-gutter`). The floating tab
+ * pill and the chat composer use a 16px inset instead so their edges line
+ * up with each other; that is the only intentional exception.
+ */
+
+/** The big left-aligned name of a screen. Pairs with `ScreenHeader`. */
+export function ScreenTitle({ children }: { children: React.ReactNode }) {
+  return (
+    <Text className="text-screen text-ink-primary dark:text-dark-ink-primary">
+      {children}
+    </Text>
+  );
+}
+
+/**
+ * Top of a root screen: title on the left, bare icon buttons on the right.
+ * No bottom border — the first hairline in the content does that job.
+ */
+export function ScreenHeader({
+  title,
+  actions,
+  leading,
+  compact,
+}: {
+  title: string;
+  actions?: React.ReactNode;
+  leading?: React.ReactNode;
+  /** Chat uses a smaller inline title so the Live Talk key sits beside it. */
+  compact?: boolean;
+}) {
+  return (
+    <View
+      className={`flex-row px-gutter pb-3 ${compact ? 'items-center gap-2.5 pt-1.5' : 'items-end pt-1.5'}`}
+    >
+      {leading}
+      <View className="flex-1 min-w-0">
+        <Text
+          className={`${compact ? 'text-screen-sm' : 'text-screen'} text-ink-primary dark:text-dark-ink-primary`}
+        >
+          {title}
+        </Text>
+      </View>
+      {actions ? <View className="flex-row items-center gap-1">{actions}</View> : null}
+    </View>
+  );
+}
+
+/** Back header for a pushed screen. Title is inline, not a display size. */
+export function BackHeader({
+  title,
+  onBack,
+  actions,
+}: {
+  title: string;
+  onBack: () => void;
+  actions?: React.ReactNode;
+}) {
+  return (
+    <View className="flex-row items-center gap-2 px-gutter pb-2.5 pt-0.5">
+      <IconButton icon="arrow_back" onPress={onBack} label="Go back" />
+      <Text className="flex-1 text-[17px] font-semibold tracking-[-0.02em] text-ink-primary dark:text-dark-ink-primary">
+        {title}
+      </Text>
+      {actions}
+    </View>
+  );
+}
+
+/**
+ * A bare icon button. Deliberately has no border or fill — on a white page
+ * an outlined circle would be the only box left in the UI.
+ */
+export const IconButton = memo(function IconButton({
+  icon,
+  onPress,
+  label,
+  size = 22,
+  tint,
+}: {
+  icon: IconName;
+  onPress?: () => void;
+  label: string;
+  size?: number;
+  tint?: string;
+}) {
+  const colors = useThemeColors();
+  return (
+    <Pressable
+      onPress={onPress}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      className="h-9 w-9 items-center justify-center active:opacity-50"
+    >
+      <Icon name={icon} size={size} color={tint ?? colors.ink.secondary} />
+    </Pressable>
+  );
+});
+
+/**
+ * Uppercase micro-label that opens a section, underlined by a faint rule.
+ * This rule is what replaces the top edge of a card.
+ */
+export function SectionLabel({
+  children,
+  first,
+}: {
+  children: React.ReactNode;
+  /** Drops the extra top margin when the label is the first thing on a page. */
+  first?: boolean;
+}) {
+  return (
+    <Text
+      className={`${first ? 'mt-3' : 'mt-7'} mb-2 border-b border-glass-hairline-soft px-gutter pb-[7px] text-label uppercase text-glass-label dark:border-dark-glass-hairline-soft dark:text-dark-glass-label`}
+    >
+      {children}
+    </Text>
+  );
+}
+
+/** Full-bleed hairline between two rows, inset to the page gutter. */
+export function Hairline() {
+  return (
+    <View
+      testID="quiet-hairline"
+      className="mx-gutter h-px bg-glass-hairline dark:bg-dark-glass-hairline"
+    />
+  );
+}
+
+/**
+ * A borderless list row: bare icon, title, optional subtitle, chevron.
+ *
+ * The icon has no tinted background chip. On a card UI that chip separated
+ * the icon from the surface; with no card there is nothing to separate it
+ * from, and the chips read as clutter.
+ */
+export function ListRow({
+  icon,
+  iconColor,
+  title,
+  subtitle,
+  onPress,
+  right,
+  destructive,
+  strokeIcon,
+}: {
+  /** Optional when `strokeIcon` supplies the leading slot instead. */
+  icon?: IconName;
+  iconColor?: string;
+  title: string;
+  subtitle?: string;
+  onPress?: () => void;
+  right?: React.ReactNode;
+  destructive?: boolean;
+  /** Renders the leading slot from a custom node instead of an icon name. */
+  strokeIcon?: React.ReactNode;
+}) {
+  const colors = useThemeColors();
+  const tint = destructive ? colors.status.error : (iconColor ?? colors.ink.secondary);
+
+  return (
+    <Pressable
+      onPress={() => {
+        if (!onPress) return;
+        Haptics.selectionAsync();
+        onPress();
+      }}
+      disabled={!onPress}
+      accessibilityRole={onPress ? 'button' : undefined}
+      accessibilityLabel={title}
+      className="min-h-[54px] flex-row items-center gap-3 px-gutter py-[13px] active:opacity-55"
+    >
+      <View className="h-[26px] w-[26px] items-center justify-center">
+        {strokeIcon ?? (icon ? <Icon name={icon} size={21} color={tint} /> : null)}
+      </View>
+      <View className="min-w-0 flex-1">
+        <Text
+          className={`text-row ${destructive ? 'text-status-error' : 'text-ink-primary dark:text-dark-ink-primary'}`}
+          numberOfLines={1}
+        >
+          {title}
+        </Text>
+        {subtitle ? (
+          <Text
+            className="mt-0.5 text-row-sub text-ink-tertiary dark:text-dark-ink-tertiary"
+            numberOfLines={1}
+          >
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
+      {right !== undefined ? (
+        right
+      ) : onPress ? (
+        <Icon name="chevron_right" size={18} color={colors.ink.muted} />
+      ) : null}
+    </Pressable>
+  );
+}
+
+/**
+ * Renders rows with a hairline between them — never above the first or
+ * below the last, so a section never ends in a stray line.
+ */
+export function RowGroup({ children, ...rest }: ViewProps) {
+  const rows = Array.isArray(children) ? children.filter(Boolean) : [children];
+  return (
+    <View {...rest}>
+      {rows.map((row, i) => (
+        <View key={i}>
+          {i > 0 ? <Hairline /> : null}
+          {row}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** Small status pill. `tone` picks the semantic color, not a shape. */
+export function Pill({
+  children,
+  tone = 'neutral',
+  icon,
+}: {
+  children: React.ReactNode;
+  tone?: 'neutral' | 'brand' | 'success' | 'warning';
+  icon?: IconName;
+}) {
+  const colors = useThemeColors();
+  const map = {
+    neutral: { bg: colors.glass.fill, fg: colors.ink.secondary },
+    brand: { bg: colors.glass.brandSoft, fg: colors.glass.brandInk },
+    success: { bg: 'rgba(5,150,105,0.12)', fg: '#047857' },
+    warning: { bg: 'rgba(217,119,6,0.14)', fg: '#B45309' },
+  } as const;
+  const { bg, fg } = map[tone];
+
+  return (
+    <View
+      className="flex-row items-center gap-1 rounded-full px-2 py-[3px]"
+      style={{ backgroundColor: bg }}
+    >
+      {icon ? <Icon name={icon} size={12} color={fg} /> : null}
+      <Text className="text-[10.5px] font-semibold" style={{ color: fg }}>
+        {children}
+      </Text>
+    </View>
+  );
+}
+
+/** Thin meter. Used for XP, connection progress and package tracking. */
+export function Meter({ value, tint }: { value: number; tint?: string }) {
+  const colors = useThemeColors();
+  return (
+    <View
+      className="h-1 overflow-hidden rounded-full"
+      style={{ backgroundColor: colors.glass.track }}
+    >
+      <View
+        className="h-full rounded-full"
+        style={{
+          width: `${Math.max(0, Math.min(1, value)) * 100}%`,
+          backgroundColor: tint ?? colors.primary[500],
+        }}
+      />
+    </View>
+  );
+}

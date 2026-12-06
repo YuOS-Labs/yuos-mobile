@@ -1,0 +1,186 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Override Expo's body overflow:hidden so normal pages can scroll */
+body {
+  overflow: auto !important;
+  font-family: 'Google Sans Flex', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Hide scrollbar */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Legacy: dot pattern background used by marketing/auth pages */
+@layer utilities {
+  .dot-pattern {
+    background-color: theme('colors.surface.DEFAULT');
+    background-image: radial-gradient(theme('colors.surface.pattern') 1.5px, transparent 1.5px);
+    background-size: 40px 40px;
+  }
+
+  .font-editorial {
+    font-family: 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+    font-weight: 500;
+    letter-spacing: -0.015em;
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .text-pretty {
+    text-wrap: pretty;
+  }
+}
+
+/* Animations */
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-10px); }
+}
+
+.animate-float {
+  animation: float 6s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
+@keyframes message-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-shimmer {
+  animation: shimmer 1.5s ease-in-out infinite;
+}
+
+.animate-message-in {
+  animation: message-in 250ms ease-out both;
+}
+
+@keyframes content-fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-content-fade-in {
+  animation: content-fade-in 150ms ease-out;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-toast-in {
+  animation: toast-in 200ms ease-out both;
+}
+
+/* Global focus-visible styles for keyboard navigation (web) */
+@layer base {
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [role="button"]:focus-visible,
+  [role="switch"]:focus-visible {
+    outline: 2px solid theme('colors.primary.600');
+    outline-offset: 2px;
+    box-shadow: 0 0 0 3px rgba(0, 92, 254, 0.15);
+  }
+
+  .dark button:focus-visible,
+  .dark a:focus-visible,
+  .dark input:focus-visible,
+  .dark select:focus-visible,
+  .dark textarea:focus-visible,
+  .dark [role="button"]:focus-visible,
+  .dark [role="switch"]:focus-visible {
+    outline-color: theme('colors.primary.500');
+    box-shadow: 0 0 0 3px rgba(255, 119, 51, 0.2);
+  }
+}
+
+/* Suppress focus ring on chat input */
+.no-focus-ring:focus-visible,
+.dark .no-focus-ring:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* Web sidebar scrollbar (thin, hidden until hover) */
+.sidebar-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 3px;
+}
+.sidebar-scroll:hover::-webkit-scrollbar-thumb {
+  background: theme('colors.border.DEFAULT');
+}
+:is(.dark .sidebar-scroll):hover::-webkit-scrollbar-thumb {
+  background: theme('colors.dark-border.DEFAULT');
+}
+
+/* Sidebar animations */
+@keyframes sidebar-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes sidebar-toggle-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Legacy: neo-brutalism button style used by marketing pages */
+@layer components {
+  .btn-neo {
+    border: 1px solid theme('colors.border.neo');
+    box-shadow: 2px 2px 0px 0px theme('colors.border.neo');
+    transition: all 0.2s;
+  }
+  .btn-neo:hover {
+    box-shadow: 1px 1px 0px 0px theme('colors.border.neo');
+    transform: translate(1px, 1px);
+  }
+  .btn-neo:disabled {
+    box-shadow: 2px 2px 0px 0px theme('colors.border.neo');
+    transform: none;
+  }
+}
