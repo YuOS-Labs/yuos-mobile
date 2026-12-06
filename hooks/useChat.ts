@@ -248,13 +248,16 @@ export function useChat() {
       }
     };
 
-    const submit = () => {
-      // The computer replays an existing task from its start, so restart the reply.
+    const resetReply = () => {
       if (chunkFlushRef.current) clearTimeout(chunkFlushRef.current);
       chunkFlushRef.current = null;
       chunkBufferRef.current = '';
       task.cursor = 0;
       updateMessage(assistantId, { content: '', toolCalls: [], status: 'streaming' });
+    };
+
+    const submit = () => {
+      resetReply();
       return streamChat(
         { task_id: task.taskId, prompt: task.prompt, session_id: task.sessionId, attachments },
         onEvent,
@@ -266,7 +269,14 @@ export function useChat() {
       for (let attempt = 0; ; attempt++) {
         try {
           if (attempt > 0) await sleep(RECONNECT_DELAY_MS, controller.signal);
-          await (accepted ? attachTask(task.taskId, task.cursor, onEvent, controller.signal) : submit());
+          if (accepted) {
+            // Replaying the durable log from zero avoids gaps or duplicate text
+            // if the connection drops between a progress event and its cursor.
+            resetReply();
+            await attachTask(task.taskId, 0, onEvent, controller.signal);
+          } else {
+            await submit();
+          }
         } catch (err) {
           if (err instanceof HttpError || (err instanceof Error && err.name === 'AbortError')) throw err;
         }
