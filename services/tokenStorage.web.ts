@@ -4,6 +4,7 @@ export type { Pairing };
 
 const PAIRING_KEY = 'yu_pairing';
 const CHAT_SESSION_KEY = 'yu_chat_session';
+const PENDING_TASK_KEY = 'yu_pending_task';
 
 export async function savePairing(pairing: Pairing): Promise<void> {
   localStorage.setItem(PAIRING_KEY, JSON.stringify(pairing));
@@ -17,6 +18,7 @@ export async function getPairing(): Promise<Pairing | null> {
 export async function removePairing(): Promise<void> {
   localStorage.removeItem(PAIRING_KEY);
   localStorage.removeItem(CHAT_SESSION_KEY);
+  localStorage.removeItem(PENDING_TASK_KEY);
 }
 
 export async function saveChatSessionId(id: string | null): Promise<void> {
@@ -26,4 +28,13 @@ export async function saveChatSessionId(id: string | null): Promise<void> {
 
 export async function getChatSessionId(): Promise<string | null> {
   return localStorage.getItem(CHAT_SESSION_KEY);
+}
+
+export async function savePendingTask(id: string | null): Promise<void> {
+  if (id) localStorage.setItem(PENDING_TASK_KEY, id);
+  else localStorage.removeItem(PENDING_TASK_KEY);
+}
+
+export async function getPendingTask(): Promise<string | null> {
+  return localStorage.getItem(PENDING_TASK_KEY);
 }

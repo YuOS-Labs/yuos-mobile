@@ -1,5 +1,5 @@
 /**
- * Streams a chat turn from the Yu agent (`POST /api/chat`, Server-Sent Events).
+ * Streams agent turns from the computer (Server-Sent Events).
  * Uses XMLHttpRequest because fetch streaming is unavailable in React Native.
  */
 import { getAccess } from './api';
@@ -27,16 +27,41 @@ class HttpError extends Error {
   }
 }
 
-export async function streamChat(
+/** The computer could not be reached; a started task keeps running there. */
+export class NetworkError extends Error {
+  constructor() {
+    super('Could not reach your computer');
+  }
+}
+
+export function streamChat(
   req: ChatRequest,
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  return withAuth('/api/chat', { ...req, use_memory: true }, onEvent, signal);
+}
+
+/** Replays a running or finished task from its first event. */
+export function attachTask(
+  taskId: string,
+  onEvent: (event: ChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return withAuth(`/api/tasks/${encodeURIComponent(taskId)}/stream`, { cursor: 0 }, onEvent, signal);
+}
+
+async function withAuth(
+  path: string,
+  body: unknown,
+  onEvent: (event: ChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
   try {
-    await doStream(await getAccess(), req, onEvent, signal);
+    await doStream(await getAccess(), path, body, onEvent, signal);
   } catch (err) {
     if (!(err instanceof HttpError) || err.status !== 401) throw err;
-    await doStream(await getAccess(true), req, onEvent, signal);
+    await doStream(await getAccess(true), path, body, onEvent, signal);
   }
 }
 
@@ -62,13 +87,14 @@ function parseFrames(buffer: string, onEvent: (event: ChatEvent) => void): strin
 
 function doStream(
   access: { baseUrl: string; token: string },
-  req: ChatRequest,
+  path: string,
+  body: unknown,
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${access.baseUrl}/api/chat`);
+    xhr.open('POST', `${access.baseUrl}${path}`);
     xhr.setRequestHeader('Content-Type', 'application/json');
     xhr.setRequestHeader('Accept', 'text/event-stream');
     xhr.setRequestHeader('Authorization', `Bearer ${access.token}`);
@@ -111,7 +137,7 @@ function doStream(
       parseFrames(buffer + '\n\n', onEvent);
       finish();
     };
-    xhr.onerror = () => finish(new Error('Could not reach your computer'));
-    xhr.send(JSON.stringify({ ...req, use_memory: true }));
+    xhr.onerror = () => finish(new NetworkError());
+    xhr.send(JSON.stringify(body));
   });
 }

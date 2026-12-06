@@ -4,9 +4,9 @@ import { useChatStore } from '../stores/chatStore';
 import { useAuthStore } from '../stores/authStore';
 import { useTodoStore } from '../stores/todoStore';
 import { useCalendarStore } from '../stores/calendarStore';
-import { streamChat, type ChatEvent } from '../services/chat';
-import { getSessionHistory, type HistoryMessage } from '../services/api';
-import { getChatSessionId, saveChatSessionId } from '../services/tokenStorage';
+import { streamChat, attachTask, NetworkError, type ChatEvent } from '../services/chat';
+import { getSessionHistory, stopTask, type HistoryMessage } from '../services/api';
+import { getChatSessionId, saveChatSessionId, getPendingTask, savePendingTask } from '../services/tokenStorage';
 import { makeId } from '../lib/utils';
 import { convertAttachments } from '../lib/imageUtils';
 import type { Message, ToolCallStatus, ImageAttachment } from '../types';
@@ -33,6 +33,17 @@ function historyToMessage(m: HistoryMessage): Message {
         }))
       : undefined,
   };
+}
+
+const RECONNECT_DELAY_MS = 3000;
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    if (signal.aborted) return abort();
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => { clearTimeout(timer); abort(); });
+  });
 }
 
 function isConnected(): boolean {
@@ -73,6 +84,7 @@ export function useChat() {
 
   const computerId = useAuthStore((s) => s.computer?.id ?? null);
   const abortRef = useRef<AbortController | null>(null);
+  const taskIdRef = useRef<string | null>(null);
   const queueRef = useRef<QueuedMessage[]>([]);
   const processingRef = useRef(false);
   const processMessageRef = useRef<((text: string, attachments?: ImageAttachment[], skipUserMsg?: boolean) => Promise<boolean>) | undefined>(undefined);
@@ -113,22 +125,15 @@ export function useChat() {
     );
   }, []);
 
-  const processMessage = useCallback(
-    async (text: string, attachments?: ImageAttachment[], skipUserMsg = false): Promise<boolean> => {
-      if (!isConnected()) return false;
+  /**
+   * Shows one agent turn. `open` starts the stream; if the connection drops after
+   * the computer has accepted the task, the phone re-attaches to that same task
+   * instead of sending the message again, so both sides show one consistent turn.
+   */
+  const runTurn = useCallback(
+    async (open: (onEvent: (event: ChatEvent) => void, signal: AbortSignal) => Promise<void>, knownTaskId: string | null): Promise<boolean> => {
       processingRef.current = true;
       setError(null);
-
-      if (!skipUserMsg) {
-        addMessage({
-          id: makeId(),
-          role: 'user',
-          content: text.trim(),
-          timestamp: new Date().toISOString(),
-          status: 'complete',
-          attachments: attachments && attachments.length > 0 ? attachments : undefined,
-        });
-      }
 
       const assistantId = makeId();
       addMessage({
@@ -145,98 +150,114 @@ export function useChat() {
       abortRef.current = controller;
       const startedAt = Date.now();
       const toolNames = new Set<string>();
+      taskIdRef.current = knownTaskId;
 
-      try {
-        const images = attachments && attachments.length > 0
-          ? await convertAttachments(attachments)
-          : [];
-        const sessionId = await getChatSessionId();
+      const onEvent = (event: ChatEvent) => {
+        const d = event.data;
+        switch (event.type) {
+          case 'task':
+            if (d.task_id && d.task_id !== taskIdRef.current) {
+              taskIdRef.current = d.task_id;
+              savePendingTask(d.task_id);
+            }
+            if (d.session_id) saveChatSessionId(d.session_id);
+            break;
 
-        await streamChat(
-          {
-            prompt: text.trim(),
-            session_id: sessionId ?? undefined,
-            attachments: images.map((img, i) => ({
-              name: `image-${i + 1}.${img.media_type.split('/')[1] || 'jpg'}`,
-              media_type: img.media_type,
-              data: img.data,
-            })),
-          },
-          (event: ChatEvent) => {
-            const d = event.data;
-            switch (event.type) {
-              case 'session':
-                if (d.session_id) saveChatSessionId(d.session_id);
-                break;
+          case 'session':
+            if (d.session_id) saveChatSessionId(d.session_id);
+            break;
 
-              case 'text':
-                if (d.delta) {
-                  chunkTargetRef.current = assistantId;
-                  chunkBufferRef.current += d.delta;
-                  if (!chunkFlushRef.current) {
-                    chunkFlushRef.current = setTimeout(flushChunks, 50);
-                  }
-                }
-                break;
-
-              case 'tool_use_start':
-              case 'tool_start':
-              case 'tool_use': {
-                const msg = useChatStore.getState().messages.find((m) => m.id === assistantId);
-                if (!d.name || msg?.toolCalls?.some((tc) => tc.callId === d.id)) break;
-                toolNames.add(d.name);
-                const toolCall: ToolCallStatus = {
-                  toolName: d.name,
-                  callId: d.id,
-                  displayName: getActivityLabel(d.name),
-                  status: 'running',
-                };
-                addToolCall(assistantId, toolCall);
-                break;
-              }
-
-              case 'tool_result':
-                updateToolCall(assistantId, (tc) => tc.callId === d.id, {
-                  status: d.ok === false ? 'failed' : 'completed',
-                  resultPreview: d.error_preview ?? undefined,
-                });
-                break;
-
-              case 'waiting_approval':
-                addToolCall(assistantId, {
-                  toolName: '__approval__',
-                  displayName: 'Waiting for your approval on the computer',
-                  status: 'running',
-                });
-                break;
-
-              case 'warning':
-                if (d.message) setError(d.message);
-                break;
-
-              case 'error':
-                setError(d.error || 'An error occurred');
-                updateMessage(assistantId, { status: 'error' });
-                break;
-
-              case 'done': {
-                if (chunkFlushRef.current) clearTimeout(chunkFlushRef.current);
-                flushChunks();
-                const msg = useChatStore.getState().messages.find((m) => m.id === assistantId);
-                if (!msg?.content && d.answer) updateMessage(assistantId, { content: d.answer });
-                if (d.session_id) saveChatSessionId(d.session_id);
-                updateToolCall(assistantId, (tc) => tc.status === 'running', { status: 'completed' });
-                setExecutionMeta(assistantId, {
-                  durationMs: Date.now() - startedAt,
-                  turns: d.turns,
-                  toolCallsCount: toolNames.size,
-                });
-                break;
+          case 'text':
+            if (d.delta) {
+              chunkTargetRef.current = assistantId;
+              chunkBufferRef.current += d.delta;
+              if (!chunkFlushRef.current) {
+                chunkFlushRef.current = setTimeout(flushChunks, 50);
               }
             }
-          },
-          controller.signal,
-        );
+            break;
+
+          case 'tool_use_start':
+          case 'tool_start':
+          case 'tool_use': {
+            const msg = useChatStore.getState().messages.find((m) => m.id === assistantId);
+            if (!d.name || msg?.toolCalls?.some((tc) => tc.callId === d.id)) break;
+            toolNames.add(d.name);
+            const toolCall: ToolCallStatus = {
+              toolName: d.name,
+              callId: d.id,
+              displayName: getActivityLabel(d.name),
+              status: 'running',
+            };
+            addToolCall(assistantId, toolCall);
+            break;
+          }
+
+          case 'tool_result':
+            updateToolCall(assistantId, (tc) => tc.callId === d.id, {
+              status: d.ok === false ? 'failed' : 'completed',
+              resultPreview: d.error_preview ?? undefined,
+            });
+            break;
+
+          case 'waiting_approval':
+            addToolCall(assistantId, {
+              toolName: '__approval__',
+              displayName: 'Waiting for your approval on the computer',
+              status: 'running',
+            });
+            break;
+
+          case 'warning':
+            if (d.message) setError(d.message);
+            break;
+
+          case 'error':
+            setError(d.error || 'An error occurred');
+            updateMessage(assistantId, { status: 'error' });
+            break;
+
+          case 'done': {
+            if (chunkFlushRef.current) clearTimeout(chunkFlushRef.current);
+            flushChunks();
+            const msg = useChatStore.getState().messages.find((m) => m.id === assistantId);
+            if (!msg?.content && d.answer) updateMessage(assistantId, { content: d.answer });
+            if (d.session_id) saveChatSessionId(d.session_id);
+            updateToolCall(assistantId, (tc) => tc.status === 'running', { status: 'completed' });
+            setExecutionMeta(assistantId, {
+              durationMs: Date.now() - startedAt,
+              turns: d.turns,
+              toolCallsCount: toolNames.size,
+            });
+            break;
+          }
+        }
+      };
+
+      // A re-attached stream replays the task from its first event.
+      const replay = (signal: AbortSignal) => {
+        if (chunkFlushRef.current) clearTimeout(chunkFlushRef.current);
+        chunkFlushRef.current = null;
+        chunkBufferRef.current = '';
+        updateMessage(assistantId, { content: '', toolCalls: [], status: 'streaming' });
+        return attachTask(taskIdRef.current!, onEvent, signal);
+      };
+
+      try {
+        let attempt = () => open(onEvent, controller.signal);
+        for (;;) {
+          try {
+            await attempt();
+            break;
+          } catch (err) {
+            if (!(err instanceof NetworkError) || !taskIdRef.current) throw err;
+            setError('Connection lost. Your computer is still working — reconnecting…');
+            await sleep(RECONNECT_DELAY_MS, controller.signal);
+            attempt = () => replay(controller.signal);
+          }
+        }
+        setError(null);
+        savePendingTask(null);
 
         const finalMsg = useChatStore.getState().messages.find((m) => m.id === assistantId);
         if (finalMsg?.status === 'streaming') updateMessage(assistantId, { status: 'complete' });
@@ -244,6 +265,7 @@ export function useChat() {
         return true;
       } catch (err: unknown) {
         if (err instanceof Error && err.name === 'AbortError') return false;
+        savePendingTask(null);
         setError(err instanceof Error ? err.message : 'Failed to get response');
         updateMessage(assistantId, {
           status: 'error',
@@ -258,11 +280,50 @@ export function useChat() {
         setStreaming(false);
         setActiveAgent(null);
         abortRef.current = null;
+        taskIdRef.current = null;
         processingRef.current = false;
         setTimeout(() => processQueue(), 0);
       }
     },
     [],
+  );
+
+  const processMessage = useCallback(
+    async (text: string, attachments?: ImageAttachment[], skipUserMsg = false): Promise<boolean> => {
+      if (!isConnected()) return false;
+
+      if (!skipUserMsg) {
+        addMessage({
+          id: makeId(),
+          role: 'user',
+          content: text.trim(),
+          timestamp: new Date().toISOString(),
+          status: 'complete',
+          attachments: attachments && attachments.length > 0 ? attachments : undefined,
+        });
+      }
+
+      return runTurn(async (onEvent, signal) => {
+        const images = attachments && attachments.length > 0
+          ? await convertAttachments(attachments)
+          : [];
+        const sessionId = await getChatSessionId();
+        await streamChat(
+          {
+            prompt: text.trim(),
+            session_id: sessionId ?? undefined,
+            attachments: images.map((img, i) => ({
+              name: `image-${i + 1}.${img.media_type.split('/')[1] || 'jpg'}`,
+              media_type: img.media_type,
+              data: img.data,
+            })),
+          },
+          onEvent,
+          signal,
+        );
+      }, null);
+    },
+    [runTurn],
   );
 
   processMessageRef.current = processMessage;
@@ -291,6 +352,11 @@ export function useChat() {
   );
 
   const stopStreaming = useCallback(() => {
+    const taskId = taskIdRef.current;
+    if (taskId) {
+      stopTask(taskId).catch((err) => console.warn('[Chat] Stop failed:', err));
+      savePendingTask(null);
+    }
     abortRef.current?.abort();
     abortRef.current = null;
     const streamingMsg = useChatStore.getState().messages.find((m) => m.status === 'streaming');
@@ -307,6 +373,7 @@ export function useChat() {
     abortRef.current = null;
     queueRef.current = [];
     processingRef.current = false;
+    await savePendingTask(null);
     await saveChatSessionId(null);
     clear();
     setHasMore(false);
@@ -324,6 +391,11 @@ export function useChat() {
       if (loadGenRef.current !== myGen || processingRef.current) return;
       setMessages(resp.messages.filter((m) => m.text).map(historyToMessage));
       setLastSyncedAt(Date.now());
+      const pending = await getPendingTask();
+      if (pending && loadGenRef.current === myGen && !processingRef.current) {
+        if (resp.messages.some((m) => m.role === 'assistant' && m.task_id === pending)) savePendingTask(null);
+        else runTurn((onEvent, signal) => attachTask(pending, onEvent, signal), pending);
+      }
     } catch (err) {
       console.warn('[Chat] History load failed:', err);
     } finally {
