@@ -36,11 +36,25 @@ export async function getChatSessionId(): Promise<string | null> {
 }
 
 /** The agent task the phone is still following; it survives app restarts. */
-export async function savePendingTask(id: string | null): Promise<void> {
-  if (id) await SecureStore.setItemAsync(PENDING_TASK_KEY, id);
+/** The phone's record of the one hand-off it is following on the computer. */
+export interface PendingTask {
+  taskId: string;
+  prompt: string;
+  sessionId: string | null;
+  /** Last task event sequence the phone has shown. */
+  cursor: number;
+}
+
+export async function savePendingTask(task: PendingTask | null): Promise<void> {
+  if (task) await SecureStore.setItemAsync(PENDING_TASK_KEY, JSON.stringify(task));
   else await SecureStore.deleteItemAsync(PENDING_TASK_KEY);
 }
 
-export async function getPendingTask(): Promise<string | null> {
-  return SecureStore.getItemAsync(PENDING_TASK_KEY);
+export async function getPendingTask(): Promise<PendingTask | null> {
+  const raw = await SecureStore.getItemAsync(PENDING_TASK_KEY);
+  try {
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
 }

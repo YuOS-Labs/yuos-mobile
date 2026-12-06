@@ -30,11 +30,25 @@ export async function getChatSessionId(): Promise<string | null> {
   return localStorage.getItem(CHAT_SESSION_KEY);
 }
 
-export async function savePendingTask(id: string | null): Promise<void> {
-  if (id) localStorage.setItem(PENDING_TASK_KEY, id);
-  else localStorage.removeItem(PENDING_TASK_KEY);
+/** The phone's record of the one hand-off it is following on the computer. */
+export interface PendingTask {
+  taskId: string;
+  prompt: string;
+  sessionId: string | null;
+  /** Last task event sequence the phone has shown. */
+  cursor: number;
 }
 
-export async function getPendingTask(): Promise<string | null> {
-  return localStorage.getItem(PENDING_TASK_KEY);
+export async function savePendingTask(task: PendingTask | null): Promise<void> {
+  if (task) await localStorage.setItem(PENDING_TASK_KEY, JSON.stringify(task));
+  else await localStorage.removeItem(PENDING_TASK_KEY);
+}
+
+export async function getPendingTask(): Promise<PendingTask | null> {
+  const raw = await localStorage.getItem(PENDING_TASK_KEY);
+  try {
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
 }

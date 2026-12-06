@@ -11,6 +11,8 @@ export interface ChatAttachment {
 }
 
 export interface ChatRequest {
+  /** Phone-chosen UUID; resending it follows the same task instead of creating another. */
+  task_id: string;
   prompt: string;
   attachments?: ChatAttachment[];
   session_id?: string | null;
@@ -21,7 +23,7 @@ export interface ChatEvent {
   data: any;
 }
 
-class HttpError extends Error {
+export class HttpError extends Error {
   constructor(public status: number, message: string) {
     super(message);
   }
@@ -42,13 +44,14 @@ export function streamChat(
   return withAuth('/api/chat', { ...req, use_memory: true }, onEvent, signal);
 }
 
-/** Replays a running or finished task from its first event. */
+/** Follows a task on the computer from the given event sequence. */
 export function attachTask(
   taskId: string,
+  cursor: number,
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  return withAuth(`/api/tasks/${encodeURIComponent(taskId)}/stream`, { cursor: 0 }, onEvent, signal);
+  return withAuth(`/api/tasks/${encodeURIComponent(taskId)}/stream`, { cursor }, onEvent, signal);
 }
 
 async function withAuth(
