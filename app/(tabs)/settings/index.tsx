@@ -20,13 +20,31 @@ import { getSettingsIdentityPresentation } from '../../../lib/settingsIdentityPr
 import { useBiometricLabel } from '../../../lib/biometricLabel';
 
 export default function MeScreen() {
-  const { computer, disconnect } = useAuthStore();
+  const { computer, account, disconnect, signOut, deleteAccount } = useAuthStore();
   const biometricLabel = useBiometricLabel();
 
   const handleDisconnect = () => {
     Alert.alert('Disconnect', 'Disconnect this phone from your computer?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Disconnect', style: 'destructive', onPress: disconnect },
+    ]);
+  };
+
+  const confirmSignOut = () => {
+    Alert.alert('Sign out?', undefined, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Sign out', style: 'destructive', onPress: signOut },
+    ]);
+  };
+
+  const confirmDelete = () => {
+    Alert.alert('Delete account?', 'Your computers will be unlinked from this account.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => deleteAccount().catch((e) => Alert.alert('Delete account', e instanceof Error ? e.message : String(e))),
+      },
     ]);
   };
 
@@ -106,7 +124,30 @@ export default function MeScreen() {
 
         <SectionLabel>Computer</SectionLabel>
         <RowGroup>
-          <ListRow icon="link_off" title="Disconnect" destructive onPress={handleDisconnect} />
+          {account ? (
+            <ListRow
+              icon="computer"
+              title="Computers"
+              subtitle={computer?.hostname}
+              onPress={() => router.push('/(tabs)/settings/computers')}
+            />
+          ) : null}
+          {computer?.kind === 'lan' ? (
+            <ListRow icon="link_off" title="Disconnect" destructive onPress={handleDisconnect} />
+          ) : null}
+        </RowGroup>
+
+        <SectionLabel>Account</SectionLabel>
+        <RowGroup>
+          {account ? (
+            <>
+              <ListRow icon="person" title={account.email} />
+              <ListRow icon="logout" title="Sign out" onPress={confirmSignOut} />
+              <ListRow icon="delete" title="Delete account" destructive onPress={confirmDelete} />
+            </>
+          ) : (
+            <ListRow icon="person" title="Sign in to Yu" onPress={() => router.push('/(tabs)/settings/account')} />
+          )}
         </RowGroup>
 
         {/* Version footer */}

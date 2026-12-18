@@ -1,8 +1,10 @@
 /**
- * Client for the Yu agent web server running on the paired computer
- * (`yu agent serve`).
+ * Client for the Yu agent web API of the selected computer: directly on the
+ * local network (`yu agent serve`) or through the encrypted Yu cloud relay.
  */
 import { savePairing, type Pairing } from './tokenStorage';
+import { relayRequest } from './cloud';
+import { RelayError } from './relay/transport';
 
 const TOKEN_TTL_SECONDS = 60 * 60;
 const TOKEN_REFRESH_MARGIN_MS = 60_000;
@@ -17,6 +19,23 @@ export function getPairingState(): Pairing | null {
   return pairing;
 }
 
+let cloudComputerId: string | null = null;
+
+/** Routes requests through the relay to this cloud computer instead of the LAN pairing. */
+export function setCloudComputer(id: string | null) {
+  cloudComputerId = id;
+}
+
+export function getCloudComputer(): string | null {
+  return cloudComputerId;
+}
+
+export function relayErrorMessage(err: RelayError): string {
+  if (err.code === 'device_offline') return 'Your computer is offline.';
+  if (err.code === 'phone_authorization_required') return 'This phone is not authorized on this computer yet.';
+  return 'Could not reach your computer.';
+}
+
 export function normalizeBaseUrl(url: string): string {
   let value = url.trim().replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(value)) value = `http://${value}`;
@@ -24,12 +43,15 @@ export function normalizeBaseUrl(url: string): string {
 }
 
 async function errorFromResponse(resp: Response): Promise<Error> {
-  const text = await resp.text().catch(() => '');
+  return errorFromText(resp.status, await resp.text().catch(() => ''));
+}
+
+function errorFromText(status: number, text: string): Error {
   try {
     const body = JSON.parse(text);
     if (body?.error) return new Error(String(body.error));
   } catch { /* not JSON */ }
-  return new Error(text || `Request failed (${resp.status})`);
+  return new Error(text || `Request failed (${status})`);
 }
 
 /** Exchange the computer's pairing code for a short-lived access token. */
@@ -72,7 +94,27 @@ export async function getAccess(forceRefresh = false): Promise<{ baseUrl: string
   return { baseUrl: current.baseUrl, token: current.token! };
 }
 
+async function cloudRequest<T>(deviceId: string, path: string, init: RequestInit): Promise<T> {
+  let text = '';
+  const { status } = await relayRequest(
+    deviceId,
+    {
+      method: init.method ?? 'GET',
+      path,
+      headers: { 'Content-Type': 'application/json', ...(init.headers as Record<string, string>) },
+      body: init.body as string | undefined,
+    },
+    (chunk) => { text += chunk; },
+    init.signal ?? undefined,
+  ).catch((err) => {
+    throw err instanceof RelayError ? new Error(relayErrorMessage(err)) : err;
+  });
+  if (status < 200 || status >= 300) throw errorFromText(status, text);
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (cloudComputerId) return cloudRequest<T>(cloudComputerId, path, init);
   const send = async (forceRefresh: boolean) => {
     const { baseUrl, token } = await getAccess(forceRefresh);
     return fetch(`${baseUrl}${path}`, {

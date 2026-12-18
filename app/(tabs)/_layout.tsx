@@ -5,17 +5,19 @@ import { useCalendarStore } from '../../stores/calendarStore';
 import { refreshTodayData } from '../../hooks/today/useTodayData';
 import { ToastContainer } from '../../components/ui/Toast';
 import { GlassTabBar } from '../../components/layout/GlassTabBar';
+import { useAuthStore } from '../../stores/authStore';
 
 export default function AppLayout() {
   const events = useCalendarStore((s) => s.events);
   const todayStr = new Date().toDateString();
+  const computerId = useAuthStore((s) => s.computer?.id);
   const todayBadgeCount = events.filter((e) => new Date(e.start_at).toDateString() === todayStr).length;
 
-  // Prefetch Today data shortly after launch so the chat history request goes first.
+  // Prefetch Today data shortly after launch or a computer switch so the chat history request goes first.
   useEffect(() => {
     const timer = setTimeout(() => { refreshTodayData(); }, 150);
     return () => clearTimeout(timer);
-  }, []);
+  }, [computerId]);
 
   return (
     <View style={{ flex: 1 }}>

@@ -251,7 +251,7 @@ export default function ChatPage() {
 
   // Not logged in — redirect
   if (!user) {
-    return <Redirect href="/(auth)/login" />;
+    return <Redirect href="/(auth)/lan" />;
   }
 
   return (

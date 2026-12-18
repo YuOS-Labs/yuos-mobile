@@ -1,18 +1,35 @@
 import { create } from 'zustand';
-import { getPairing, removePairing, savePairing } from '../services/tokenStorage';
+import {
+  getPairing,
+  getSelectedComputer,
+  removeComputerState,
+  removePairing,
+  savePairing,
+  saveSelectedComputer,
+  setComputerScope,
+} from '../services/tokenStorage';
 import {
   exchangeToken,
   getMeta,
   normalizeBaseUrl,
   resetAppViews,
+  setCloudComputer,
   setPairing,
   type ComputerMeta,
 } from '../services/api';
+import * as cloud from '../services/cloud';
+import type { CloudAccount, CloudComputer } from '../services/cloud';
 import { useChatStore } from './chatStore';
+import { useCalendarStore } from './calendarStore';
+import { useTodoStore } from './todoStore';
 
-/** The paired Yu computer. `id` is its address, which identifies it locally. */
+/**
+ * The selected Yu computer: on the local network (`id` is its address) or
+ * bound to the Yu account (`id` is its device id).
+ */
 export interface Computer {
   id: string;
+  kind: 'lan' | 'cloud';
   baseUrl: string;
   hostname: string;
   model: string;
@@ -24,73 +41,195 @@ interface AuthState {
   computer: Computer | null;
   isAuthenticated: boolean;
   isLoading: boolean;
+  account: CloudAccount | null;
+  computers: CloudComputer[];
+  /** Address of the stored LAN pairing, which stays available beside cloud computers. */
+  lanAddress: string | null;
 
   pair: (address: string, code: string) => Promise<Computer>;
   disconnect: () => Promise<void>;
   restoreToken: () => Promise<void>;
+
+  signIn: (email: string, password: string, create: boolean) => Promise<void>;
+  signOut: () => Promise<void>;
+  deleteAccount: () => Promise<void>;
+  refreshComputers: () => Promise<void>;
+  addComputer: (qr: string) => Promise<CloudComputer>;
+  removeComputer: (id: string) => Promise<void>;
+  selectComputer: (id: string) => Promise<void>;
+  selectLan: () => Promise<void>;
 }
 
-function toComputer(baseUrl: string, meta: ComputerMeta): Computer {
-  return {
-    id: baseUrl,
-    baseUrl,
-    hostname: meta.hostname,
-    model: meta.model,
-    provider: meta.provider,
-    version: meta.version,
-  };
+function withMeta(computer: Computer, meta: ComputerMeta): Computer {
+  return { ...computer, hostname: meta.hostname, model: meta.model, provider: meta.provider, version: meta.version };
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
-  computer: null,
-  isAuthenticated: false,
-  isLoading: true,
+function lanComputer(baseUrl: string): Computer {
+  return { id: baseUrl, kind: 'lan', baseUrl, hostname: new URL(baseUrl).hostname, model: '', provider: '', version: '' };
+}
 
-  pair: async (address: string, code: string) => {
-    const baseUrl = normalizeBaseUrl(address);
-    const pairing = await exchangeToken(baseUrl, code.trim());
-    setPairing(pairing);
-    try {
-      const computer = toComputer(baseUrl, await getMeta());
-      await savePairing(pairing);
-      resetAppViews();
-      useChatStore.getState().resetForAuthChange();
-      set({ computer, isAuthenticated: true });
-      return computer;
-    } catch (err) {
-      setPairing(null);
-      throw err;
-    }
-  },
+function cloudComputer(c: CloudComputer): Computer {
+  return { id: c.id, kind: 'cloud', baseUrl: '', hostname: c.name, model: '', provider: '', version: '' };
+}
 
-  disconnect: async () => {
-    setPairing(null);
+export const useAuthStore = create<AuthState>((set, get) => {
+  /** Points every API client and per-computer store at `computer`. */
+  const activate = (computer: Computer | null) => {
+    setCloudComputer(computer?.kind === 'cloud' ? computer.id : null);
+    setComputerScope(computer?.kind === 'cloud' ? computer.id : null);
     resetAppViews();
     useChatStore.getState().resetForAuthChange();
-    set({ computer: null, isAuthenticated: false });
-    await removePairing();
-  },
+    useCalendarStore.setState({ events: [] });
+    useTodoStore.setState({ todos: [] });
+    set({ computer, isAuthenticated: !!computer });
+  };
 
-  restoreToken: async () => {
-    const pairing = await getPairing().catch(() => null);
-    if (!pairing) {
-      set({ isLoading: false });
-      return;
-    }
-    setPairing(pairing);
-    const computer: Computer = {
-      id: pairing.baseUrl,
-      baseUrl: pairing.baseUrl,
-      hostname: new URL(pairing.baseUrl).hostname,
-      model: '',
-      provider: '',
-      version: '',
-    };
-    set({ computer, isAuthenticated: true, isLoading: false });
+  const loadMeta = async () => {
+    const current = get().computer;
+    if (!current) return;
     try {
-      set({ computer: toComputer(pairing.baseUrl, await getMeta()) });
+      const meta = await getMeta();
+      if (get().computer?.id === current.id) set({ computer: withMeta(current, meta) });
     } catch {
-      // The computer may be offline; keep the stored pairing.
+      // The computer may be offline; keep the selection.
     }
-  },
-}));
+  };
+
+  return {
+    computer: null,
+    isAuthenticated: false,
+    isLoading: true,
+    account: null,
+    computers: [],
+    lanAddress: null,
+
+    pair: async (address: string, code: string) => {
+      const baseUrl = normalizeBaseUrl(address);
+      const pairing = await exchangeToken(baseUrl, code.trim());
+      setPairing(pairing);
+      setCloudComputer(null);
+      try {
+        const computer = withMeta(lanComputer(baseUrl), await getMeta());
+        await savePairing(pairing);
+        await saveSelectedComputer('lan');
+        activate(computer);
+        set({ lanAddress: baseUrl });
+        return computer;
+      } catch (err) {
+        setPairing(null);
+        throw err;
+      }
+    },
+
+    /** Leaves the current computer: forgets a LAN pairing, or returns to the computer list. */
+    disconnect: async () => {
+      const current = get().computer;
+      activate(null);
+      await saveSelectedComputer(null);
+      if (current?.kind === 'lan') {
+        setPairing(null);
+        set({ lanAddress: null });
+        await removePairing();
+      }
+    },
+
+    restoreToken: async () => {
+      const [pairing, account, computers, selected] = await Promise.all([
+        getPairing().catch(() => null),
+        cloud.getAccount().catch(() => null),
+        cloud.getComputers().catch(() => []),
+        getSelectedComputer().catch(() => null),
+      ]);
+      if (pairing) setPairing(pairing);
+      set({ account, computers });
+      const chosen = account ? computers.find((c) => c.id === selected) : undefined;
+      if (chosen) activate(cloudComputer(chosen));
+      else if (pairing && (selected === 'lan' || !account)) activate(lanComputer(pairing.baseUrl));
+      set({ isLoading: false, lanAddress: pairing?.baseUrl ?? null });
+      loadMeta();
+      if (account) get().refreshComputers().catch(() => {});
+    },
+
+    signIn: async (email, password, create) => {
+      const account = await cloud.signIn(email, password, create);
+      set({ account });
+      await get().refreshComputers();
+    },
+
+    signOut: async () => {
+      const account = get().account;
+      if (get().computer?.kind === 'cloud') {
+        activate(null);
+        await saveSelectedComputer(null);
+      }
+      if (account) await cloud.signOut(account);
+      set({ account: null, computers: [] });
+    },
+
+    deleteAccount: async () => {
+      const account = get().account;
+      if (!account) return;
+      await cloud.deleteAccount(account);
+      if (get().computer?.kind === 'cloud') {
+        activate(null);
+        await saveSelectedComputer(null);
+      }
+      set({ account: null, computers: [] });
+    },
+
+    refreshComputers: async () => {
+      const account = get().account;
+      if (!account) return;
+      try {
+        set({ computers: await cloud.refreshComputers(account) });
+      } catch (err) {
+        if (err instanceof cloud.CloudError && err.status === 401) {
+          await get().signOut();
+          return;
+        }
+        throw err;
+      }
+    },
+
+    addComputer: async (qr) => {
+      const account = get().account;
+      if (!account) throw new Error('Sign in to add a computer.');
+      const added = await cloud.claimComputer(account, qr);
+      set({ computers: await cloud.getComputers() });
+      return added;
+    },
+
+    removeComputer: async (id) => {
+      const account = get().account;
+      if (!account) return;
+      await cloud.removeComputer(account, id);
+      await removeComputerState(id);
+      if (get().computer?.id === id) {
+        activate(null);
+        await saveSelectedComputer(null);
+      }
+      set({ computers: await cloud.getComputers() });
+    },
+
+    selectComputer: async (id) => {
+      try {
+        await cloud.connectComputer(id);
+      } finally {
+        set({ computers: await cloud.getComputers() });
+      }
+      const chosen = get().computers.find((c) => c.id === id);
+      if (!chosen) return;
+      await saveSelectedComputer(id);
+      activate(cloudComputer(chosen));
+      loadMeta();
+    },
+
+    selectLan: async () => {
+      const address = get().lanAddress;
+      if (!address) return;
+      await saveSelectedComputer('lan');
+      activate(lanComputer(address));
+      loadMeta();
+    },
+  };
+});

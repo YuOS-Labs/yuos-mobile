@@ -3,6 +3,29 @@ import * as SecureStore from 'expo-secure-store';
 const PAIRING_KEY = 'yu_pairing';
 const CHAT_SESSION_KEY = 'yu_chat_session';
 const PENDING_TASK_KEY = 'yu_pending_task';
+const SELECTED_KEY = 'yu_selected_computer';
+
+// Chat state is kept per cloud computer; the LAN pairing keeps the original keys.
+let scope = '';
+
+export function setComputerScope(cloudComputerId: string | null) {
+  scope = cloudComputerId ? `.${cloudComputerId}` : '';
+}
+
+/** `'lan'` or the id of the selected cloud computer. */
+export async function saveSelectedComputer(id: string | null): Promise<void> {
+  if (id) await SecureStore.setItemAsync(SELECTED_KEY, id);
+  else await SecureStore.deleteItemAsync(SELECTED_KEY);
+}
+
+export async function getSelectedComputer(): Promise<string | null> {
+  return SecureStore.getItemAsync(SELECTED_KEY);
+}
+
+export async function removeComputerState(cloudComputerId: string): Promise<void> {
+  await SecureStore.deleteItemAsync(`${CHAT_SESSION_KEY}.${cloudComputerId}`);
+  await SecureStore.deleteItemAsync(`${PENDING_TASK_KEY}.${cloudComputerId}`);
+}
 
 export interface Pairing {
   baseUrl: string;
@@ -27,15 +50,14 @@ export async function removePairing(): Promise<void> {
 }
 
 export async function saveChatSessionId(id: string | null): Promise<void> {
-  if (id) await SecureStore.setItemAsync(CHAT_SESSION_KEY, id);
-  else await SecureStore.deleteItemAsync(CHAT_SESSION_KEY);
+  if (id) await SecureStore.setItemAsync(CHAT_SESSION_KEY + scope, id);
+  else await SecureStore.deleteItemAsync(CHAT_SESSION_KEY + scope);
 }
 
 export async function getChatSessionId(): Promise<string | null> {
-  return SecureStore.getItemAsync(CHAT_SESSION_KEY);
+  return SecureStore.getItemAsync(CHAT_SESSION_KEY + scope);
 }
 
-/** The agent task the phone is still following; it survives app restarts. */
 /** The phone's record of the one hand-off it is following on the computer. */
 export interface PendingTask {
   taskId: string;
@@ -46,12 +68,12 @@ export interface PendingTask {
 }
 
 export async function savePendingTask(task: PendingTask | null): Promise<void> {
-  if (task) await SecureStore.setItemAsync(PENDING_TASK_KEY, JSON.stringify(task));
-  else await SecureStore.deleteItemAsync(PENDING_TASK_KEY);
+  if (task) await SecureStore.setItemAsync(PENDING_TASK_KEY + scope, JSON.stringify(task));
+  else await SecureStore.deleteItemAsync(PENDING_TASK_KEY + scope);
 }
 
 export async function getPendingTask(): Promise<PendingTask | null> {
-  const raw = await SecureStore.getItemAsync(PENDING_TASK_KEY);
+  const raw = await SecureStore.getItemAsync(PENDING_TASK_KEY + scope);
   try {
     return raw ? JSON.parse(raw) : null;
   } catch {

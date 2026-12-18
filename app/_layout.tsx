@@ -28,6 +28,7 @@ function AuthGate() {
   // Selected individually: this gate wraps the whole app.
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const isLoading = useAuthStore((s) => s.isLoading);
+  const signedIn = useAuthStore((s) => !!s.account);
   const restoreToken = useAuthStore((s) => s.restoreToken);
   const computerId = useAuthStore((s) => s.computer?.id ?? null);
   const settingsUserId = useSettingsStore((s) => s.settingsUserId);
@@ -68,12 +69,15 @@ function AuthGate() {
   useEffect(() => {
     if (!ready || isLoading) return;
     const inAuth = segments[0] === '(auth)';
-    if (!isAuthenticated && !inAuth) {
+    const page = (segments as string[])[1];
+    if (isAuthenticated) {
+      if (inAuth) router.replace('/(tabs)');
+    } else if (signedIn) {
+      if (page !== 'computers') router.replace('/(auth)/computers');
+    } else if (!inAuth || page === 'computers') {
       router.replace('/(auth)/login');
-    } else if (isAuthenticated && inAuth) {
-      router.replace('/(tabs)');
     }
-  }, [isAuthenticated, isLoading, ready, segments]);
+  }, [isAuthenticated, signedIn, isLoading, ready, segments]);
 
   const lockStatus = useLockStore((s) => s.status);
 

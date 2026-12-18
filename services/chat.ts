@@ -2,7 +2,9 @@
  * Streams agent turns from the computer (Server-Sent Events).
  * Uses XMLHttpRequest because fetch streaming is unavailable in React Native.
  */
-import { getAccess } from './api';
+import { getAccess, getCloudComputer, relayErrorMessage } from './api';
+import { relayRequest } from './cloud';
+import { RelayError } from './relay/transport';
 
 export interface ChatAttachment {
   name: string;
@@ -60,6 +62,8 @@ async function withAuth(
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  const deviceId = getCloudComputer();
+  if (deviceId) return relayStream(deviceId, path, body, onEvent, signal);
   try {
     await doStream(await getAccess(), path, body, onEvent, signal);
   } catch (err) {
@@ -86,6 +90,47 @@ function parseFrames(buffer: string, onEvent: (event: ChatEvent) => void): strin
     }
   }
   return remaining;
+}
+
+async function relayStream(
+  deviceId: string,
+  path: string,
+  body: unknown,
+  onEvent: (event: ChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  let buffer = '';
+  let raw = '';
+  let status: number;
+  try {
+    ({ status } = await relayRequest(
+      deviceId,
+      {
+        method: 'POST',
+        path,
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify(body),
+      },
+      (text) => {
+        if (raw.length < 4096) raw += text;
+        buffer = parseFrames(buffer + text, onEvent);
+      },
+      signal,
+    ));
+  } catch (err) {
+    if (err instanceof RelayError && err.code === 'phone_authorization_required') {
+      throw new HttpError(403, relayErrorMessage(err));
+    }
+    throw err instanceof RelayError ? new NetworkError() : err;
+  }
+  if (status < 200 || status >= 300) {
+    let message = raw || `Chat failed (${status})`;
+    try {
+      message = JSON.parse(raw).error || message;
+    } catch { /* not JSON */ }
+    throw new HttpError(status, message);
+  }
+  parseFrames(buffer + '\n\n', onEvent);
 }
 
 function doStream(

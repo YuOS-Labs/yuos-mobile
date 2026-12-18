@@ -1,0 +1,260 @@
+/**
+ * Yu account, bound computers and the encrypted relay to them.
+ * The server only sees account/device metadata; requests are end-to-end encrypted.
+ */
+import { Platform } from 'react-native';
+import Constants from 'expo-constants';
+import * as SecureStore from 'expo-secure-store';
+import { getRandomBytes } from 'expo-crypto';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { hmac } from '@noble/hashes/hmac.js';
+import { publicKey } from './relay/noise';
+import { RelayConnection, RelayError, type RelayRequest } from './relay/transport';
+
+const extra = Constants.expoConfig?.extra ?? {};
+export const CLOUD_SERVER: string = extra.cloudServer ?? 'https://203.0.113.10';
+
+// Shared with the Notification Service Extension, which decrypts pushes while the phone is locked.
+const SHARED: SecureStore.SecureStoreOptions = {
+  keychainService: 'yu.cloud',
+  accessGroup: Platform.OS === 'ios' ? extra.keychainGroup : undefined,
+  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
+};
+const ACCOUNT_KEY = 'account';
+const PHONE_KEY = 'phone_key';
+const COMPUTERS_KEY = 'computers';
+
+export interface CloudAccount {
+  token: string;
+  accountId: string;
+  email: string;
+}
+
+export interface CloudComputer {
+  id: string;
+  name: string;
+  pcPublicKey: string;
+  online: boolean;
+  /** This phone completed the encrypted handshake with the computer. */
+  authorized: boolean;
+  /** One-time secret from the scanned QR, kept until the first handshake. */
+  bindSecret?: string;
+}
+
+const b64 = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64 = (text: string) =>
+  Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+
+export class CloudError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function call<T>(method: string, path: string, body?: unknown, token?: string): Promise<T> {
+  const resp = await fetch(`${CLOUD_SERVER}${path}`, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await resp.text();
+  const data = text ? JSON.parse(text) : undefined;
+  if (!resp.ok) throw new CloudError(resp.status, data?.error ?? `Request failed (${resp.status})`);
+  return data as T;
+}
+
+// ── Local state ──────────────────────────────────────────────────────────
+
+export async function getAccount(): Promise<CloudAccount | null> {
+  const raw = await SecureStore.getItemAsync(ACCOUNT_KEY, SHARED);
+  return raw ? JSON.parse(raw) : null;
+}
+
+export async function getComputers(): Promise<CloudComputer[]> {
+  const raw = await SecureStore.getItemAsync(COMPUTERS_KEY, SHARED);
+  return raw ? JSON.parse(raw) : [];
+}
+
+async function saveComputers(computers: CloudComputer[]) {
+  await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(computers), SHARED);
+}
+
+async function updateComputer(id: string, change: Partial<CloudComputer>) {
+  const computers = await getComputers();
+  await saveComputers(computers.map((c) => (c.id === id ? { ...c, ...change } : c)));
+}
+
+/** The phone's static X25519 key; it identifies this phone to every computer. */
+export async function getPhoneKey(): Promise<Uint8Array> {
+  const stored = await SecureStore.getItemAsync(PHONE_KEY, SHARED);
+  if (stored) return unb64(stored);
+  const key = getRandomBytes(32);
+  await SecureStore.setItemAsync(PHONE_KEY, b64(key), SHARED);
+  return key;
+}
+
+export async function getPhonePublicKey(): Promise<string> {
+  return b64(publicKey(await getPhoneKey()));
+}
+
+// ── Account ──────────────────────────────────────────────────────────────
+
+export async function signIn(email: string, password: string, create: boolean): Promise<CloudAccount> {
+  const data = await call<{ token: string; account_id: string; email: string }>(
+    'POST',
+    create ? '/v1/accounts' : '/v1/sessions',
+    { email: email.trim(), password },
+  );
+  const account = { token: data.token, accountId: data.account_id, email: data.email };
+  await SecureStore.setItemAsync(ACCOUNT_KEY, JSON.stringify(account), SHARED);
+  return account;
+}
+
+async function clearAccount() {
+  closeRelay();
+  await SecureStore.deleteItemAsync(ACCOUNT_KEY, SHARED);
+  await SecureStore.deleteItemAsync(COMPUTERS_KEY, SHARED);
+}
+
+export async function signOut(account: CloudAccount) {
+  await call('DELETE', '/v1/phones/me', { public_key: await getPhonePublicKey() }, account.token).catch(() => {});
+  await call('DELETE', '/v1/sessions/current', undefined, account.token).catch(() => {});
+  await clearAccount();
+}
+
+export async function deleteAccount(account: CloudAccount) {
+  await call('DELETE', '/v1/accounts/me', undefined, account.token);
+  await clearAccount();
+}
+
+// ── Computers ────────────────────────────────────────────────────────────
+
+interface ServerDevice {
+  id: string;
+  name: string;
+  pc_public_key: string;
+  online: boolean;
+}
+
+/** Server list merged with what this phone knows about each computer. */
+export async function refreshComputers(account: CloudAccount): Promise<CloudComputer[]> {
+  const { devices } = await call<{ devices: ServerDevice[] }>('GET', '/v1/devices', undefined, account.token);
+  const known = new Map((await getComputers()).map((c) => [c.id, c]));
+  const computers = devices.map((d) => {
+    const local = known.get(d.id);
+    return {
+      id: d.id,
+      name: d.name,
+      pcPublicKey: d.pc_public_key,
+      online: d.online,
+      authorized: !!local?.authorized && local.pcPublicKey === d.pc_public_key,
+      bindSecret: local?.bindSecret,
+    };
+  });
+  await saveComputers(computers);
+  return computers;
+}
+
+/** Claims a computer from its `yuos://bind?p=&k=&t=` QR code. */
+export async function claimComputer(account: CloudAccount, uri: string): Promise<CloudComputer> {
+  const query = uri.startsWith('yuos://bind?') ? new URLSearchParams(uri.split('?')[1]) : null;
+  const pairingId = query?.get('p');
+  const pcPublicKey = query?.get('k');
+  const secret = query?.get('t');
+  if (!pairingId || !pcPublicKey || !secret) throw new Error('This is not a Yu computer code.');
+  const encoder = new TextEncoder();
+  const message = encoder.encode(`yuos pairing claim v1\0${pairingId}${account.accountId}`);
+  const proof = hmac(sha256, sha256(unb64(secret)), message);
+  const device = await call<ServerDevice>('POST', `/v1/pairings/${pairingId}/claim`, { proof: b64(proof) }, account.token);
+  if (device.pc_public_key !== pcPublicKey) throw new Error('The computer key does not match the code.');
+  const computer: CloudComputer = {
+    id: device.id,
+    name: device.name,
+    pcPublicKey,
+    online: device.online,
+    authorized: false,
+    bindSecret: secret,
+  };
+  await saveComputers([...(await getComputers()).filter((c) => c.id !== device.id), computer]);
+  return computer;
+}
+
+export async function removeComputer(account: CloudAccount, id: string) {
+  if (connection?.deviceId === id) closeRelay();
+  await call('DELETE', `/v1/devices/${encodeURIComponent(id)}`, undefined, account.token);
+  await saveComputers((await getComputers()).filter((c) => c.id !== id));
+}
+
+// ── Relay ────────────────────────────────────────────────────────────────
+
+let connection: { deviceId: string; relay: Promise<RelayConnection> } | null = null;
+
+export function closeRelay() {
+  connection?.relay.then((r) => r.close()).catch(() => {});
+  connection = null;
+}
+
+async function openRelay(deviceId: string): Promise<RelayConnection> {
+  const account = await getAccount();
+  const computer = (await getComputers()).find((c) => c.id === deviceId);
+  if (!account || !computer) throw new RelayError('phone_authorization_required');
+  const phoneKey = await getPhoneKey();
+  // Right after a QR claim the computer starts its connector; give it a moment to come online.
+  const deadline = Date.now() + (computer.bindSecret ? 30_000 : 0);
+  for (;;) {
+    const relay = new RelayConnection({
+      server: CLOUD_SERVER,
+      accountToken: account.token,
+      deviceId,
+      pcPublicKey: unb64(computer.pcPublicKey),
+      phoneKey,
+      ephemeralKey: getRandomBytes(32),
+      bindSecret: computer.bindSecret,
+    });
+    try {
+      await relay.ready;
+      if (!computer.authorized || computer.bindSecret) {
+        await updateComputer(deviceId, { authorized: true, bindSecret: undefined });
+      }
+      return relay;
+    } catch (err) {
+      if (err instanceof RelayError && err.code === 'phone_authorization_required') {
+        await updateComputer(deviceId, { authorized: false, bindSecret: undefined });
+      }
+      if (!(err instanceof RelayError) || err.code !== 'device_offline' || Date.now() > deadline) throw err;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+}
+
+async function relayFor(deviceId: string): Promise<RelayConnection> {
+  if (connection?.deviceId === deviceId) {
+    const relay = await connection.relay.catch(() => null);
+    if (relay && !relay.closed) return relay;
+  }
+  const relay = openRelay(deviceId);
+  connection = { deviceId, relay };
+  relay.catch(() => {
+    if (connection?.relay === relay) connection = null;
+  });
+  return relay;
+}
+
+/** One HTTP exchange with the computer's agent API through the encrypted relay. */
+export async function relayRequest(
+  deviceId: string,
+  req: RelayRequest,
+  onChunk: (text: string) => void,
+  signal?: AbortSignal,
+): Promise<{ status: number; headers: Record<string, string> }> {
+  return (await relayFor(deviceId)).request(req, onChunk, signal);
+}
+
+/** Makes sure the phone can reach and is authorized on the computer. */
+export async function connectComputer(deviceId: string): Promise<void> {
+  await relayFor(deviceId);
+}
