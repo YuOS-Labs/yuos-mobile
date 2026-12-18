@@ -70,7 +70,8 @@
         {
           "cameraPermission": "Yu uses the camera to scan your computer's pairing code."
         }
-      ]
+      ],
+      "./plugins/with-yu-notification-service"
     ],
     "extra": {
       "router": {},

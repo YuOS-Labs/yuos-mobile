@@ -5,6 +5,8 @@
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
+import * as Notifications from 'expo-notifications';
+import * as Application from 'expo-application';
 import { getRandomBytes } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { hmac } from '@noble/hashes/hmac.js';
@@ -112,6 +114,25 @@ export async function signIn(email: string, password: string, create: boolean): 
   const account = { token: data.token, accountId: data.account_id, email: data.email };
   await SecureStore.setItemAsync(ACCOUNT_KEY, JSON.stringify(account), SHARED);
   return account;
+}
+
+/** Lets this account's computers push to this phone; the payload is sealed to the phone key. */
+export async function registerPush(account: CloudAccount) {
+  if (Platform.OS !== 'ios') return;
+  const { granted } = await Notifications.requestPermissionsAsync();
+  if (!granted) return;
+  const { data: token } = await Notifications.getDevicePushTokenAsync();
+  const environment = await Application.getIosPushNotificationServiceEnvironmentAsync();
+  await call(
+    'PUT',
+    '/v1/phones/me',
+    {
+      public_key: await getPhonePublicKey(),
+      apns_token: token,
+      apns_environment: environment === 'development' ? 'sandbox' : 'production',
+    },
+    account.token,
+  );
 }
 
 async function clearAccount() {

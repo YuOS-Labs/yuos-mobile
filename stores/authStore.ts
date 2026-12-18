@@ -147,12 +147,16 @@ export const useAuthStore = create<AuthState>((set, get) => {
       else if (pairing && (selected === 'lan' || !account)) activate(lanComputer(pairing.baseUrl));
       set({ isLoading: false, lanAddress: pairing?.baseUrl ?? null });
       loadMeta();
-      if (account) get().refreshComputers().catch(() => {});
+      if (account) {
+        get().refreshComputers().catch(() => {});
+        cloud.registerPush(account).catch((e) => console.warn('[push] register failed', e));
+      }
     },
 
     signIn: async (email, password, create) => {
       const account = await cloud.signIn(email, password, create);
       set({ account });
+      cloud.registerPush(account).catch((e) => console.warn('[push] register failed', e));
       await get().refreshComputers();
     },
 
