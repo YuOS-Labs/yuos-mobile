@@ -8,6 +8,8 @@ import { IconButton, RowGroup } from './ui/quiet';
 import { QrScanner } from './QrScanner';
 import { useAuthStore } from '../stores/authStore';
 import { useThemeColors } from '../hooks/useThemeColors';
+import { relayErrorMessage } from '../services/api';
+import { RelayError } from '../services/relay/transport';
 
 function ComputerRow({
   name,
@@ -89,15 +91,15 @@ export function ComputerList({ header }: { header: (addButton: React.ReactNode) 
     try {
       await selectComputer(id);
     } catch (e) {
-      const computer = useAuthStore.getState().computers.find((c) => c.id === id);
+      const name = useAuthStore.getState().computers.find((c) => c.id === id)?.name ?? 'Computer';
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      if (computer && !computer.authorized) {
-        Alert.alert(computer.name, 'Run  yu cloud authorize-phone  on this computer, then scan its code.', [
+      if (e instanceof RelayError && e.code === 'phone_authorization_required') {
+        Alert.alert(name, 'Open Connect phone on this computer, then scan its code.', [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Scan', onPress: startScan },
         ]);
       } else {
-        Alert.alert(computer?.name ?? 'Computer', e instanceof Error ? e.message : String(e));
+        Alert.alert(name, e instanceof RelayError ? relayErrorMessage(e) : e instanceof Error ? e.message : String(e));
       }
     } finally {
       setBusy(null);
