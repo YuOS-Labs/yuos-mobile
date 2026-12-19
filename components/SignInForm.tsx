@@ -21,7 +21,11 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const canSubmit = !loading && /\S+@\S+/.test(email) && password.length >= (create ? 8 : 1);
+  const canSubmit =
+    !loading &&
+    /\S+@\S+/.test(email) &&
+    password.length >= (create ? 8 : 1) &&
+    (!create || password.length <= 256);
 
   const submit = async () => {
     if (!canSubmit) return;
@@ -79,8 +83,6 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
           focused={focus === 'password'}
           onFocus={() => setFocus('password')}
           onBlur={() => setFocus(null)}
-          placeholder={create ? 'At least 8 characters' : undefined}
-          placeholderTextColor={colors.ink.muted}
           secureTextEntry={!visible}
           textContentType={create ? 'newPassword' : 'password'}
           autoComplete={create ? 'new-password' : 'current-password'}
@@ -99,6 +101,11 @@ export function SignInForm({ onSignedIn }: { onSignedIn?: () => void }) {
             </Pressable>
           }
         />
+        {create ? (
+          <Text className="mt-2 text-[12px] text-ink-tertiary dark:text-dark-ink-tertiary">
+            Password must be 8–256 characters.
+          </Text>
+        ) : null}
       </View>
 
       <Pressable
