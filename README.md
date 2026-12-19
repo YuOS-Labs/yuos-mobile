@@ -9,7 +9,10 @@ Yu agent web server running on the computer (`yu agent serve`) and gives you:
 - In-app notifications from the computer
 - Settings: appearance, notifications, privacy, app lock, permissions, help
 
-There is no cloud backend: all data stays on your computer.
+Cloud accounts and encrypted relay connections are optional. To enable them,
+build with the URL of a YuOS Cloud server in `YUOS_CLOUD_SERVER`. Without it,
+local computer pairing still works, while account and relay features are
+unavailable.
 
 ## Tech Stack
 
@@ -19,12 +22,27 @@ Expo SDK 54 · React Native 0.81 · Expo Router · NativeWind · Zustand · Type
 
 ```bash
 npm install --cache /tmp/npm-cache
+export YUOS_CLOUD_SERVER=https://your-cloud-server.example.com
+npx expo start
 npx expo start --web      # web browser
 npm run ios               # iOS simulator (dev client)
 npm run android           # Android emulator (dev client)
 ```
 
 Type check: `npx tsc --noEmit`.
+
+The server URL is a build-time setting. Official release automation can provide
+it as a GitHub Actions secret named `YUOS_CLOUD_SERVER` and expose it to the
+Expo build step:
+
+```yaml
+env:
+  YUOS_CLOUD_SERVER: ${{ secrets.YUOS_CLOUD_SERVER }}
+```
+
+Self-builders should set `YUOS_CLOUD_SERVER` to their own server URL. The
+official server URL is not stored in this source repository, but it is included
+in the released app binary so the app can connect to it.
 
 ## Pairing With Your Computer
 

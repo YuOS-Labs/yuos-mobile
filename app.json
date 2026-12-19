@@ -75,7 +75,6 @@
     ],
     "extra": {
       "router": {},
-      "cloudServer": "https://203.0.113.10",
       "keychainGroup": "ABCDE12345.app.yuos.mobile"
     }
   }

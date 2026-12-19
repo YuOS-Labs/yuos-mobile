@@ -14,7 +14,8 @@ import { publicKey } from './relay/noise';
 import { RelayConnection, RelayError, type RelayRequest } from './relay/transport';
 
 const extra = Constants.expoConfig?.extra ?? {};
-export const CLOUD_SERVER: string = extra.cloudServer ?? 'https://203.0.113.10';
+export const CLOUD_SERVER: string | null =
+  typeof extra.cloudServer === 'string' && extra.cloudServer.length > 0 ? extra.cloudServer : null;
 
 // Shared with the Notification Service Extension, which decrypts pushes while the phone is locked.
 const SHARED: SecureStore.SecureStoreOptions = {
@@ -55,6 +56,9 @@ export class CloudError extends Error {
 }
 
 async function call<T>(method: string, path: string, body?: unknown, token?: string): Promise<T> {
+  if (!CLOUD_SERVER) {
+    throw new CloudError(503, 'Cloud access is not configured in this build. Set YUOS_CLOUD_SERVER and rebuild.');
+  }
   const resp = await fetch(`${CLOUD_SERVER}${path}`, {
     method,
     headers: {
@@ -250,6 +254,7 @@ async function openRelay(deviceId: string): Promise<RelayConnection> {
   const account = await getAccount();
   const computer = (await getComputers()).find((c) => c.id === deviceId);
   if (!account || !computer) throw new RelayError('phone_authorization_required');
+  if (!CLOUD_SERVER) throw new RelayError('cloud_server_not_configured');
   const phoneKey = await getPhoneKey();
   // Right after a QR claim the computer starts its connector; give it a moment to come online.
   const deadline = Date.now() + (computer.bindSecret ? 30_000 : 0);
