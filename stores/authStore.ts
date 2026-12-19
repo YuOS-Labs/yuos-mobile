@@ -50,7 +50,12 @@ interface AuthState {
   disconnect: () => Promise<void>;
   restoreToken: () => Promise<void>;
 
-  signIn: (email: string, password: string, create: boolean) => Promise<void>;
+  signIn: (email: string, password: string) => Promise<void>;
+  beginSignUp: (email: string, password: string) => Promise<void>;
+  verifyEmail: (email: string, code: string) => Promise<void>;
+  resendVerification: (email: string) => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<void>;
+  resetPassword: (email: string, code: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   deleteAccount: () => Promise<void>;
   refreshComputers: () => Promise<void>;
@@ -93,6 +98,12 @@ export const useAuthStore = create<AuthState>((set, get) => {
     } catch {
       // The computer may be offline; keep the selection.
     }
+  };
+
+  const acceptAccount = async (account: CloudAccount) => {
+    set({ account });
+    cloud.registerPush(account).catch((e) => console.warn('[push] register failed', e));
+    await get().refreshComputers();
   };
 
   return {
@@ -153,12 +164,12 @@ export const useAuthStore = create<AuthState>((set, get) => {
       }
     },
 
-    signIn: async (email, password, create) => {
-      const account = await cloud.signIn(email, password, create);
-      set({ account });
-      cloud.registerPush(account).catch((e) => console.warn('[push] register failed', e));
-      await get().refreshComputers();
-    },
+    signIn: async (email, password) => acceptAccount(await cloud.signIn(email, password)),
+    beginSignUp: async (email, password) => cloud.beginSignUp(email, password),
+    verifyEmail: async (email, code) => acceptAccount(await cloud.verifyEmail(email, code)),
+    resendVerification: async (email) => cloud.resendVerification(email),
+    requestPasswordReset: async (email) => cloud.requestPasswordReset(email),
+    resetPassword: async (email, code, password) => cloud.resetPassword(email, code, password),
 
     signOut: async () => {
       const account = get().account;

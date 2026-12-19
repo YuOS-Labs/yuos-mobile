@@ -105,15 +105,42 @@ export async function getPhonePublicKey(): Promise<string> {
 
 // ── Account ──────────────────────────────────────────────────────────────
 
-export async function signIn(email: string, password: string, create: boolean): Promise<CloudAccount> {
+export async function signIn(email: string, password: string): Promise<CloudAccount> {
   const data = await call<{ token: string; account_id: string; email: string }>(
     'POST',
-    create ? '/v1/accounts' : '/v1/sessions',
+    '/v1/sessions',
     { email: email.trim(), password },
   );
   const account = { token: data.token, accountId: data.account_id, email: data.email };
   await SecureStore.setItemAsync(ACCOUNT_KEY, JSON.stringify(account), SHARED);
   return account;
+}
+
+export async function beginSignUp(email: string, password: string): Promise<void> {
+  await call('POST', '/v1/accounts', { email: email.trim(), password });
+}
+
+export async function resendVerification(email: string): Promise<void> {
+  await call('POST', '/v1/accounts/resend-verification', { email: email.trim() });
+}
+
+export async function verifyEmail(email: string, code: string): Promise<CloudAccount> {
+  const data = await call<{ token: string; account_id: string; email: string }>(
+    'POST',
+    '/v1/accounts/verify-email',
+    { email: email.trim(), code },
+  );
+  const account = { token: data.token, accountId: data.account_id, email: data.email };
+  await SecureStore.setItemAsync(ACCOUNT_KEY, JSON.stringify(account), SHARED);
+  return account;
+}
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  await call('POST', '/v1/accounts/password-reset', { email: email.trim() });
+}
+
+export async function resetPassword(email: string, code: string, password: string): Promise<void> {
+  await call('POST', '/v1/accounts/password-reset/confirm', { email: email.trim(), code, password });
 }
 
 /** Lets this account's computers push to this phone; the payload is sealed to the phone key. */
