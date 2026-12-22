@@ -40,9 +40,10 @@ env:
   YUOS_CLOUD_SERVER: ${{ secrets.YUOS_CLOUD_SERVER }}
 ```
 
-Self-builders should set `YUOS_CLOUD_SERVER` to their own server URL. The
-official server URL is not stored in this source repository, but it is included
-in the released app binary so the app can connect to it.
+Builds without `YUOS_CLOUD_SERVER` connect directly to `yu agent serve`, either
+on the local network or on a server you run (see below). The official server
+URL is not stored in this source repository, but it is included in the released
+app binary so the app can connect to it.
 
 ## Pairing With Your Computer
 
@@ -50,10 +51,14 @@ in the released app binary so the app can connect to it.
    (listens on `127.0.0.1:7878` by default). To reach it from a phone on the
    network, bind to a non-loopback address; that requires TLS:
    `yu agent serve --bind 0.0.0.0 --port 7878 --tls-cert cert.pem --tls-key key.pem`.
+   You provide the certificate, and the phone must trust it: use a publicly
+   trusted certificate for a domain you control, or install and trust your own
+   certificate authority on the phone.
 2. The pairing code is the bootstrap secret in
    `~/.local/share/yuos/apps/desktop-shell/agent/web/serve.token`.
-3. In the app, enter the computer address (e.g. `https://192.168.1.20:7878`)
-   and the pairing code, or scan a QR code containing
+3. In the app, choose "Connect on local network", enter the computer address
+   (e.g. `https://192.168.1.20:7878` or `https://yu.example.com:7878`) and the
+   pairing code, or scan a QR code containing
    `{"url": "...", "code": "..."}` or `yuos://pair?url=...&code=...`.
 
 The app exchanges the pairing code for short-lived bearer tokens
