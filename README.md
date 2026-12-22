@@ -9,6 +9,8 @@ Yu agent web server running on the computer (`yu agent serve`) and gives you:
 - Files both ways: send files from the phone to the computer's Downloads, and
   download files the agent links from the computer (resumable, 1 MiB chunks)
 - Agent tasks running on the computer
+- Approvals: allow or deny what the agent asks for, signed with Face ID or a
+  fingerprint by a key that never leaves the phone
 - To-dos, calendar events and task reminders from the computer's Calendar app
 - In-app notifications from the computer
 - Settings: appearance, notifications, privacy, app lock, permissions, help

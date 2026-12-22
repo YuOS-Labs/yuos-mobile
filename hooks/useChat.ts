@@ -210,16 +210,9 @@ export function useChat() {
           });
           break;
 
-        case 'waiting_approval':
-          addToolCall(assistantId, {
-            toolName: '__approval__',
-            displayName: 'Waiting for your approval on the computer',
-            status: 'running',
-          });
-          break;
-
         case 'warning':
-          if (d.message) setError(d.message);
+          // The approval card shows these two.
+          if (d.message && !/^(Waiting for approval:|Approval granted)/.test(d.message)) setError(d.message);
           break;
 
         case 'error':

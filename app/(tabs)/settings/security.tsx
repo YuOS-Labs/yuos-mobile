@@ -13,6 +13,7 @@ import { Icon, type IconName } from '../../../components/ui/Icon';
 import { router } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import * as LocalAuthentication from 'expo-local-authentication';
+import { unlockMethod, useApprovalsStore } from '../../../stores/approvalsStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { useThemeColors } from '../../../hooks/useThemeColors';
 import { useBiometricLabel } from '../../../lib/biometricLabel';
@@ -29,6 +30,11 @@ export default function SecurityScreen() {
   const setLockTimeoutMs = useSettingsStore((s) => s.setBiometricLockTimeoutMs);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [showTimeoutPicker, setShowTimeoutPicker] = useState(false);
+
+  const approver = useApprovalsStore((s) => s.phone);
+  const { loadPhone, enroll, turnOff } = useApprovalsStore.getState();
+
+  useEffect(() => { loadPhone().catch(() => {}); }, [loadPhone]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -69,6 +75,18 @@ export default function SecurityScreen() {
     Haptics.selectionAsync();
     await setLockTimeoutMs(ms);
     setShowTimeoutPicker(false);
+  };
+
+  const handleApprovalsToggle = (value: boolean) => {
+    if (value) return enroll();
+    Alert.alert('Stop approving from this phone?', undefined, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Turn off',
+        style: 'destructive',
+        onPress: () => turnOff().catch((e) => Alert.alert('Turn off', e.message)),
+      },
+    ]);
   };
 
   const headerTitle = label === 'Biometric Lock' ? 'App Lock' : `${label} & Passcode`;
@@ -170,6 +188,18 @@ export default function SecurityScreen() {
                 )}
               </View>
             )}
+
+            <View className="mx-4 mt-4 flex-row items-center justify-between rounded-xl border border-border-subtle dark:border-dark-border bg-surface-raised dark:bg-dark-surface-raised p-4">
+              <Text className="mr-3 flex-1 text-body-medium text-ink-primary dark:text-dark-ink-primary">
+                Approve requests from this phone
+              </Text>
+              <Switch
+                value={!!approver}
+                onValueChange={handleApprovalsToggle}
+                disabled={approver === undefined || (!approver && !unlockMethod())}
+                trackColor={{ false: colors.border.subtle, true: colors.primary[500] }}
+              />
+            </View>
 
             <Text className="px-5 mt-4 text-caption text-ink-muted dark:text-dark-ink-muted">
               When locked, Yu hides all content until you authenticate. Your passcode is accepted as a fallback if {label} fails.

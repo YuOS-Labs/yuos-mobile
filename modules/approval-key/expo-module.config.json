@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["ApprovalKeyModule"] },
+  "android": { "modules": ["expo.modules.approvalkey.ApprovalKeyModule"] }
+}

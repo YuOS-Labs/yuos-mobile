@@ -17,6 +17,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MenuView } from '@react-native-menu/menu';
 import { Icon, type IconName } from '../../components/ui/Icon';
+import { useApprovals } from '../../hooks/useApprovals';
 import { useChat } from '../../hooks/useChat';
 import { MessageBubble } from '../../components/chat/MessageBubble';
 import { MessageInput } from '../../components/chat/MessageInput';
@@ -24,6 +25,7 @@ import { DateSeparator } from '../../components/chat/DateSeparator';
 import { EmptyState } from '../../components/chat/EmptyState';
 import { TAB_BAR_HEIGHT } from '../../components/layout/GlassTabBar';
 import { ErrorBanner } from '../../components/chat/ErrorBanner';
+import { ApprovalCard, ComputerApprovals } from '../../components/approvals/ApprovalCard';
 import { ChatSkeleton } from '../../components/chat/ChatSkeleton';
 import { SessionList } from '../../components/chat/SessionList';
 import { WorkspaceHome } from '../../components/chat/WorkspaceHome';
@@ -73,6 +75,7 @@ export default function ChatScreen() {
     clearHistory,
     openSession,
   } = useChat();
+  const { reviews, computerOnly } = useApprovals(isStreaming ? 3000 : 15000);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -588,6 +591,12 @@ export default function ChatScreen() {
             onDismiss={dismissError}
             onRetry={lastFailedText ? handleRetry : undefined}
           />
+        )}
+
+        {reviews.length > 0 ? (
+          <ApprovalCard key={reviews[0].id} review={reviews[0]} more={reviews.length - 1} />
+        ) : (
+          <ComputerApprovals labels={computerOnly} />
         )}
 
         {empty && !home && (

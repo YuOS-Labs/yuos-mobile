@@ -310,6 +310,67 @@ export function stopTask(id: string) {
   return post(`/api/tasks/${encodeURIComponent(id)}/stop`);
 }
 
+// ── Approvals ────────────────────────────────────────────────────────────
+
+export interface ApprovalReview {
+  id: string;
+  /** A u64 as text. */
+  revision: string;
+  label: string;
+  description: string;
+  target: string;
+  reason: string;
+  risk: 'low' | 'medium' | 'high' | 'critical';
+  choices: string[];
+  details: Array<{ label: string; value: string }>;
+  requires_administrator: boolean;
+}
+
+export type SignedChoice = 'allow_once' | 'allow_session';
+
+export function listApprovals() {
+  return request<{
+    reviews: ApprovalReview[];
+    app_reviews: Array<{ id: string; label: string }>;
+    system_reviews: Array<{ id: string }>;
+  }>('/api/approvals/reviews');
+}
+
+export function denyApproval(review: ApprovalReview) {
+  return post(`/api/approvals/${encodeURIComponent(review.id)}/decision`, {
+    revision: review.revision,
+    choice: 'deny',
+  });
+}
+
+export function getPhoneApprovals() {
+  return request<{
+    phones: Array<{ id: string }>;
+    enrollment: { id: string; status: 'pending' | 'completed' | 'cancelled' | 'expired' } | null;
+  }>('/api/phone-approvals');
+}
+
+export function enrollPhone(body: { name: string; public_key: string; method: string }) {
+  return post<{ id: string }>('/api/phone-approvals', body);
+}
+
+export function removePhone(id: string) {
+  return request(`/api/phone-approvals/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function challengeApproval(review: ApprovalReview, choice: SignedChoice, phone: string) {
+  return post<{ challenge: string; statement: string }>('/api/phone-approvals/challenge', {
+    id: review.id,
+    revision: review.revision,
+    choice,
+    phone,
+  });
+}
+
+export function signApproval(challenge: string, signature: string) {
+  return post('/api/phone-approvals/sign', { challenge, signature });
+}
+
 // ── Notifications ────────────────────────────────────────────────────────
 
 export interface YuNotification {

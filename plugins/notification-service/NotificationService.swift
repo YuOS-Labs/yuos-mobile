@@ -21,6 +21,8 @@ final class NotificationService: UNNotificationServiceExtension {
       if let deviceID = info["device_id"] as? String {
         content.threadIdentifier = deviceID
         content.subtitle = Keychain.computerName(deviceID) ?? ""
+        // expo-notifications hands `body` to the app as the notification's data.
+        content.userInfo["body"] = ["kind": message.kind ?? "", "device_id": deviceID]
       }
     }
     contentHandler(content)
@@ -30,6 +32,7 @@ final class NotificationService: UNNotificationServiceExtension {
 struct PushMessage: Decodable {
   let title: String
   let body: String
+  let kind: String?
 }
 
 /// `0x01 || Noise_N_25519_ChaChaPoly_SHA256 message`, sealed to the phone's static key.

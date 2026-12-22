@@ -1,10 +1,13 @@
 import { useEffect } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { Tabs } from 'expo-router';
 import { useCalendarStore } from '../../stores/calendarStore';
 import { refreshTodayData } from '../../hooks/today/useTodayData';
 import { ToastContainer } from '../../components/ui/Toast';
 import { GlassTabBar } from '../../components/layout/GlassTabBar';
+import { EnrollmentSheet } from '../../components/approvals/EnrollmentSheet';
+import { ApprovalTaps } from '../../components/notifications/ApprovalTaps';
+import { useApprovalsStore } from '../../stores/approvalsStore';
 import { useAuthStore } from '../../stores/authStore';
 
 export default function AppLayout() {
@@ -19,9 +22,13 @@ export default function AppLayout() {
     return () => clearTimeout(timer);
   }, [computerId]);
 
+  useEffect(() => { useApprovalsStore.getState().reset(); }, [computerId]);
+
   return (
     <View style={{ flex: 1 }}>
       <ToastContainer />
+      <EnrollmentSheet />
+      {Platform.OS !== 'web' && <ApprovalTaps />}
       <Tabs
         screenOptions={{
           headerShown: false,

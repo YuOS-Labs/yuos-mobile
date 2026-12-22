@@ -3,7 +3,9 @@ import { View, Text, ScrollView, Pressable, ActivityIndicator, RefreshControl } 
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icon, type IconName } from '../../../components/ui/Icon';
 import { router } from 'expo-router';
+import { useApprovals } from '../../../hooks/useApprovals';
 import { useThemeColors } from '../../../hooks/useThemeColors';
+import { ApprovalCard, ComputerApprovals } from '../../../components/approvals/ApprovalCard';
 import TodayLoadError from '../../../components/today/TodayLoadError';
 import { listTasks, stopTask, type AgentTask } from '../../../services/api';
 
@@ -26,6 +28,7 @@ function formatTime(iso: string): string {
 
 export default function AgentTasksScreen() {
   const colors = useThemeColors();
+  const { reviews, computerOnly, refresh } = useApprovals(4000);
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -44,7 +47,8 @@ export default function AgentTasksScreen() {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  // A decided request changes what its task is doing.
+  useEffect(() => { load(); }, [load, reviews.length]);
 
   const stop = async (id: string) => {
     await stopTask(id).catch(() => {});
@@ -79,9 +83,11 @@ export default function AgentTasksScreen() {
       ) : (
         <ScrollView
           className="flex-1"
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={colors.ink.tertiary} />}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); refresh(); load(); }} tintColor={colors.ink.tertiary} />}
         >
-          {tasks.length === 0 && (
+          {reviews.map((review) => <ApprovalCard key={review.id} review={review} />)}
+          <ComputerApprovals labels={computerOnly} />
+          {tasks.length === 0 && reviews.length === 0 && computerOnly.length === 0 && (
             <Text className="mt-16 text-center text-body text-ink-tertiary dark:text-dark-ink-tertiary">No tasks yet</Text>
           )}
           {tasks.map((task) => {
