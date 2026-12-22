@@ -45,6 +45,7 @@ interface Props {
   disabled?: boolean;
   isStreaming?: boolean;
   onStopStreaming?: () => void;
+  placeholder?: string;
 }
 
 // Memoised: the chat screen re-renders on every streaming chunk (~20x/sec).
@@ -52,7 +53,7 @@ interface Props {
 // hooks included — re-rendered alongside it.
 export const MessageInput = memo(
   forwardRef<RNTextInput, Props>(function MessageInput(
-    { onSend, disabled, isStreaming, onStopStreaming },
+    { onSend, disabled, isStreaming, onStopStreaming, placeholder = 'Message Yu' },
     ref,
   ) {
   const colors = useThemeColors();
@@ -495,7 +496,7 @@ export const MessageInput = memo(
                 ref={inputRef}
                 value={text}
                 onChangeText={(val) => { if (val.length <= INPUT_MAX_LENGTH) setText(val); }}
-                placeholder="Message Yu"
+                placeholder={placeholder}
                 placeholderTextColor={colors.ink.muted}
                 selectionColor={colors.primary[500]}
                 className="flex-1 text-ink-primary dark:text-dark-ink-primary"

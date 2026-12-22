@@ -194,6 +194,10 @@ export interface SessionSummary {
   updated_at?: string | number;
   archived?: boolean;
   deleted?: boolean;
+  preview?: string | null;
+  workspace_id?: string | null;
+  /** False for conversations the computer can't rename or archive. */
+  manageable?: boolean;
 }
 
 export interface HistoryMessage {
@@ -213,6 +217,76 @@ export function getSessionHistory(sessionId: string) {
   return request<{ messages: HistoryMessage[] }>(
     `/api/sessions/${encodeURIComponent(sessionId)}/history`,
   );
+}
+
+export async function createSession(workspaceId: string): Promise<string> {
+  const { session } = await post<{ session: SessionSummary }>('/api/sessions', { workspace_id: workspaceId });
+  return session.id;
+}
+
+export function archiveSession(sessionId: string) {
+  return post<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}`, { archived: true });
+}
+
+// ── Workspaces ───────────────────────────────────────────────────────────
+
+export interface Workspace {
+  id: string;
+  revision: string;
+  name: string;
+  description: string;
+  /** The owner's instructions for chats in this workspace. */
+  context: string;
+  state: 'active' | 'archived' | 'deleted';
+}
+
+export interface WorkspaceView {
+  workspace: Workspace;
+  notes: { id: string; title: string; content: string; updated_at: string }[];
+  tags: { id: string; path: string; kind: 'file' | 'directory' }[];
+  objects: { id: string; object: { app_id: string; object_id: string } }[];
+}
+
+export type WorkspaceChange =
+  | { action: 'update'; draft: Pick<Workspace, 'name' | 'description' | 'context'> }
+  | { action: 'archive'; archived: boolean }
+  | { action: 'tag'; path: string }
+  | { action: 'untag'; tag_id: string }
+  | { action: 'detach_object'; member_id: string }
+  | { action: 'put_note'; note: { title: string; content: string } }
+  | { action: 'forget_note'; note_id: string };
+
+export function listWorkspaces() {
+  return request<{ workspaces: Workspace[] }>('/api/workspaces');
+}
+
+export function getWorkspace(id: string) {
+  return request<WorkspaceView>(`/api/workspaces/${encodeURIComponent(id)}`);
+}
+
+export function createWorkspace(name: string) {
+  return post<WorkspaceView>('/api/workspaces/control', {
+    request: { action: 'create', draft: { name, description: '', context: '' } },
+  });
+}
+
+export function changeWorkspace({ id, revision }: Workspace, change: WorkspaceChange) {
+  return post<WorkspaceView>('/api/workspaces/control', {
+    request: { ...change, id, expected_revision: revision },
+  });
+}
+
+export interface MemoryNote {
+  revision: string;
+  content: string;
+}
+
+export function readMemoryNote(name: string) {
+  return post<MemoryNote>('/api/memory/read', { reference: { kind: 'note', name } });
+}
+
+export function updateMemoryNote(name: string, { revision, content }: MemoryNote) {
+  return post<MemoryNote>('/api/memory/update', { name, revision, content });
 }
 
 // ── Agent tasks ──────────────────────────────────────────────────────────

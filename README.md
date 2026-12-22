@@ -4,6 +4,8 @@ Phone companion for your own Yu OS computer. The app pairs directly with the
 Yu agent web server running on the computer (`yu agent serve`) and gives you:
 
 - Chat with the Yu agent (streamed replies, image attachments, new chat)
+- Workspaces: start a chat in one, and manage its chats, files, memory and
+  instructions
 - Files both ways: send files from the phone to the computer's Downloads, and
   download files the agent links from the computer (resumable, 1 MiB chunks)
 - Agent tasks running on the computer

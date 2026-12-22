@@ -4,8 +4,9 @@ import { useChatStore } from '../stores/chatStore';
 import { useAuthStore } from '../stores/authStore';
 import { useTodoStore } from '../stores/todoStore';
 import { useCalendarStore } from '../stores/calendarStore';
+import { useWorkspaceStore } from '../stores/workspaceStore';
 import { streamChat, attachTask, HttpError, type ChatEvent } from '../services/chat';
-import { getSessionHistory, stopTask, type HistoryMessage } from '../services/api';
+import { createSession, getSessionHistory, stopTask, type HistoryMessage } from '../services/api';
 import { getChatSessionId, saveChatSessionId, getPendingTask, savePendingTask, type PendingTask } from '../services/tokenStorage';
 import { makeId, uuid } from '../lib/utils';
 import { convertAttachments } from '../lib/imageUtils';
@@ -328,9 +329,23 @@ export function useChat() {
         });
       }
 
+      let sessionId = await getChatSessionId();
+      const { workspaceId } = useWorkspaceStore.getState();
+      if (!sessionId && workspaceId) {
+        processingRef.current = true;
+        try {
+          sessionId = await createSession(workspaceId);
+          await saveChatSessionId(sessionId);
+        } catch (err) {
+          processingRef.current = false;
+          setError(err instanceof Error ? err.message : 'Failed to start the chat');
+          return false;
+        }
+      }
+
       const images = attachments && attachments.length > 0 ? await convertAttachments(attachments) : [];
       return runTurn(
-        { taskId: uuid(), prompt: text.trim(), sessionId: await getChatSessionId(), cursor: 0 },
+        { taskId: uuid(), prompt: text.trim(), sessionId, cursor: 0 },
         images.map((img, i) => ({
           name: `image-${i + 1}.${img.media_type.split('/')[1] || 'jpg'}`,
           media_type: img.media_type,
@@ -382,8 +397,8 @@ export function useChat() {
     setTimeout(() => processQueue(), 0);
   }, [processQueue]);
 
-  /** Starts a new conversation; the old one stays on the computer. */
-  const clearHistory = useCallback(async () => {
+  /** Starts a new conversation, optionally in a workspace; the old one stays on the computer. */
+  const clearHistory = useCallback(async (workspaceId: string | null = null) => {
     abortRef.current?.abort();
     abortRef.current = null;
     queueRef.current = [];
@@ -391,13 +406,15 @@ export function useChat() {
     await savePendingTask(null);
     await saveChatSessionId(null);
     clear();
+    useWorkspaceStore.setState({ workspaceId });
     setHasMore(false);
   }, []);
 
   const openSession = useCallback(async (sessionId: string) => {
-    await clearHistory();
-    await saveChatSessionId(sessionId);
+    const session = useWorkspaceStore.getState().sessions?.find((s) => s.id === sessionId);
+    await clearHistory(session?.workspace_id);
     setRemoteSyncResolved(false);
+    await saveChatSessionId(sessionId);
     await loadHistory();
   }, [clearHistory]);
 

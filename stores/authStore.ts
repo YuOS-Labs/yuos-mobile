@@ -22,6 +22,7 @@ import type { CloudAccount, CloudComputer } from '../services/cloud';
 import { useChatStore } from './chatStore';
 import { useCalendarStore } from './calendarStore';
 import { useTodoStore } from './todoStore';
+import { useWorkspaceStore } from './workspaceStore';
 
 /**
  * The selected Yu computer: on the local network (`id` is its address) or
@@ -88,6 +89,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
     useChatStore.getState().resetForAuthChange();
     useCalendarStore.setState({ events: [] });
     useTodoStore.setState({ todos: [] });
+    useWorkspaceStore.setState({ workspaces: [], sessions: null, workspaceId: null });
     set({ computer, isAuthenticated: !!computer });
   };
 

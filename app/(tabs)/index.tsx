@@ -15,6 +15,7 @@ import {
   TextInput as RNTextInput,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { MenuView } from '@react-native-menu/menu';
 import { Icon, type IconName } from '../../components/ui/Icon';
 import { useChat } from '../../hooks/useChat';
 import { MessageBubble } from '../../components/chat/MessageBubble';
@@ -25,9 +26,14 @@ import { TAB_BAR_HEIGHT } from '../../components/layout/GlassTabBar';
 import { ErrorBanner } from '../../components/chat/ErrorBanner';
 import { ChatSkeleton } from '../../components/chat/ChatSkeleton';
 import { SessionList } from '../../components/chat/SessionList';
+import { WorkspaceHome } from '../../components/chat/WorkspaceHome';
+import { IconButton } from '../../components/ui/quiet';
+import { changeWorkspace } from '../../services/api';
 import type { Message, ImageAttachment } from '../../types';
 import { useChatStore } from '../../stores/chatStore';
 import { useAuthStore } from '../../stores/authStore';
+import { useToastStore } from '../../stores/toastStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { useThemeColors } from '../../hooks/useThemeColors';
 import { withAlpha } from '../../lib/color';
 
@@ -68,6 +74,11 @@ export default function ChatScreen() {
     openSession,
   } = useChat();
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const workspaceId = useWorkspaceStore((s) => s.workspaceId);
+  const workspace = workspaces.find((w) => w.id === workspaceId);
   const flatListRef = useRef<FlatList>(null);
   const isLoadingOlderRef = useRef(false);
   const [lastFailedText, setLastFailedText] = useState<string | null>(null);
@@ -130,6 +141,7 @@ export default function ChatScreen() {
   useEffect(() => {
     if (isAuthenticated && computerId) {
       loadHistory();
+      useWorkspaceStore.getState().refresh().catch((err) => console.warn('[Chat] Workspaces load failed:', err));
     }
   }, [isAuthenticated, computerId, loadHistory]);
 
@@ -161,6 +173,50 @@ export default function ChatScreen() {
     const ok = await sendMessage(lastFailedText);
     if (ok) setLastFailedText(null);
   }, [lastFailedText, dismissError, sendMessage]);
+
+  const openWorkspace = useCallback((id: string) => {
+    setSessionsOpen(false);
+    void clearHistory(id);
+  }, [clearHistory]);
+
+  const openChat = useCallback((id: string) => {
+    setSessionsOpen(false);
+    void openSession(id);
+  }, [openSession]);
+
+  const showError = (err: unknown) =>
+    useToastStore.getState().show(err instanceof Error ? err.message : String(err), 'error');
+
+  const rename = async (value: string) => {
+    setRenaming(false);
+    const name = value.trim();
+    if (!workspace || !name || name === workspace.name) return;
+    const { description, context } = workspace;
+    try {
+      const updated = await changeWorkspace(workspace, { action: 'update', draft: { name, description, context } });
+      useWorkspaceStore.getState().save(updated.workspace);
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const confirmDelete = () => {
+    if (!workspace) return;
+    Alert.alert(
+      `Delete ${workspace.name}?`,
+      'Its chats move to the archive and Yu keeps what it learned. Files stay where they are.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            useWorkspaceStore.getState().remove(workspace).then(() => clearHistory(), showError);
+          },
+        },
+      ],
+    );
+  };
 
   // Voice Chat toggle — inline orb mode for regular voice conversation
   // For inverted FlatList: reverse items so newest are at index 0.
@@ -338,6 +394,12 @@ export default function ChatScreen() {
     [],
   );
 
+  // The SQLite cache hasn't resolved yet, or it is empty and the first server
+  // sync is still running: returning users shouldn't see suggestion buttons.
+  const loading = !cacheLoaded || (messages.length === 0 && isAuthenticated && !remoteSyncResolved);
+  const empty = !loading && messages.length === 0;
+  const home = empty ? workspace : undefined;
+
   return (
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top', 'left', 'right']}>
       {/* Header — 48px */}
@@ -364,9 +426,9 @@ export default function ChatScreen() {
         </View>
       ) : (
         <View className="h-12 flex-row items-center justify-between px-gutter">
-          <View className="flex-row items-center">
+          <View className="min-w-0 flex-1 flex-row items-center">
             <Pressable
-              onPress={() => setSessionsOpen(true)}
+              onPress={() => { setCreating(false); setSessionsOpen(true); }}
               className="h-9 w-9 -ml-2 items-center justify-center active:opacity-50"
               hitSlop={6}
               accessibilityRole="button"
@@ -374,22 +436,61 @@ export default function ChatScreen() {
             >
               <Icon name="menu" size={22} color={colors.ink.secondary} />
             </Pressable>
-            <Text className="text-screen-sm text-ink-primary dark:text-dark-ink-primary">
-              Yu
-            </Text>
+            {home && renaming ? (
+              <TextInput
+                autoFocus
+                defaultValue={home.name}
+                maxLength={80}
+                returnKeyType="done"
+                onBlur={() => setRenaming(false)}
+                onSubmitEditing={(e) => void rename(e.nativeEvent.text)}
+                className="flex-1 text-screen-sm text-ink-primary dark:text-dark-ink-primary"
+                accessibilityLabel="Workspace name"
+              />
+            ) : (
+              <Pressable
+                onPress={() => workspace && openWorkspace(workspace.id)}
+                disabled={!workspace || !!home}
+                className="min-w-0 flex-1 active:opacity-50"
+                accessibilityRole={workspace && !home ? 'button' : 'header'}
+              >
+                <Text className="text-screen-sm text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
+                  {workspace?.name ?? 'Yu'}
+                </Text>
+              </Pressable>
+            )}
           </View>
           <View className="flex-row items-center">
-            <Pressable
-              onPress={openSearch}
-              className="h-9 w-9 items-center justify-center active:opacity-50"
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel="Search messages"
-            >
-              <Icon name="search" size={22} color={colors.ink.secondary} />
-            </Pressable>
+            {home ? (
+              <MenuView
+                actions={[
+                  { id: 'rename', title: 'Rename' },
+                  { id: 'delete', title: 'Delete', attributes: { destructive: true } },
+                ]}
+                onPressAction={({ nativeEvent }) => {
+                  if (nativeEvent.event === 'rename') setRenaming(true);
+                  else confirmDelete();
+                }}
+              >
+                <IconButton icon="more_horiz" label="Workspace options" />
+              </MenuView>
+            ) : (
+              <Pressable
+                onPress={openSearch}
+                className="h-9 w-9 items-center justify-center active:opacity-50"
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Search messages"
+              >
+                <Icon name="search" size={22} color={colors.ink.secondary} />
+              </Pressable>
+            )}
             <Pressable
               onPress={() => {
+                if (empty) {
+                  void clearHistory();
+                  return;
+                }
                 Alert.alert('Start a new chat?', 'This conversation stays on your computer.', [
                   { text: 'Cancel', style: 'cancel' },
                   { text: 'New Chat', onPress: () => { void clearHistory(); } },
@@ -454,13 +555,11 @@ export default function ChatScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={0}
       >
-        {!cacheLoaded ||
-        (messages.length === 0 && isAuthenticated && !remoteSyncResolved) ? (
-          // SQLite cache hasn't resolved yet, OR cache is empty and we're
-          // still waiting on the first server sync — show skeleton instead
-          // of EmptyState so returning users don't see suggestion buttons.
+        {loading ? (
           <ChatSkeleton />
-        ) : messages.length === 0 ? (
+        ) : home ? (
+          <WorkspaceHome key={home.id} workspace={home} onOpenChat={openChat} />
+        ) : empty ? (
           <EmptyState onSuggestionPress={handleSend} />
         ) : (
           <FlatList
@@ -491,6 +590,33 @@ export default function ChatScreen() {
           />
         )}
 
+        {empty && !home && (
+          <View className="flex-row px-4 pb-1.5">
+            <MenuView
+              actions={[
+                ...workspaces.map((w) => ({ id: w.id, title: w.name })),
+                { id: 'new', title: 'New workspace' },
+              ]}
+              onPressAction={({ nativeEvent }) => {
+                if (nativeEvent.event === 'new') {
+                  setCreating(true);
+                  setSessionsOpen(true);
+                } else {
+                  openWorkspace(nativeEvent.event);
+                }
+              }}
+            >
+              <View
+                className="h-9 flex-row items-center gap-1.5 rounded-full bg-surface-sunken dark:bg-dark-surface-sunken px-3"
+                accessibilityRole="button"
+              >
+                <Icon name="folder" size={17} color={colors.ink.tertiary} />
+                <Text className="text-small text-ink-secondary dark:text-dark-ink-secondary">No workspace</Text>
+                <Icon name="expand_more" size={17} color={colors.ink.tertiary} />
+              </View>
+            </MenuView>
+          </View>
+        )}
 
         <MessageInput
           ref={inputRef}
@@ -498,6 +624,7 @@ export default function ChatScreen() {
           disabled={false}
           isStreaming={isStreaming}
           onStopStreaming={stopStreaming}
+          placeholder={home ? `New chat in ${home.name}` : undefined}
         />
         {/*
           Sit the composer on top of the floating tab pill. When the keyboard
@@ -509,8 +636,11 @@ export default function ChatScreen() {
 
       <SessionList
         visible={sessionsOpen}
+        creating={creating}
+        onCreating={setCreating}
         onClose={() => setSessionsOpen(false)}
-        onSelect={(id) => { setSessionsOpen(false); void openSession(id); }}
+        onSelect={openChat}
+        onOpenWorkspace={openWorkspace}
       />
     </SafeAreaView>
   );
