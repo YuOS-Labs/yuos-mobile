@@ -160,8 +160,8 @@ export function getMeta() {
 export interface SessionSummary {
   id: string;
   title?: string | null;
-  created_at?: string;
-  updated_at?: string;
+  created_at?: string | number;
+  updated_at?: string | number;
   archived?: boolean;
   deleted?: boolean;
 }

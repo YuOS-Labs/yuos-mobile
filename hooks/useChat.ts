@@ -394,6 +394,13 @@ export function useChat() {
     setHasMore(false);
   }, []);
 
+  const openSession = useCallback(async (sessionId: string) => {
+    await clearHistory();
+    await saveChatSessionId(sessionId);
+    setRemoteSyncResolved(false);
+    await loadHistory();
+  }, [clearHistory]);
+
   const dismissError = useCallback(() => setError(null), []);
 
   const loadHistory = useCallback(async (_opts: { force?: boolean } = {}) => {
@@ -448,6 +455,7 @@ export function useChat() {
     sendMessage,
     stopStreaming,
     clearHistory,
+    openSession,
     dismissError,
     loadHistory,
     loadMore,

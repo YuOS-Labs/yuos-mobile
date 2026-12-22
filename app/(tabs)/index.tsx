@@ -24,6 +24,7 @@ import { EmptyState } from '../../components/chat/EmptyState';
 import { TAB_BAR_HEIGHT } from '../../components/layout/GlassTabBar';
 import { ErrorBanner } from '../../components/chat/ErrorBanner';
 import { ChatSkeleton } from '../../components/chat/ChatSkeleton';
+import { SessionList } from '../../components/chat/SessionList';
 import type { Message, ImageAttachment } from '../../types';
 import { useChatStore } from '../../stores/chatStore';
 import { useAuthStore } from '../../stores/authStore';
@@ -64,7 +65,9 @@ export default function ChatScreen() {
     hasMore,
     isLoadingMore,
     clearHistory,
+    openSession,
   } = useChat();
+  const [sessionsOpen, setSessionsOpen] = useState(false);
   const flatListRef = useRef<FlatList>(null);
   const isLoadingOlderRef = useRef(false);
   const [lastFailedText, setLastFailedText] = useState<string | null>(null);
@@ -361,9 +364,20 @@ export default function ChatScreen() {
         </View>
       ) : (
         <View className="h-12 flex-row items-center justify-between px-gutter">
-          <Text className="text-screen-sm text-ink-primary dark:text-dark-ink-primary">
-            Yu
-          </Text>
+          <View className="flex-row items-center">
+            <Pressable
+              onPress={() => setSessionsOpen(true)}
+              className="h-9 w-9 -ml-2 items-center justify-center active:opacity-50"
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Chats"
+            >
+              <Icon name="menu" size={22} color={colors.ink.secondary} />
+            </Pressable>
+            <Text className="text-screen-sm text-ink-primary dark:text-dark-ink-primary">
+              Yu
+            </Text>
+          </View>
           <View className="flex-row items-center">
             <Pressable
               onPress={openSearch}
@@ -493,6 +507,11 @@ export default function ChatScreen() {
         <View style={{ height: keyboardVisible ? 6 : TAB_BAR_HEIGHT }} />
       </KeyboardAvoidingView>
 
+      <SessionList
+        visible={sessionsOpen}
+        onClose={() => setSessionsOpen(false)}
+        onSelect={(id) => { setSessionsOpen(false); void openSession(id); }}
+      />
     </SafeAreaView>
   );
 }
