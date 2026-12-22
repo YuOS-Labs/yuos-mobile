@@ -33,12 +33,16 @@ Type check: `npx tsc --noEmit`.
 
 The server URL is a build-time setting. Official release automation can provide
 it as a GitHub Actions secret named `YUOS_CLOUD_SERVER` and expose it to the
-Expo build step:
+Expo build step, together with the Apple team ID used for the shared keychain:
 
 ```yaml
 env:
   YUOS_CLOUD_SERVER: ${{ secrets.YUOS_CLOUD_SERVER }}
+  APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 ```
+
+For local builds, put the same variables in `.env.local` (not committed); Expo
+loads it automatically.
 
 Builds without `YUOS_CLOUD_SERVER` connect directly to `yu agent serve`, either
 on the local network or on a server you run (see below). The official server

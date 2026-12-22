@@ -74,8 +74,7 @@
       "./plugins/with-yu-notification-service"
     ],
     "extra": {
-      "router": {},
-      "keychainGroup": "ABCDE12345.app.yuos.mobile"
+      "router": {}
     }
   }
 }
