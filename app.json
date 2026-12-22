@@ -22,6 +22,7 @@
         "NSCameraUsageDescription": "Yu uses the camera to scan your computer's pairing code and to take photos you attach to a chat.",
         "NSPhotoLibraryUsageDescription": "Yu uses only the photos you choose to attach to a chat.",
         "NSFaceIDUsageDescription": "Yu uses Face ID to unlock the app when you enable app lock.",
+        "NSLocalNetworkUsageDescription": "Yu connects straight to your computer when both are on the same Wi-Fi.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },

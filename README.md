@@ -4,6 +4,8 @@ Phone companion for your own Yu OS computer. The app pairs directly with the
 Yu agent web server running on the computer (`yu agent serve`) and gives you:
 
 - Chat with the Yu agent (streamed replies, image attachments, new chat)
+- Files both ways: send files from the phone to the computer's Downloads, and
+  download files the agent links from the computer (resumable, 1 MiB chunks)
 - Agent tasks running on the computer
 - To-dos, calendar events and task reminders from the computer's Calendar app
 - In-app notifications from the computer
@@ -12,7 +14,9 @@ Yu agent web server running on the computer (`yu agent serve`) and gives you:
 Cloud accounts and encrypted relay connections are optional. To enable them,
 build with the URL of a YuOS Cloud server in `YUOS_CLOUD_SERVER`. Without it,
 local computer pairing still works, while account and relay features are
-unavailable.
+unavailable. When the phone is on the same Wi-Fi as a cloud computer, the app
+connects to it directly (TCP 47913) over the same encrypted channel instead of
+going through the relay.
 
 ## Tech Stack
 

@@ -66,7 +66,9 @@ interface AuthState {
 }
 
 function withMeta(computer: Computer, meta: ComputerMeta): Computer {
-  return { ...computer, hostname: meta.hostname, model: meta.model, provider: meta.provider, version: meta.version };
+  // A cloud computer keeps the name it was bound with, which the Computers list also shows.
+  const hostname = computer.kind === 'cloud' ? computer.hostname : meta.hostname;
+  return { ...computer, hostname, model: meta.model, provider: meta.provider, version: meta.version };
 }
 
 function lanComputer(baseUrl: string): Computer {

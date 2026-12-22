@@ -1,6 +1,7 @@
 /**
- * Encrypted request channel to one computer through the Yu cloud relay.
- * One WebSocket carries a Noise IK session; requests are multiplexed on it.
+ * Encrypted request channel to one computer, through the Yu cloud relay or
+ * directly on the local network. One WebSocket carries a Noise IK session;
+ * requests are multiplexed on it.
  */
 import { initiate, type Session } from './noise';
 
@@ -23,9 +24,9 @@ export class RelayError extends Error {
 }
 
 export interface RelayTarget {
-  server: string;
-  accountToken: string;
-  deviceId: string;
+  /** The relay's `/v1/relay/connect?device=` URL, or `ws://ip:port` on the local network. */
+  url: string;
+  headers?: Record<string, string>;
   pcPublicKey: Uint8Array;
   phoneKey: Uint8Array;
   ephemeralKey: Uint8Array;
@@ -36,7 +37,7 @@ export interface RelayRequest {
   method: string;
   path: string;
   headers?: Record<string, string>;
-  body?: string;
+  body?: string | Uint8Array;
 }
 
 interface Pending {
@@ -44,6 +45,15 @@ interface Pending {
   onChunk(chunk: Uint8Array): void;
   resolve(): void;
   reject(error: Error): void;
+}
+
+function lanAddresses(payload: Uint8Array): string[] {
+  try {
+    const lan = JSON.parse(new TextDecoder().decode(payload))?.lan;
+    return Array.isArray(lan) ? lan.filter((address) => typeof address === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 function withId(kind: number, id: number, data?: Uint8Array): Uint8Array {
@@ -57,6 +67,8 @@ function withId(kind: number, id: number, data?: Uint8Array): Uint8Array {
 export class RelayConnection {
   readonly ready: Promise<void>;
   closed = false;
+  /** Where the computer can be reached directly on the local network, from its handshake reply. */
+  lan: string[] = [];
   private ws!: WebSocket;
   private session: Session | null = null;
   private pending = new Map<number, Pending>();
@@ -64,9 +76,8 @@ export class RelayConnection {
 
   constructor(target: RelayTarget) {
     this.ready = new Promise((resolve, reject) => {
-      const url = `${target.server.replace(/^http/, 'ws')}/v1/relay/connect?device=${encodeURIComponent(target.deviceId)}`;
       const Socket = WebSocket as unknown as new (url: string, protocols: undefined, options: object) => WebSocket;
-      const ws = new Socket(url, undefined, { headers: { Authorization: `Bearer ${target.accountToken}` } });
+      const ws = new Socket(target.url, undefined, { headers: target.headers ?? {} });
       this.ws = ws;
       ws.binaryType = 'arraybuffer';
       const payload = target.bindSecret ? encoder.encode(JSON.stringify({ bind_secret: target.bindSecret })) : new Uint8Array(0);
@@ -80,6 +91,7 @@ export class RelayConnection {
             this.receive(this.session.recv.decrypt(data));
           } else {
             this.session = handshake.finish(data);
+            this.lan = lanAddresses(this.session.payload);
             resolve();
           }
         } catch {
@@ -121,19 +133,18 @@ export class RelayConnection {
   /** Streams one HTTP exchange; resolves with the status once the response has ended. */
   async request(
     req: RelayRequest,
-    onChunk: (text: string) => void,
+    onData: (chunk: Uint8Array) => void,
     signal?: AbortSignal,
   ): Promise<{ status: number; headers: Record<string, string> }> {
     await this.ready;
     if (this.closed) throw new RelayError('network');
     const id = this.nextId++;
-    const decoder = new TextDecoder();
     let status = 0;
     let headers: Record<string, string> = {};
     await new Promise<void>((resolve, reject) => {
       this.pending.set(id, {
         onHead: (s, h) => { status = s; headers = h; },
-        onChunk: (chunk) => onChunk(decoder.decode(chunk, { stream: true })),
+        onChunk: onData,
         resolve,
         reject,
       });
@@ -150,14 +161,12 @@ export class RelayConnection {
       message[0] = REQ_HEAD;
       message.set(head, 1);
       this.send(message);
-      const body = req.body ? encoder.encode(req.body) : new Uint8Array(0);
+      const body = typeof req.body === 'string' ? encoder.encode(req.body) : req.body ?? new Uint8Array(0);
       for (let offset = 0; offset < body.length; offset += MAX_CHUNK) {
         this.send(withId(REQ_BODY, id, body.subarray(offset, offset + MAX_CHUNK)));
       }
       this.send(withId(REQ_END, id));
     });
-    const rest = decoder.decode();
-    if (rest) onChunk(rest);
     return { status, headers };
   }
 

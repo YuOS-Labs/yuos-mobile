@@ -1,38 +1,35 @@
 /**
- * AttachmentSheet — ChatGPT-style bottom sheet with camera + recent photos strip.
+ * AttachmentSheet — bottom sheet with camera, files and a strip of recent
+ * photos that toggle in and out of the message.
  * Slides up from the bottom when the "+" button is tapped.
  */
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import {
   View,
   Text,
   Pressable,
-  Image,
   FlatList,
   Animated,
-  Dimensions,
   Platform,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { Icon, type IconName } from '../ui/Icon';
 import * as MediaLibrary from 'expo-media-library';
 import { useThemeColors } from '../../hooks/useThemeColors';
+import type { LibraryAsset } from '../../hooks/useImagePicker';
 
 const THUMB_SIZE = 80;
 const SHEET_HEIGHT = 140;
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 interface Props {
   visible: boolean;
   onClose: () => void;
   onTakePhoto: () => void;
   onPickFromLibrary: () => void;
-  onSelectAsset: (uri: string) => void;
+  onPickFiles: () => void;
+  onToggleAsset: (asset: LibraryAsset) => void;
+  selectedAssets: string[];
   maxSelectable: number;
-}
-
-interface RecentPhoto {
-  id: string;
-  uri: string;
 }
 
 export function AttachmentSheet({
@@ -40,11 +37,13 @@ export function AttachmentSheet({
   onClose,
   onTakePhoto,
   onPickFromLibrary,
-  onSelectAsset,
+  onPickFiles,
+  onToggleAsset,
+  selectedAssets,
   maxSelectable,
 }: Props) {
   const colors = useThemeColors();
-  const [recentPhotos, setRecentPhotos] = useState<RecentPhoto[]>([]);
+  const [recentPhotos, setRecentPhotos] = useState<LibraryAsset[]>([]);
   const [hasPermission, setHasPermission] = useState(false);
   const slideAnim = useRef(new Animated.Value(SHEET_HEIGHT)).current;
 
@@ -65,14 +64,7 @@ export function AttachmentSheet({
         mediaType: 'photo',
         sortBy: [MediaLibrary.SortBy.creationTime],
       });
-
-      const photos = await Promise.all(
-        assets.map(async (asset) => {
-          const info = await MediaLibrary.getAssetInfoAsync(asset);
-          return { id: asset.id, uri: info.localUri || asset.uri };
-        }),
-      );
-      setRecentPhotos(photos);
+      setRecentPhotos(assets.map(({ id, uri, width, height }) => ({ id, uri, width, height })));
     })();
   }, [visible]);
 
@@ -98,10 +90,22 @@ export function AttachmentSheet({
     onPickFromLibrary();
   };
 
-  const handleSelectPhoto = (uri: string) => {
+  const handlePickFiles = () => {
     onClose();
-    onSelectAsset(uri);
+    onPickFiles();
   };
+
+  const tile = (icon: IconName, label: string, onPress: () => void) => (
+    <Pressable
+      onPress={onPress}
+      className="items-center justify-center rounded-xl bg-surface-muted dark:bg-dark-surface-muted"
+      style={{ width: THUMB_SIZE, height: THUMB_SIZE }}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+    >
+      <Icon name={icon} size={28} color={colors.ink.secondary} />
+    </Pressable>
+  );
 
   return (
     <Animated.View
@@ -128,31 +132,53 @@ export function AttachmentSheet({
       <FlatList
         horizontal
         data={recentPhotos}
+        extraData={selectedAssets}
         keyExtractor={(item) => item.id}
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{ paddingHorizontal: 12, paddingVertical: 6, gap: 8 }}
         ListHeaderComponent={
-          <Pressable
-            onPress={handleTakePhoto}
-            className="items-center justify-center rounded-xl bg-surface-muted dark:bg-dark-surface-muted"
-            style={{ width: THUMB_SIZE, height: THUMB_SIZE }}
-          >
-            <Icon name="photo_camera" size={28} color={colors.ink.secondary} />
-          </Pressable>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {tile('photo_camera', 'Take photo', handleTakePhoto)}
+            {tile('attach_file', 'Choose files', handlePickFiles)}
+          </View>
         }
-        renderItem={({ item }) => (
-          <Pressable
-            onPress={() => handleSelectPhoto(item.uri)}
-            disabled={maxSelectable <= 0}
-            style={{ opacity: maxSelectable <= 0 ? 0.4 : 1 }}
-          >
-            <Image
-              source={{ uri: item.uri }}
-              style={{ width: THUMB_SIZE, height: THUMB_SIZE, borderRadius: 12 }}
-              resizeMode="cover"
-            />
-          </Pressable>
-        )}
+        renderItem={({ item }) => {
+          const selected = selectedAssets.includes(item.id);
+          const disabled = !selected && maxSelectable <= 0;
+          return (
+            <Pressable
+              onPress={() => onToggleAsset(item)}
+              disabled={disabled}
+              style={{ opacity: disabled ? 0.4 : 1 }}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: selected }}
+            >
+              <Image
+                source={{ uri: item.uri }}
+                style={{ width: THUMB_SIZE, height: THUMB_SIZE, borderRadius: 12 }}
+                contentFit="cover"
+                recyclingKey={item.id}
+              />
+              {selected && (
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: 6,
+                    right: 6,
+                    width: 20,
+                    height: 20,
+                    borderRadius: 10,
+                    backgroundColor: '#fff',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Icon name="check_circle.fill" size={22} color={colors.primary[500]} />
+                </View>
+              )}
+            </Pressable>
+          );
+        }}
         ListEmptyComponent={
           !hasPermission ? (
             <View className="items-center justify-center px-4" style={{ height: THUMB_SIZE }}>

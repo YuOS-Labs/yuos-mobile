@@ -12,7 +12,9 @@ import { ExecutionFooter } from './ExecutionFooter';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { LinkifiedText } from './LinkifiedText';
 import { ImageViewer } from './ImageViewer';
+import { FileCard } from './FileCard';
 import { BubbleActionMenu, type BubbleAction, type BubbleAnchor } from './BubbleActionMenu';
+import { fileLinks, withoutFileLinkLines } from '../../lib/fileLinks';
 import type { Message } from '../../types';
 
 const ANIMATION_RECENCY_MS = 2000;
@@ -131,6 +133,13 @@ function MessageBubbleInner({
     return message.attachments?.length ? raw.replace(/!\[.*?\]\(.*?\)\n?/g, '').trim() : raw;
   }, [message.content, message.attachments]);
 
+  const files = useMemo(() => fileLinks(message.content || ''), [message.content]);
+  // The user's own file links show only as cards.
+  const userText = useMemo(
+    () => (files.length ? withoutFileLinkLines(message.content || '') : message.content || ''),
+    [files, message.content],
+  );
+
   // Hide empty streaming bubble until first content arrives
   if (isStreaming && !message.content) {
     return null;
@@ -166,7 +175,8 @@ function MessageBubbleInner({
     >
         {(() => {
           if (isUser || isError) {
-            return (
+            const text = isUser ? userText : message.content || '';
+            return text ? (
               <LinkifiedText
                 style={{ fontSize: 16, lineHeight: 24 }}
                 className={cn(
@@ -175,9 +185,9 @@ function MessageBubbleInner({
                     : 'text-ink-primary dark:text-dark-ink-primary',
                 )}
               >
-                {message.content || ''}
+                {text}
               </LinkifiedText>
-            );
+            ) : null;
           }
 
           return content ? <MarkdownRenderer content={content} /> : null;
@@ -185,15 +195,15 @@ function MessageBubbleInner({
 
         {/* Attached images */}
         {message.attachments && message.attachments.length > 0 && (
-          <View className={cn('flex-row flex-wrap gap-2', message.content ? 'mt-2' : '')}>
+          <View className={cn('flex-row flex-wrap gap-2', (isUser ? userText : content) ? 'mt-2' : '')}>
             {message.attachments.map((att, i) => (
               <Pressable key={att.uri} onPress={() => setViewerIndex(i)}>
                 <Image
                   source={{ uri: att.uri }}
-                  className="rounded-xl"
                   style={{
                     width: message.attachments!.length === 1 ? 200 : 120,
                     height: message.attachments!.length === 1 ? 200 : 120,
+                    borderRadius: 12,
                   }}
                   contentFit="cover"
                   cachePolicy="memory-disk"
@@ -202,6 +212,14 @@ function MessageBubbleInner({
                   accessibilityLabel="Tap to view image"
                 />
               </Pressable>
+            ))}
+          </View>
+        )}
+
+        {files.length > 0 && (
+          <View className={cn((isUser ? userText : content) || message.attachments?.length ? 'mt-2' : '')} style={{ gap: 6 }}>
+            {files.map((file) => (
+              <FileCard key={file.path} name={file.name} path={file.path} />
             ))}
           </View>
         )}

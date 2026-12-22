@@ -3,6 +3,7 @@ import { View, Image as RNImage, Dimensions, Linking, Platform } from 'react-nat
 import { Image } from 'expo-image';
 import Markdown from 'react-native-markdown-display';
 import { useThemeColors } from '../../hooks/useThemeColors';
+import { useTransferStore } from '../../services/transfers';
 
 
 interface MarkdownRendererProps {
@@ -310,6 +311,10 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
 
   const handleLinkPress = useCallback((url: string) => {
     try {
+      if (url.startsWith('/')) {
+        useTransferStore.getState().open(decodeURIComponent(url));
+        return false;
+      }
       const parsed = new URL(url);
       const ALLOWED_SCHEMES = ['http:', 'https:', 'mailto:', 'tel:', 'maps:', 'geo:'];
       if (ALLOWED_SCHEMES.includes(parsed.protocol)) {

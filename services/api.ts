@@ -3,7 +3,7 @@
  * local network (`yu agent serve`) or through the encrypted Yu cloud relay.
  */
 import { savePairing, type Pairing } from './tokenStorage';
-import { relayRequest } from './cloud';
+import { relayRequest, relayRequestBytes } from './cloud';
 import { RelayError } from './relay/transport';
 
 const TOKEN_TTL_SECONDS = 60 * 60;
@@ -49,12 +49,13 @@ async function errorFromResponse(resp: Response): Promise<Error> {
   return errorFromText(resp.status, await resp.text().catch(() => ''));
 }
 
-function errorFromText(status: number, text: string): Error {
+function errorFromText(status: number, text: string): Error & { status: number } {
+  let message = text || `Request failed (${status})`;
   try {
     const body = JSON.parse(text);
-    if (body?.error) return new Error(String(body.error));
+    if (body?.error) message = String(body.error);
   } catch { /* not JSON */ }
-  return new Error(text || `Request failed (${status})`);
+  return Object.assign(new Error(message), { status });
 }
 
 /** Exchange the computer's pairing code for a short-lived access token. */
@@ -134,6 +135,35 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   if (!resp.ok) throw await errorFromResponse(resp);
   const text = await resp.text();
   return (text ? JSON.parse(text) : undefined) as T;
+}
+
+/** One request with a binary body or response, for file transfers. */
+export async function requestBytes(
+  path: string,
+  init: { method?: string; body?: Uint8Array<ArrayBuffer> } = {},
+): Promise<Uint8Array> {
+  const method = init.method ?? 'GET';
+  const headers = { 'Content-Type': 'application/octet-stream' };
+  if (cloudComputerId) {
+    const { status, body } = await relayRequestBytes(cloudComputerId, { method, path, headers, body: init.body })
+      .catch((err) => {
+        throw err instanceof RelayError ? new Error(relayErrorMessage(err)) : err;
+      });
+    if (status < 200 || status >= 300) throw errorFromText(status, new TextDecoder().decode(body));
+    return body;
+  }
+  const send = async (forceRefresh: boolean) => {
+    const { baseUrl, token } = await getAccess(forceRefresh);
+    return fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { ...headers, Authorization: `Bearer ${token}` },
+      body: init.body,
+    });
+  };
+  let resp = await send(false);
+  if (resp.status === 401) resp = await send(true);
+  if (!resp.ok) throw await errorFromResponse(resp);
+  return new Uint8Array(await resp.arrayBuffer());
 }
 
 function post<T>(path: string, body: unknown = {}): Promise<T> {

@@ -244,10 +244,15 @@ export async function removeComputer(account: CloudAccount, id: string) {
 // ── Relay ────────────────────────────────────────────────────────────────
 
 let connection: { deviceId: string; relay: Promise<RelayConnection> } | null = null;
+/** A direct connection on the local network, preferred while it is open. */
+let lan: { deviceId: string; relay: RelayConnection } | null = null;
+let lanCheckedAt = 0;
 
 export function closeRelay() {
   connection?.relay.then((r) => r.close()).catch(() => {});
   connection = null;
+  lan?.relay.close();
+  lan = null;
 }
 
 async function openRelay(deviceId: string): Promise<RelayConnection> {
@@ -260,9 +265,8 @@ async function openRelay(deviceId: string): Promise<RelayConnection> {
   const deadline = Date.now() + (computer.bindSecret ? 30_000 : 0);
   for (;;) {
     const relay = new RelayConnection({
-      server: CLOUD_SERVER,
-      accountToken: account.token,
-      deviceId,
+      url: `${CLOUD_SERVER.replace(/^http/, 'ws')}/v1/relay/connect?device=${encodeURIComponent(deviceId)}`,
+      headers: { Authorization: `Bearer ${account.token}` },
       pcPublicKey: unb64(computer.pcPublicKey),
       phoneKey,
       ephemeralKey: getRandomBytes(32),
@@ -273,6 +277,7 @@ async function openRelay(deviceId: string): Promise<RelayConnection> {
       if (!computer.authorized || computer.bindSecret) {
         await updateComputer(deviceId, { authorized: true, bindSecret: undefined });
       }
+      lanCheckedAt = 0;
       return relay;
     } catch (err) {
       if (err instanceof RelayError && err.code === 'phone_authorization_required') {
@@ -284,7 +289,34 @@ async function openRelay(deviceId: string): Promise<RelayConnection> {
   }
 }
 
-async function relayFor(deviceId: string): Promise<RelayConnection> {
+/** Opens a direct connection when the phone is on the computer's network. */
+async function connectLan(deviceId: string, addresses: string[]) {
+  const computer = (await getComputers()).find((c) => c.id === deviceId);
+  if (!computer) return;
+  const pcPublicKey = unb64(computer.pcPublicKey);
+  const phoneKey = await getPhoneKey();
+  for (const address of addresses) {
+    const relay = new RelayConnection({ url: `ws://${address}`, pcPublicKey, phoneKey, ephemeralKey: getRandomBytes(32) });
+    const ok = await Promise.race([
+      relay.ready.then(() => true, () => false),
+      new Promise<boolean>((resolve) => setTimeout(resolve, 3000, false)),
+    ]);
+    if (ok && connection?.deviceId === deviceId) {
+      lan?.relay.close();
+      lan = { deviceId, relay };
+      return;
+    }
+    relay.close();
+  }
+}
+
+function checkLan(deviceId: string, relay: RelayConnection) {
+  if (!relay.lan.length || Date.now() - lanCheckedAt < 30_000) return;
+  lanCheckedAt = Date.now();
+  connectLan(deviceId, relay.lan).catch(() => {});
+}
+
+async function cloudRelay(deviceId: string): Promise<RelayConnection> {
   if (connection?.deviceId === deviceId) {
     const relay = await connection.relay.catch(() => null);
     if (relay && !relay.closed) return relay;
@@ -297,14 +329,45 @@ async function relayFor(deviceId: string): Promise<RelayConnection> {
   return relay;
 }
 
-/** One HTTP exchange with the computer's agent API through the encrypted relay. */
+async function relayFor(deviceId: string): Promise<RelayConnection> {
+  if (lan?.deviceId === deviceId && !lan.relay.closed) return lan.relay;
+  const relay = await cloudRelay(deviceId);
+  checkLan(deviceId, relay);
+  return relay;
+}
+
+/** One HTTP exchange with the computer's agent API, streamed as text. */
 export async function relayRequest(
   deviceId: string,
   req: RelayRequest,
   onChunk: (text: string) => void,
   signal?: AbortSignal,
 ): Promise<{ status: number; headers: Record<string, string> }> {
-  return (await relayFor(deviceId)).request(req, onChunk, signal);
+  const decoder = new TextDecoder();
+  const result = await (await relayFor(deviceId)).request(
+    req,
+    (bytes) => onChunk(decoder.decode(bytes, { stream: true })),
+    signal,
+  );
+  const rest = decoder.decode();
+  if (rest) onChunk(rest);
+  return result;
+}
+
+/** One HTTP exchange with a binary response, for file transfers. */
+export async function relayRequestBytes(
+  deviceId: string,
+  req: RelayRequest,
+): Promise<{ status: number; body: Uint8Array }> {
+  const chunks: Uint8Array[] = [];
+  const { status } = await (await relayFor(deviceId)).request(req, (bytes) => chunks.push(bytes.slice()));
+  const body = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return { status, body };
 }
 
 /** Makes sure the phone can reach and is authorized on the computer. */

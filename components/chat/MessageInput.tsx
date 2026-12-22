@@ -9,9 +9,13 @@ import {
   Animated,
 } from 'react-native';
 import { Image } from 'expo-image';
+import * as DocumentPicker from 'expo-document-picker';
 import { Icon, type IconName } from '../ui/Icon';
 import * as Haptics from 'expo-haptics';
-import { cn } from '../../lib/utils';
+import { cn, makeId } from '../../lib/utils';
+import { fileLink } from '../../lib/fileLinks';
+import { uploadFile } from '../../services/transfers';
+import { useToastStore } from '../../stores/toastStore';
 import { useSpeechInput } from '../../hooks/useSpeechInput';
 import { useImagePicker, type ImageAttachment } from '../../hooks/useImagePicker';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -23,6 +27,17 @@ function formatElapsed(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+/** A file being sent to the computer; `path` is where it landed there. */
+interface Upload {
+  id: string;
+  name: string;
+  uri: string;
+  progress: number;
+  path?: string;
+  error?: boolean;
+  controller: AbortController;
 }
 
 interface Props {
@@ -50,13 +65,58 @@ export const MessageInput = memo(
     pickImages,
     takePhoto,
     pickFromLibrary,
-    addByUri,
+    toggleAsset,
     removeAttachment,
     clearAttachments,
     hasAttachments,
+    converting,
     remaining,
   } = useImagePicker();
   const [sheetVisible, setSheetVisible] = useState(false);
+  const [uploads, setUploads] = useState<Upload[]>([]);
+
+  const patchUpload = useCallback((id: string, patch: Partial<Upload>) => {
+    setUploads((prev) => prev.map((u) => (u.id === id ? { ...u, ...patch } : u)));
+  }, []);
+
+  const startUpload = useCallback((upload: Upload) => {
+    uploadFile(upload.uri, upload.name, (progress) => patchUpload(upload.id, { progress }), upload.controller.signal)
+      .then((path) => patchUpload(upload.id, { path, progress: 1 }))
+      .catch((err) => {
+        if (err?.name === 'AbortError') return;
+        patchUpload(upload.id, { error: true });
+        useToastStore.getState().show(err instanceof Error ? err.message : String(err), 'error');
+      });
+  }, [patchUpload]);
+
+  const pickFiles = useCallback(async () => {
+    const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
+    if (result.canceled) return;
+    const added = result.assets.map((asset) => ({
+      id: makeId(),
+      name: asset.name,
+      uri: asset.uri,
+      progress: 0,
+      controller: new AbortController(),
+    }));
+    setUploads((prev) => [...prev, ...added]);
+    added.forEach(startUpload);
+  }, [startUpload]);
+
+  const retryUpload = (upload: Upload) => {
+    const next = { ...upload, progress: 0, error: false, controller: new AbortController() };
+    setUploads((prev) => prev.map((u) => (u.id === upload.id ? next : u)));
+    startUpload(next);
+  };
+
+  const removeUpload = (upload: Upload) => {
+    upload.controller.abort();
+    setUploads((prev) => prev.filter((u) => u.id !== upload.id));
+  };
+
+  /** The message text with a link line for each file sent to the computer. */
+  const compose = (body: string) =>
+    [body, uploads.map((u) => fileLink(u.name, u.path!)).join('\n')].filter(Boolean).join('\n\n');
 
   // Recording timer
   const [recordingElapsed, setRecordingElapsed] = useState(0);
@@ -113,13 +173,17 @@ export const MessageInput = memo(
     };
   }, [isRecording]);
 
+  const hasContent = text.trim().length > 0 || hasAttachments || uploads.length > 0;
+  const ready = !converting && uploads.every((u) => u.path);
+  const canSend = hasContent && ready && !disabled && !isRecording && !isStopping;
+
   const handleSend = () => {
-    const trimmed = text.trim();
-    if (!trimmed && !hasAttachments) return;
+    if (!canSend) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    onSend(trimmed, hasAttachments ? attachments : undefined);
+    onSend(compose(text.trim()), hasAttachments ? attachments : undefined);
     setText('');
     clearAttachments();
+    setUploads([]);
     setSheetVisible(false);
   };
 
@@ -153,8 +217,6 @@ export const MessageInput = memo(
     }
   }, [isRecording, startRecording, stopRecording]);
 
-  const canSend =
-    (text.trim().length > 0 || hasAttachments) && !disabled && !isRecording && !isStopping;
   const canSendRecording = isRecording && !isStopping;
   const micDisabled = disabled || isStopping;
 
@@ -201,11 +263,16 @@ export const MessageInput = memo(
     const transcription = await stopRecording();
     if (transcription) {
       const combined = text.trim() ? text.trim() + ' ' + transcription : transcription;
-      onSend(combined, hasAttachments ? attachments : undefined);
+      if (!ready) {
+        setText(combined);
+        return;
+      }
+      onSend(compose(combined), hasAttachments ? attachments : undefined);
       setText('');
       clearAttachments();
+      setUploads([]);
     }
-  }, [isRecording, isStopping, stopRecording, text, onSend, hasAttachments, attachments, clearAttachments]);
+  }, [isRecording, isStopping, stopRecording, text, onSend, hasAttachments, attachments, clearAttachments, ready, compose]);
 
   return (
     <View>
@@ -241,8 +308,8 @@ export const MessageInput = memo(
         </View>
       )}
 
-      {/* Image attachment previews */}
-      {hasAttachments && (
+      {/* Image and file attachment previews */}
+      {(hasAttachments || uploads.length > 0) && (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -251,9 +318,10 @@ export const MessageInput = memo(
         >
           {attachments.map((attachment) => (
             <View key={attachment.uri} className="relative">
+              {/* expo-image takes no className: size it with style. */}
               <Image
                 source={{ uri: attachment.uri }}
-                className="h-16 w-16 rounded-lg"
+                style={{ width: 64, height: 64, borderRadius: 8 }}
                 contentFit="cover"
                 cachePolicy="memory-disk"
                 recyclingKey={attachment.uri}
@@ -272,6 +340,40 @@ export const MessageInput = memo(
                 <Icon name="close" size={12} color={colors.ink.inverse} />
               </Pressable>
             </View>
+          ))}
+          {uploads.map((upload) => (
+            <Pressable
+              key={upload.id}
+              onPress={upload.error ? () => retryUpload(upload) : undefined}
+              className="relative h-16 flex-row items-center rounded-lg bg-surface-muted dark:bg-dark-surface-muted px-3"
+              style={{ gap: 8, maxWidth: 200 }}
+              accessibilityLabel={upload.name}
+            >
+              <Icon
+                name={upload.error ? 'refresh' : 'description'}
+                size={20}
+                color={upload.error ? colors.status.error : colors.ink.tertiary}
+              />
+              <View style={{ flexShrink: 1 }}>
+                <Text numberOfLines={1} ellipsizeMode="middle" className="text-small text-ink-primary dark:text-dark-ink-primary">
+                  {upload.name}
+                </Text>
+                {!upload.path && !upload.error && (
+                  <Text className="text-caption tabular-nums text-ink-tertiary dark:text-dark-ink-tertiary">
+                    {Math.round(upload.progress * 100)}%
+                  </Text>
+                )}
+              </View>
+              <Pressable
+                onPress={() => removeUpload(upload)}
+                className="absolute -right-1.5 -top-1.5 h-5 w-5 items-center justify-center rounded-full bg-ink-primary dark:bg-dark-ink-primary"
+                accessibilityRole="button"
+                accessibilityLabel="Remove file"
+                hitSlop={12}
+              >
+                <Icon name="close" size={12} color={colors.ink.inverse} />
+              </Pressable>
+            </Pressable>
           ))}
         </ScrollView>
       )}
@@ -378,12 +480,12 @@ export const MessageInput = memo(
                 style={{ height: 38, width: 38, alignItems: 'center', justifyContent: 'center' }}
                 className={cn('active:opacity-50', disabled && 'opacity-40')}
                 accessibilityRole="button"
-                accessibilityLabel="Attach photo"
+                accessibilityLabel="Attach"
               >
                 <Icon
                   name="add"
                   size={22}
-                  color={hasAttachments ? colors.primary[500] : colors.ink.secondary}
+                  color={hasAttachments || uploads.length > 0 ? colors.primary[500] : colors.ink.secondary}
                   accessible={false}
                 />
               </Pressable>
@@ -417,11 +519,15 @@ export const MessageInput = memo(
                 send. Rendering both at once (one of them permanently dimmed)
                 cost ~48px of a 393px screen and made the field feel cramped.
               */}
-              {canSend ? (
+              {hasContent ? (
                 <Pressable
                   onPress={handleSend}
+                  disabled={!canSend}
                   style={{ height: 38, width: 38, alignItems: 'center', justifyContent: 'center' }}
-                  className="items-center justify-center rounded-full bg-ink-primary dark:bg-dark-ink-primary active:opacity-80"
+                  className={cn(
+                    'items-center justify-center rounded-full bg-ink-primary dark:bg-dark-ink-primary active:opacity-80',
+                    !canSend && 'opacity-30',
+                  )}
                   accessibilityRole="button"
                   accessibilityLabel="Send message"
                 >
@@ -495,7 +601,9 @@ export const MessageInput = memo(
         onClose={() => setSheetVisible(false)}
         onTakePhoto={takePhoto}
         onPickFromLibrary={pickFromLibrary}
-        onSelectAsset={addByUri}
+        onPickFiles={pickFiles}
+        onToggleAsset={toggleAsset}
+        selectedAssets={attachments.flatMap((a) => (a.assetId ? [a.assetId] : []))}
         maxSelectable={remaining}
       />
     </View>
