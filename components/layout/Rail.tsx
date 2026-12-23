@@ -14,6 +14,8 @@ const PAGES = [
   { name: 'tasks', label: 'Agent Tasks', icon: 'bolt', activeIcon: 'bolt.fill' },
 ] as const;
 
+export const RAIL_WIDTH = 80;
+
 /** The page in PAGES that each page opened from it belongs to. */
 const PARENT: Record<string, string> = { note: 'notes', 'event-editor': 'calendar' };
 
@@ -42,7 +44,7 @@ export function Rail({ state, navigation, badge }: BottomTabBarProps & { badge: 
     <View
       className="border-r border-glass-hairline bg-surface-page dark:border-dark-glass-hairline dark:bg-dark-surface-page"
       style={{
-        width: 80 + insets.left,
+        width: RAIL_WIDTH + insets.left,
         paddingLeft: insets.left,
         paddingTop: insets.top + 4,
         paddingBottom: insets.bottom + 8,

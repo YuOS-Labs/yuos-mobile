@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View, Text, ScrollView, Pressable, ActivityIndicator,
-  RefreshControl, Animated, Easing, type DimensionValue,
+  RefreshControl, Animated, Easing, useWindowDimensions, type DimensionValue,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTabBarClearance } from '../../../components/layout/GlassTabBar';
+import { RAIL_WIDTH } from '../../../components/layout/Rail';
 import { Icon, type IconName } from '../../../components/ui/Icon';
 import { router } from 'expo-router';
 import { MenuView } from '@react-native-menu/menu';
@@ -22,7 +23,8 @@ const TOTAL_HOURS = 24;
 const EVENT_CELL_WIDTH = 88;
 const EVENT_LINE_HEIGHT = 18;
 /** A month at least this wide has the selected day's events beside it. */
-const AGENDA_WIDTH = 1000;
+const AGENDA_MIN_WIDTH = 1000;
+const AGENDA_WIDTH = 320;
 const DAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
 const DAY_LABELS_FULL = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTH_NAMES = [
@@ -458,9 +460,12 @@ function MonthView({
   const today = useMemo(todayStr, []);
   const { month, year } = useMemo(() => getMonthYear(selectedDate), [selectedDate]);
   const gridDates = useMemo(() => getMonthGridDates(selectedDate), [selectedDate]);
-  const [width, setWidth] = useState(0);
-  const beside = width >= AGENDA_WIDTH;
-  const [cellWidth, setCellWidth] = useState(0);
+  const windowWidth = useWindowDimensions().width;
+  const wide = useWide();
+  // Right for the first frame already; `onLayout` follows any change.
+  const [width, setWidth] = useState(wide ? windowWidth - RAIL_WIDTH : windowWidth);
+  const beside = width >= AGENDA_MIN_WIDTH;
+  const cellWidth = ((beside ? width - AGENDA_WIDTH : width) - 16) / 7; // 8px padding each side
   const listsEvents = cellWidth >= EVENT_CELL_WIDTH;
   const eventLines = Math.floor((cellWidth * 0.85 - 40) / EVENT_LINE_HEIGHT);
 
@@ -503,7 +508,7 @@ function MonthView({
         </View>
 
         {/* Grid */}
-        <View className="px-2" onLayout={(e) => setCellWidth((e.nativeEvent.layout.width - 16) / 7)}>
+        <View className="px-2">
           {Array.from({ length: 6 }, (_, row) => (
             <View
               key={row}
@@ -635,7 +640,7 @@ function MonthView({
 
       </View>
 
-      <View style={beside ? { width: 320 } : undefined}>
+      <View style={beside ? { width: AGENDA_WIDTH } : undefined}>
         {/* Divider */}
         {!beside && <View className="mx-gutter mt-1 h-px bg-glass-hairline dark:bg-dark-glass-hairline" />}
 
