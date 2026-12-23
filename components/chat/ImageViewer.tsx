@@ -1,31 +1,125 @@
-import { useState, useCallback, useRef } from 'react';
+/** Full-screen images: swipe between them, pinch or double-tap to zoom, pull down to close. */
+import { useState, useCallback, useEffect, useRef } from 'react';
 import {
   View,
   Pressable,
   Alert,
+  FlatList,
+  Modal,
   Platform,
   ActivityIndicator,
   StatusBar,
+  useWindowDimensions,
 } from 'react-native';
-import ImageView from 'react-native-image-viewing';
+import { Image } from 'expo-image';
+import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
+import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon, type IconName } from '../ui/Icon';
 import * as MediaLibrary from 'expo-media-library';
 import { File, Paths } from 'expo-file-system';
+
+const MAX_ZOOM = 5;
+const DOUBLE_TAP_ZOOM = 2.5;
+const CLOSE_DISTANCE = 120;
 
 interface ImageViewerProps {
   images: { uri: string }[];
   initialIndex: number;
   visible: boolean;
   onClose: () => void;
-  onLocate?: (index: number) => void;
 }
 
-export function ImageViewer({ images, initialIndex, visible, onClose, onLocate }: ImageViewerProps) {
+function ZoomableImage({
+  uri,
+  width,
+  height,
+  zoomed,
+  onZoom,
+  onClose,
+}: {
+  uri: string;
+  width: number;
+  height: number;
+  zoomed: boolean;
+  onZoom: (zoomed: boolean) => void;
+  onClose: () => void;
+}) {
+  const scale = useSharedValue(1);
+  const x = useSharedValue(0);
+  const y = useSharedValue(0);
+  const start = useSharedValue({ scale: 1, x: 0, y: 0 });
+
+  const begin = () => {
+    'worklet';
+    start.value = { scale: scale.value, x: x.value, y: y.value };
+  };
+  /** Moves the image, keeping it over the screen. */
+  const move = (toX: number, toY: number) => {
+    'worklet';
+    const maxX = ((scale.value - 1) * width) / 2;
+    const maxY = ((scale.value - 1) * height) / 2;
+    x.value = Math.min(maxX, Math.max(-maxX, toX));
+    y.value = Math.min(maxY, Math.max(-maxY, toY));
+  };
+  const zoomTo = (value: number) => {
+    'worklet';
+    scale.value = withTiming(value);
+    x.value = withTiming(0);
+    y.value = withTiming(0);
+    runOnJS(onZoom)(value > 1);
+  };
+
+  const pinch = Gesture.Pinch()
+    .onStart(begin)
+    .onUpdate((e) => {
+      scale.value = Math.min(MAX_ZOOM, Math.max(1, start.value.scale * e.scale));
+      move(start.value.x, start.value.y);
+    })
+    .onEnd(() => runOnJS(onZoom)(scale.value > 1));
+  const drag = Gesture.Pan()
+    .enabled(zoomed)
+    .onStart(begin)
+    .onUpdate((e) => move(start.value.x + e.translationX, start.value.y + e.translationY));
+  const pull = Gesture.Pan()
+    .enabled(!zoomed)
+    .maxPointers(1)
+    .activeOffsetY(16)
+    .failOffsetX([-16, 16])
+    .onUpdate((e) => { y.value = Math.max(0, e.translationY); })
+    .onEnd((e) => {
+      if (e.translationY > CLOSE_DISTANCE) runOnJS(onClose)();
+      else y.value = withTiming(0);
+    });
+  const doubleTap = Gesture.Tap()
+    .numberOfTaps(2)
+    .onEnd(() => zoomTo(scale.value > 1 ? 1 : DOUBLE_TAP_ZOOM));
+
+  const style = useAnimatedStyle(() => ({
+    transform: [{ translateX: x.value }, { translateY: y.value }, { scale: scale.value }],
+  }));
+
+  return (
+    <GestureDetector gesture={Gesture.Race(doubleTap, Gesture.Simultaneous(pinch, drag), pull)}>
+      <Animated.View style={[{ width, height }, style]}>
+        <Image source={{ uri }} style={{ flex: 1 }} contentFit="contain" cachePolicy="memory-disk" />
+      </Animated.View>
+    </GestureDetector>
+  );
+}
+
+export function ImageViewer({ images, initialIndex, visible, onClose }: ImageViewerProps) {
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const [saving, setSaving] = useState(false);
-  const currentIndexRef = useRef(initialIndex);
+  const [zoomed, setZoomed] = useState(false);
+  const index = useRef(initialIndex);
+
+  // The list below starts over, unzoomed, when the window changes size.
+  useEffect(() => setZoomed(false), [width]);
 
   const saveCurrentImage = useCallback(async () => {
-    const uri = images[currentIndexRef.current]?.uri;
+    const uri = images[index.current]?.uri;
     if (!uri) return;
 
     if (Platform.OS === 'web') { window.open(uri, '_blank'); return; }
@@ -65,62 +159,55 @@ export function ImageViewer({ images, initialIndex, visible, onClose, onLocate }
     }
   }, [images]);
 
-  const handleLocate = useCallback(() => {
-    onClose();
-    onLocate?.(currentIndexRef.current);
-  }, [onClose, onLocate]);
-
-  const FooterComponent = useCallback(() => (
-    <View style={{
-      flexDirection: 'row',
-      justifyContent: 'flex-end',
-      gap: 12,
-      paddingHorizontal: 24,
-      paddingBottom: 50,
-    }}>
-      <Pressable
-        onPress={saveCurrentImage}
-        disabled={saving}
-        style={{
-          width: 44, height: 44, borderRadius: 22,
-          backgroundColor: 'rgba(255,255,255,0.2)',
-          alignItems: 'center', justifyContent: 'center',
-        }}
-      >
-        {saving ? (
-          <ActivityIndicator color="#fff" size="small" />
-        ) : (
-          <Icon name="download" size={22} color="#fff" />
-        )}
-      </Pressable>
-      {onLocate && (
-        <Pressable
-          onPress={handleLocate}
-          style={{
-            width: 44, height: 44, borderRadius: 22,
-            backgroundColor: 'rgba(255,255,255,0.2)',
-            alignItems: 'center', justifyContent: 'center',
-          }}
-        >
-          <Icon name="chat" size={20} color="#fff" />
-        </Pressable>
-      )}
-    </View>
-  ), [saving, saveCurrentImage, handleLocate, onLocate]);
+  const button = (icon: IconName, label: string, onPress: () => void, busy = false) => (
+    <Pressable
+      onPress={onPress}
+      disabled={busy}
+      style={{
+        width: 44, height: 44, borderRadius: 22,
+        backgroundColor: 'rgba(0,0,0,0.45)',
+        alignItems: 'center', justifyContent: 'center',
+      }}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+    >
+      {busy ? <ActivityIndicator color="#fff" size="small" /> : <Icon name={icon} size={22} color="#fff" />}
+    </Pressable>
+  );
 
   return (
-    <>
-      <StatusBar barStyle={visible ? 'light-content' : 'dark-content'} />
-      <ImageView
-        images={images}
-        imageIndex={initialIndex}
-        visible={visible}
-        onRequestClose={onClose}
-        onImageIndexChange={(idx) => { currentIndexRef.current = idx; }}
-        swipeToCloseEnabled
-        doubleTapToZoomEnabled
-        FooterComponent={FooterComponent}
-      />
-    </>
+    <Modal visible={visible} animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+      <StatusBar barStyle="light-content" />
+      <GestureHandlerRootView style={{ flex: 1, backgroundColor: '#000' }}>
+        <FlatList
+          key={width}
+          data={images}
+          keyExtractor={(image) => image.uri}
+          horizontal
+          pagingEnabled
+          scrollEnabled={!zoomed}
+          showsHorizontalScrollIndicator={false}
+          initialScrollIndex={index.current}
+          getItemLayout={(_, i) => ({ length: width, offset: width * i, index: i })}
+          onMomentumScrollEnd={(e) => { index.current = Math.round(e.nativeEvent.contentOffset.x / width); }}
+          renderItem={({ item }) => (
+            <ZoomableImage
+              uri={item.uri}
+              width={width}
+              height={height}
+              zoomed={zoomed}
+              onZoom={setZoomed}
+              onClose={onClose}
+            />
+          )}
+        />
+        <View style={{ position: 'absolute', top: insets.top + 8, right: 20 }}>
+          {button('close', 'Close', onClose)}
+        </View>
+        <View style={{ position: 'absolute', bottom: insets.bottom + 16, right: 20 }}>
+          {button('download', 'Save image', saveCurrentImage, saving)}
+        </View>
+      </GestureHandlerRootView>
+    </Modal>
   );
 }
