@@ -89,7 +89,7 @@ export function WorkspaceHome({ workspace, onOpenChat }: { workspace: Workspace;
     });
 
   return (
-    <View className="w-full max-w-chat-max-width flex-1 self-center">
+    <View className="w-full max-w-column flex-1 self-center">
       <View className="flex-row gap-6 px-gutter" accessibilityRole="tablist">
         {TABS.map((name) => (
           <Pressable

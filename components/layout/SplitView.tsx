@@ -16,15 +16,15 @@ export function Pane({ children }: { children: ReactNode }) {
 }
 
 /**
- * A tab's stack. On a tablet the tab's own list stays on the left and the
- * pages it opens take the space beside it. The stack keeps its place in the
- * tree either way, so rotating or resizing never loses the open page.
+ * A tab's stack. On a tablet `pane`, if there is one, stays on the left and
+ * the pages it opens take the space beside it. The stack keeps its place in
+ * the tree either way, so rotating or resizing never loses the open page.
  */
 export function SplitView({ pane, children }: { pane: ReactNode; children: ReactNode }) {
   const wide = useWide();
   return (
     <View className="flex-1 flex-row bg-surface-page dark:bg-dark-surface-page">
-      {wide ? <Pane>{pane}</Pane> : null}
+      {wide && pane ? <Pane>{pane}</Pane> : null}
       <View className="flex-1">{children}</View>
     </View>
   );

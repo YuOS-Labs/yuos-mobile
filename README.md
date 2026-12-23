@@ -16,9 +16,10 @@ Yu agent web server running on the computer (`yu agent serve`) and gives you:
 - In-app notifications from the computer
 - Settings: appearance, notifications, privacy, app lock, permissions, help
 
-On a tablet the tabs move to the left edge and lists stay open beside the page
-they lead to. The layout follows the window width (`hooks/useWide.ts`), so a
-narrow split view gets the phone layout.
+On a tablet a rail on the left edge lists every page, including the ones a phone
+keeps under Today, and lists stay open beside the page they lead to. The layout
+follows the window width (`hooks/useWide.ts`), so a narrow split view gets the
+phone layout.
 
 Cloud accounts and encrypted relay connections are optional. To enable them,
 build with the URL of a YuOS Cloud server in `YUOS_CLOUD_SERVER`. Without it,

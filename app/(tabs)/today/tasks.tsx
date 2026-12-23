@@ -59,7 +59,7 @@ export default function AgentTasksScreen() {
 
   return (
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top']}>
-      <View className="flex-row items-center gap-3 px-4 py-3">
+      <View className="w-full max-w-column self-center flex-row items-center gap-3 px-4 py-3">
         {!wide && (
           <Pressable
             onPress={() => router.back()}
@@ -87,6 +87,7 @@ export default function AgentTasksScreen() {
       ) : (
         <ScrollView
           className="flex-1"
+          contentContainerClassName="w-full max-w-column self-center"
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); refresh(); load(); }} tintColor={colors.ink.tertiary} />}
         >
           {reviews.map((review) => <ApprovalCard key={review.id} review={review} />)}

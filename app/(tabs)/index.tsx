@@ -597,7 +597,7 @@ export default function ChatScreen() {
               data={listItems}
               renderItem={renderItem}
               keyExtractor={keyExtractor}
-              contentContainerClassName="w-full max-w-chat-max-width self-center px-4 pb-2 pt-1"
+              contentContainerClassName="w-full max-w-column self-center px-4 pb-2 pt-1"
               onScroll={handleScroll}
               scrollEventThrottle={16}
               onMomentumScrollEnd={handleMomentumEnd}
@@ -610,7 +610,7 @@ export default function ChatScreen() {
             />
           )}
 
-          <View className="w-full max-w-chat-max-width self-center">
+          <View className="w-full max-w-column self-center">
             {error && (
               <ErrorBanner
                 message={error}

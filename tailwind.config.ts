@@ -305,7 +305,8 @@ module.exports = {
         'sidebar-width-expanded': '260px',
         'sidebar-width-collapsed': '0px',
         'toolbar-height': '56px',
-        'chat-max-width': '768px',
+        /** widest a conversation or a list gets, so lines stay readable on a tablet. */
+        column: '768px',
         'settings-max-width': '640px',
         'input-area-padding': '16px',
         'page-padding-y': '32px',

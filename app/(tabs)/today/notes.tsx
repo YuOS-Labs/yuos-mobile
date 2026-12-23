@@ -63,6 +63,9 @@ function Thumb({ id }: { id: string }) {
   return uri ? <Image source={{ uri }} style={{ width: 46, height: 46, borderRadius: 8 }} contentFit="cover" /> : null;
 }
 
+/** The note last open beside the list, to come back to after another page. */
+let lastNote: string | undefined;
+
 /** Beside the list, this is the empty page a note opens on. */
 export default function NotesScreen() {
   const colors = useThemeColors();
@@ -150,6 +153,14 @@ export function NotesHome() {
     else router.push(note);
   };
 
+  useEffect(() => {
+    if (wide && !noteOpen && notes.some((note) => note.id === lastNote && !note.deleted)) open({ id: lastNote! });
+  }, []);
+
+  useEffect(() => {
+    if (noteOpen) lastNote = openId;
+  }, [noteOpen, openId]);
+
   const compose = async () => {
     if (creating) return;
     setCreating(true);
@@ -209,7 +220,7 @@ export function NotesHome() {
   return (
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top', 'left', 'right']}>
       <View className="flex-row items-center gap-1 px-gutter pt-0.5">
-        <IconButton icon="arrow_back" onPress={() => (router.canDismiss() ? router.dismissAll() : router.back())} label="Go back" />
+        {!wide && <IconButton icon="arrow_back" onPress={() => router.back()} label="Go back" />}
         <View className="flex-1" />
         <IconButton icon="create_new_folder" label="New Folder" onPress={() => setFolder({ id: '', name: '' })} />
         <IconButton icon="edit_square" label="New Note" tint={gold.solid} onPress={compose} />

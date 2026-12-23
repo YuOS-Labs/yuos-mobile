@@ -399,53 +399,57 @@ function QuickAddBar({
     >
       <View
         className="border-t border-border-subtle dark:border-dark-border-subtle bg-surface-raised dark:bg-dark-surface-raised"
-        style={{ paddingHorizontal: 16, paddingVertical: 10, paddingBottom: 28 }}
       >
         <View
-          className="flex-row items-center rounded-xl bg-surface-sunken dark:bg-dark-surface-sunken"
-          style={{
-            borderWidth: 1,
-            borderColor: colors.ink.muted + '20',
-            borderRadius: 14,
-          }}
+          className="w-full max-w-column self-center"
+          style={{ paddingHorizontal: 16, paddingVertical: 10, paddingBottom: 28 }}
         >
-          <TextInput
-            ref={inputRef}
-            className="flex-1 text-ink-primary dark:text-dark-ink-primary"
+          <View
+            className="flex-row items-center rounded-xl bg-surface-sunken dark:bg-dark-surface-sunken"
             style={{
-              paddingHorizontal: 14,
-              paddingVertical: 12,
-              fontSize: 15,
+              borderWidth: 1,
+              borderColor: colors.ink.muted + '20',
+              borderRadius: 14,
             }}
-            placeholder="Add a to-do…"
-            placeholderTextColor={colors.ink.muted}
-            value={value}
-            onChangeText={onChangeText}
-            onSubmitEditing={onSubmit}
-            returnKeyType="done"
-            blurOnSubmit={false}
-          />
-          <Pressable
-            onPress={onSubmit}
-            disabled={disabled}
-            style={{
-              width: 40,
-              height: 40,
-              borderRadius: 20,
-              backgroundColor: disabled ? colors.ink.muted + '30' : colors.primary[500],
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginRight: 4,
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Add to-do"
           >
-            <Icon
-              name="arrow_upward"
-              size={20}
-              color={disabled ? colors.ink.muted : '#FFFFFF'}
+            <TextInput
+              ref={inputRef}
+              className="flex-1 text-ink-primary dark:text-dark-ink-primary"
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 12,
+                fontSize: 15,
+              }}
+              placeholder="Add a to-do…"
+              placeholderTextColor={colors.ink.muted}
+              value={value}
+              onChangeText={onChangeText}
+              onSubmitEditing={onSubmit}
+              returnKeyType="done"
+              blurOnSubmit={false}
             />
-          </Pressable>
+            <Pressable
+              onPress={onSubmit}
+              disabled={disabled}
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 20,
+                backgroundColor: disabled ? colors.ink.muted + '30' : colors.primary[500],
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginRight: 4,
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Add to-do"
+            >
+              <Icon
+                name="arrow_upward"
+                size={20}
+                color={disabled ? colors.ink.muted : '#FFFFFF'}
+              />
+            </Pressable>
+          </View>
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -1033,7 +1037,7 @@ export default function TodosScreen() {
   return (
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top']}>
       {/* ── Header ── */}
-      <View className="flex-row items-center gap-3 px-4 py-3">
+      <View className="w-full max-w-column self-center flex-row items-center gap-3 px-4 py-3">
         {!wide && (
           <Pressable
             onPress={() => router.back()}
@@ -1075,7 +1079,7 @@ export default function TodosScreen() {
       </View>
 
       {/* ── List Tabs ── */}
-      <View style={{ paddingBottom: 8 }}>
+      <View className="w-full max-w-column self-center" style={{ paddingBottom: 8 }}>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -1148,7 +1152,7 @@ export default function TodosScreen() {
               tintColor={colors.ink.tertiary}
             />
           }
-          contentContainerStyle={{ paddingBottom: 16 }}
+          contentContainerClassName="w-full max-w-column self-center pb-4"
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           initialNumToRender={12}

@@ -21,7 +21,7 @@ import { GlassPane, GlassScrim } from '../ui/GlassPane';
  * The pill is inset by 16px to match the chat composer, so the two floating
  * layers share a vertical edge.
  *
- * On a tablet the same tabs stand in a rail on the left instead.
+ * A tablet has the `Rail` instead.
  */
 
 const PILL_INSET = 16;
@@ -50,16 +50,78 @@ const TABS = [
   { name: 'settings', label: 'Settings', icon: 'settings', activeIcon: 'settings.fill' },
 ] as const;
 
+/** One tab: its icon, filled while it is in front, over its name. */
+export function TabItem({
+  name,
+  label,
+  icon,
+  activeIcon,
+  focused,
+  badge = 0,
+  onPress,
+}: {
+  name: string;
+  label: string;
+  icon: IconName;
+  activeIcon: IconName;
+  focused: boolean;
+  badge?: number;
+  onPress: () => void;
+}) {
+  const colors = useThemeColors();
+  const wide = useWide();
+  const tint = focused ? colors.primary[500] : colors.ink.muted;
+
+  return (
+    <Pressable
+      onPress={() => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        onPress();
+      }}
+      accessibilityRole="button"
+      accessibilityState={{ selected: focused }}
+      accessibilityLabel={label}
+      testID={`tab-${name}`}
+      style={{ flex: wide ? undefined : 1, alignItems: 'center', gap: 4, paddingVertical: wide ? 11 : 2 }}
+    >
+      <View>
+        <Icon name={focused ? activeIcon : icon} size={22} color={tint} />
+        {badge > 0 ? (
+          <View
+            testID="tab-badge"
+            style={{
+              position: 'absolute',
+              top: -5,
+              left: 13,
+              minWidth: 16,
+              height: 16,
+              paddingHorizontal: 4,
+              borderRadius: 9,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: colors.primary[500],
+            }}
+          >
+            <Text style={{ color: '#FFFFFF', fontSize: 9.5, fontWeight: '700' }}>
+              {badge > 99 ? '99+' : badge}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+      <Text style={{ fontSize: 10, fontWeight: '500', color: tint }} numberOfLines={1}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
 type Props = BottomTabBarProps & { badge?: number };
 
 function GlassTabBarBase({ state, navigation, badge = 0 }: Props) {
   const colors = useThemeColors();
-  const insets = useSafeAreaInsets();
-  const wide = useWide();
 
   const onPress = useCallback(
     (routeName: string, routeKey: string, isFocused: boolean) => {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       const event = navigation.emit({
         type: 'tabPress',
         target: routeKey,
@@ -71,64 +133,6 @@ function GlassTabBarBase({ state, navigation, badge = 0 }: Props) {
     },
     [navigation],
   );
-
-  const tabs = TABS.map((tab) => {
-    const route = state.routes.find((r) => r.name === tab.name);
-    if (!route) return null;
-    const isFocused = state.index === state.routes.indexOf(route);
-    const tint = isFocused ? colors.primary[500] : colors.ink.muted;
-
-    return (
-      <Pressable
-        key={tab.name}
-        onPress={() => onPress(tab.name, route.key, isFocused)}
-        accessibilityRole="button"
-        accessibilityState={{ selected: isFocused }}
-        accessibilityLabel={tab.label}
-        testID={`tab-${tab.name}`}
-        style={{ flex: wide ? undefined : 1, alignItems: 'center', gap: 4, paddingVertical: wide ? 10 : 2 }}
-      >
-        <View>
-          <Icon name={isFocused ? tab.activeIcon : tab.icon} size={22} color={tint} />
-          {tab.name === 'today' && badge > 0 ? (
-            <View
-              testID="tab-badge"
-              style={{
-                position: 'absolute',
-                top: -5,
-                left: 13,
-                minWidth: 16,
-                height: 16,
-                paddingHorizontal: 4,
-                borderRadius: 9,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: colors.primary[500],
-              }}
-            >
-              <Text style={{ color: '#FFFFFF', fontSize: 9.5, fontWeight: '700' }}>
-                {badge > 99 ? '99+' : badge}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-        <Text style={{ fontSize: 10, fontWeight: '500', color: tint }}>
-          {tab.label}
-        </Text>
-      </Pressable>
-    );
-  });
-
-  if (wide) {
-    return (
-      <View
-        className="border-r border-glass-hairline bg-surface-page dark:border-dark-glass-hairline dark:bg-dark-surface-page"
-        style={{ width: 76 + insets.left, paddingLeft: insets.left, paddingTop: insets.top + 4, gap: 8 }}
-      >
-        {tabs}
-      </View>
-    );
-  }
 
   // A note is a full page to write on; its formatting bar takes this place.
   const nested = state.routes[state.index].state;
@@ -162,7 +166,21 @@ function GlassTabBarBase({ state, navigation, badge = 0 }: Props) {
         }}
       >
         <View style={{ flexDirection: 'row', paddingVertical: 7 }}>
-          {tabs}
+          {TABS.map((tab, i) => {
+            const route = state.routes.find((r) => r.name === tab.name);
+            if (!route) return null;
+            const isFocused = state.index === state.routes.indexOf(route);
+
+            return (
+              <TabItem
+                key={tab.name}
+                {...tab}
+                focused={isFocused}
+                badge={tab.name === 'today' ? badge : 0}
+                onPress={() => onPress(tab.name, route.key, isFocused)}
+              />
+            );
+          })}
         </View>
       </GlassPane>
     </View>

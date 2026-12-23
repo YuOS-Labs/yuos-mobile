@@ -21,6 +21,8 @@ const TOTAL_HOURS = 24;
 /** Month cells at least this wide list their events instead of dots. */
 const EVENT_CELL_WIDTH = 88;
 const EVENT_LINE_HEIGHT = 18;
+/** A month at least this wide has the selected day's events beside it. */
+const AGENDA_WIDTH = 1000;
 const DAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
 const DAY_LABELS_FULL = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTH_NAMES = [
@@ -456,6 +458,8 @@ function MonthView({
   const today = useMemo(todayStr, []);
   const { month, year } = useMemo(() => getMonthYear(selectedDate), [selectedDate]);
   const gridDates = useMemo(() => getMonthGridDates(selectedDate), [selectedDate]);
+  const [width, setWidth] = useState(0);
+  const beside = width >= AGENDA_WIDTH;
   const [cellWidth, setCellWidth] = useState(0);
   const listsEvents = cellWidth >= EVENT_CELL_WIDTH;
   const eventLines = Math.floor((cellWidth * 0.85 - 40) / EVENT_LINE_HEIGHT);
@@ -476,184 +480,189 @@ function MonthView({
   const label = `${MONTH_NAMES[month]} ${year}`;
 
   return (
-    <View>
-      <NavigationHeader
-        label={label}
-        onPrev={() => onNavigate(-1)}
-        onNext={() => onNavigate(1)}
-      />
+    <View className={beside ? 'flex-row' : ''} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      <View className={beside ? 'flex-1' : ''}>
+        <NavigationHeader
+          label={label}
+          onPrev={() => onNavigate(-1)}
+          onNext={() => onNavigate(1)}
+        />
 
-      {/* Day-of-week headers */}
-      <View className="flex-row px-2">
-        {DAY_LABELS.map((d, i) => (
-          <View key={i} style={{ flex: 1, alignItems: 'center', paddingVertical: 4 }}>
-            <Text
-              className="text-ink-muted dark:text-dark-ink-muted"
-              style={{ fontSize: 11, fontWeight: '600' }}
+        {/* Day-of-week headers */}
+        <View className="flex-row px-2">
+          {DAY_LABELS.map((d, i) => (
+            <View key={i} style={{ flex: 1, alignItems: 'center', paddingVertical: 4 }}>
+              <Text
+                className="text-ink-muted dark:text-dark-ink-muted"
+                style={{ fontSize: 11, fontWeight: '600' }}
+              >
+                {d}
+              </Text>
+            </View>
+          ))}
+        </View>
+
+        {/* Grid */}
+        <View className="px-2" onLayout={(e) => setCellWidth((e.nativeEvent.layout.width - 16) / 7)}>
+          {Array.from({ length: 6 }, (_, row) => (
+            <View
+              key={row}
+              className={`flex-row ${listsEvents ? 'border-t border-glass-hairline-soft dark:border-dark-glass-hairline-soft' : ''}`}
             >
-              {d}
-            </Text>
-          </View>
-        ))}
-      </View>
+              {Array.from({ length: 7 }, (_, col) => {
+                const idx = row * 7 + col;
+                const dateStr = gridDates[idx];
+                const d = parseDate(dateStr);
+                const dateMonth = d.getMonth();
+                const isCurrentMonth = dateMonth === month;
+                const isToday = dateStr === today;
+                const isSelected = dateStr === selectedDate;
+                const dayEvents = eventsByDate[dateStr] ?? [];
+                const shown = dayEvents.length > eventLines ? eventLines - 1 : eventLines;
 
-      {/* Grid */}
-      <View className="px-2" onLayout={(e) => setCellWidth((e.nativeEvent.layout.width - 16) / 7)}>
-        {Array.from({ length: 6 }, (_, row) => (
-          <View
-            key={row}
-            className={`flex-row ${listsEvents ? 'border-t border-glass-hairline-soft dark:border-dark-glass-hairline-soft' : ''}`}
-          >
-            {Array.from({ length: 7 }, (_, col) => {
-              const idx = row * 7 + col;
-              const dateStr = gridDates[idx];
-              const d = parseDate(dateStr);
-              const dateMonth = d.getMonth();
-              const isCurrentMonth = dateMonth === month;
-              const isToday = dateStr === today;
-              const isSelected = dateStr === selectedDate;
-              const dayEvents = eventsByDate[dateStr] ?? [];
-              const shown = dayEvents.length > eventLines ? eventLines - 1 : eventLines;
-
-              return (
-                <Pressable
-                  key={dateStr}
-                  onPress={() => onSelectDate(dateStr)}
-                  style={{
-                    flex: 1,
-                    aspectRatio: 1 / 0.85,
-                    alignItems: 'center',
-                    justifyContent: listsEvents ? 'flex-start' : 'center',
-                    paddingTop: listsEvents ? 3 : 0,
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${d.toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}`}
-                >
-                  {/*
-                    The selected day is an orange gradient pill with a glow —
-                    the one saturated object on the page, so it reads as
-                    "you are here" from across the screen. Today, when it
-                    isn't selected, keeps a quiet brand ring instead.
-                  */}
-                  <View
+                return (
+                  <Pressable
+                    key={dateStr}
+                    onPress={() => onSelectDate(dateStr)}
                     style={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: 15,
+                      flex: 1,
+                      aspectRatio: 1 / 0.85,
                       alignItems: 'center',
-                      justifyContent: 'center',
-                      backgroundColor: isSelected ? colors.primary[500] : 'transparent',
-                      ...(isSelected
-                        ? {
-                            shadowColor: colors.primary[500],
-                            shadowOpacity: 0.34,
-                            shadowRadius: 9,
-                            shadowOffset: { width: 0, height: 5 },
-                            elevation: 5,
-                          }
-                        : null),
-                      borderWidth: isToday && !isSelected ? 1.5 : 0,
-                      borderColor: isToday && !isSelected ? colors.primary[500] : 'transparent',
+                      justifyContent: listsEvents ? 'flex-start' : 'center',
+                      paddingTop: listsEvents ? 3 : 0,
                     }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${d.toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}`}
                   >
-                    <Text
+                    {/*
+                      The selected day is an orange gradient pill with a glow —
+                      the one saturated object on the page, so it reads as
+                      "you are here" from across the screen. Today, when it
+                      isn't selected, keeps a quiet brand ring instead.
+                    */}
+                    <View
                       style={{
-                        fontSize: 15,
-                        fontWeight: isSelected || isToday ? '700' : '400',
-                        letterSpacing: -0.2,
-                        color: isSelected
-                          ? colors.ink.inverse
-                          : isToday
-                            ? colors.primary[600]
-                            : isCurrentMonth
-                              ? colors.ink.primary
-                              : colors.ink.muted,
+                        width: 34,
+                        height: 34,
+                        borderRadius: 15,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: isSelected ? colors.primary[500] : 'transparent',
+                        ...(isSelected
+                          ? {
+                              shadowColor: colors.primary[500],
+                              shadowOpacity: 0.34,
+                              shadowRadius: 9,
+                              shadowOffset: { width: 0, height: 5 },
+                              elevation: 5,
+                            }
+                          : null),
+                        borderWidth: isToday && !isSelected ? 1.5 : 0,
+                        borderColor: isToday && !isSelected ? colors.primary[500] : 'transparent',
                       }}
                     >
-                      {d.getDate()}
-                    </Text>
-                  </View>
+                      <Text
+                        style={{
+                          fontSize: 15,
+                          fontWeight: isSelected || isToday ? '700' : '400',
+                          letterSpacing: -0.2,
+                          color: isSelected
+                            ? colors.ink.inverse
+                            : isToday
+                              ? colors.primary[600]
+                              : isCurrentMonth
+                                ? colors.ink.primary
+                                : colors.ink.muted,
+                        }}
+                      >
+                        {d.getDate()}
+                      </Text>
+                    </View>
 
-                  {listsEvents ? (
-                    <View style={{ alignSelf: 'stretch', paddingHorizontal: 2, marginTop: 2, gap: 2 }}>
-                      {dayEvents.slice(0, shown).map((ev) => (
-                        <Text
-                          key={ev.id}
-                          numberOfLines={1}
-                          style={{
-                            height: EVENT_LINE_HEIGHT - 2,
-                            lineHeight: EVENT_LINE_HEIGHT - 2,
-                            fontSize: 11,
-                            fontWeight: '500',
-                            paddingHorizontal: 4,
-                            borderRadius: 4,
-                            overflow: 'hidden',
-                            color: ev.color || '#3B82F6',
-                            backgroundColor: (ev.color || '#3B82F6') + '20',
-                          }}
-                        >
-                          {ev.title}
-                        </Text>
-                      ))}
-                      {dayEvents.length > shown && (
-                        <Text style={{ fontSize: 11, paddingHorizontal: 4, color: colors.ink.tertiary }}>
-                          +{dayEvents.length - shown}
-                        </Text>
-                      )}
-                    </View>
-                  ) : dayEvents.length > 0 ? (
-                    <View
-                      className="flex-row"
-                      style={{ gap: 2, marginTop: 2, height: 5 }}
-                    >
-                      {dayEvents.slice(0, 3).map((ev) => (
-                        <View
-                          key={ev.id}
-                          style={{
-                            width: 4,
-                            height: 4,
-                            borderRadius: 2,
-                            backgroundColor: ev.color || '#3B82F6',
-                          }}
-                        />
-                      ))}
-                    </View>
-                  ) : (
-                    <View style={{ height: 7 }} />
-                  )}
-                </Pressable>
-              );
-            })}
-          </View>
-        ))}
+                    {listsEvents ? (
+                      <View style={{ alignSelf: 'stretch', paddingHorizontal: 2, marginTop: 2, gap: 2 }}>
+                        {dayEvents.slice(0, shown).map((ev) => (
+                          <Text
+                            key={ev.id}
+                            numberOfLines={1}
+                            style={{
+                              height: EVENT_LINE_HEIGHT - 2,
+                              lineHeight: EVENT_LINE_HEIGHT - 2,
+                              fontSize: 11,
+                              fontWeight: '500',
+                              paddingHorizontal: 4,
+                              borderRadius: 4,
+                              overflow: 'hidden',
+                              color: ev.color || '#3B82F6',
+                              backgroundColor: (ev.color || '#3B82F6') + '20',
+                            }}
+                          >
+                            {ev.title}
+                          </Text>
+                        ))}
+                        {dayEvents.length > shown && (
+                          <Text style={{ fontSize: 11, paddingHorizontal: 4, color: colors.ink.tertiary }}>
+                            +{dayEvents.length - shown}
+                          </Text>
+                        )}
+                      </View>
+                    ) : dayEvents.length > 0 ? (
+                      <View
+                        className="flex-row"
+                        style={{ gap: 2, marginTop: 2, height: 5 }}
+                      >
+                        {dayEvents.slice(0, 3).map((ev) => (
+                          <View
+                            key={ev.id}
+                            style={{
+                              width: 4,
+                              height: 4,
+                              borderRadius: 2,
+                              backgroundColor: ev.color || '#3B82F6',
+                            }}
+                          />
+                        ))}
+                      </View>
+                    ) : (
+                      <View style={{ height: 7 }} />
+                    )}
+                  </Pressable>
+                );
+              })}
+            </View>
+          ))}
+        </View>
+
       </View>
 
-      {/* Divider */}
-      <View className="mx-gutter mt-1 h-px bg-glass-hairline dark:bg-dark-glass-hairline" />
+      <View style={beside ? { width: 320 } : undefined}>
+        {/* Divider */}
+        {!beside && <View className="mx-gutter mt-1 h-px bg-glass-hairline dark:bg-dark-glass-hairline" />}
 
-      {/* Selected date header — the same uppercase micro-label that opens
-          every other section in the app. */}
-      <View className="mb-1 mt-4 border-b border-glass-hairline-soft px-gutter pb-[7px] dark:border-dark-glass-hairline-soft">
-        <Text className="text-label uppercase text-glass-label dark:text-dark-glass-label">
-          {(() => {
-            const sd = parseDate(selectedDate);
-            if (selectedDate === today) return 'Today';
-            return sd.toLocaleDateString(undefined, {
-              weekday: 'long',
-              month: 'short',
-              day: 'numeric',
-            });
-          })()}
-        </Text>
+        {/* Selected date header — the same uppercase micro-label that opens
+            every other section in the app. */}
+        <View className="mb-1 mt-4 border-b border-glass-hairline-soft px-gutter pb-[7px] dark:border-dark-glass-hairline-soft">
+          <Text className="text-label uppercase text-glass-label dark:text-dark-glass-label">
+            {(() => {
+              const sd = parseDate(selectedDate);
+              if (selectedDate === today) return 'Today';
+              return sd.toLocaleDateString(undefined, {
+                weekday: 'long',
+                month: 'short',
+                day: 'numeric',
+              });
+            })()}
+          </Text>
+        </View>
+
+        {/* Events for selected date */}
+        <EventList
+          events={events}
+          selectedDate={selectedDate}
+          onEventPress={onEventPress}
+          onCreateEvent={(date) => onCreateEvent(date)}
+        />
       </View>
-
-      {/* Events for selected date */}
-      <EventList
-        events={events}
-        selectedDate={selectedDate}
-        onEventPress={onEventPress}
-        onCreateEvent={(date) => onCreateEvent(date)}
-      />
     </View>
   );
 }

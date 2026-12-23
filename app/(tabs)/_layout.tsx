@@ -5,6 +5,7 @@ import { useCalendarStore } from '../../stores/calendarStore';
 import { refreshTodayData } from '../../hooks/today/useTodayData';
 import { ToastContainer } from '../../components/ui/Toast';
 import { GlassTabBar } from '../../components/layout/GlassTabBar';
+import { Rail } from '../../components/layout/Rail';
 import { EnrollmentSheet } from '../../components/approvals/EnrollmentSheet';
 import { ApprovalTaps } from '../../components/notifications/ApprovalTaps';
 import { useApprovalsStore } from '../../stores/approvalsStore';
@@ -38,7 +39,7 @@ export default function AppLayout() {
           tabBarPosition: wide ? 'left' : 'bottom',
           tabBarStyle: { position: 'absolute', borderTopWidth: 0 },
         }}
-        tabBar={(props) => <GlassTabBar {...props} badge={todayBadgeCount} />}
+        tabBar={(props) => (wide ? <Rail {...props} badge={todayBadgeCount} /> : <GlassTabBar {...props} badge={todayBadgeCount} />)}
       >
         <Tabs.Screen name="index" options={{ title: 'Chat' }} />
         <Tabs.Screen name="today" options={{ title: 'Today' }} />

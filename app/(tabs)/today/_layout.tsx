@@ -1,14 +1,13 @@
 import { Stack } from 'expo-router';
 import { SplitView, useOpenPage } from '../../../components/layout/SplitView';
 import { useWide } from '../../../hooks/useWide';
-import { TodayHome } from './index';
 import { NotesHome } from './notes';
 
 export default function TodayLayout() {
   const wide = useWide();
   const page = useOpenPage('today');
   return (
-    <SplitView pane={page === 'notes' || page === 'note' ? <NotesHome /> : <TodayHome />}>
+    <SplitView pane={page === 'notes' || page === 'note' ? <NotesHome /> : null}>
       <Stack
         initialRouteName="index"
         screenOptions={{
