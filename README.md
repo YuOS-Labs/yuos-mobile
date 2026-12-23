@@ -12,6 +12,7 @@ Yu agent web server running on the computer (`yu agent serve`) and gives you:
 - Approvals: allow or deny what the agent asks for, signed with Face ID or a
   fingerprint by a key that never leaves the phone
 - To-dos, calendar events and task reminders from the computer's Calendar app
+- Notes from the computer's Notes app, with their folders and workspaces
 - In-app notifications from the computer
 - Settings: appearance, notifications, privacy, app lock, permissions, help
 
@@ -87,5 +88,8 @@ services/       Yu client (api.ts, chat.ts, todoApi.ts, calendarApi.ts, tokenSto
 stores/         Zustand stores
 lib/, types/    Utilities and types
 ```
+
+`components/notes/editorPage.ts` is the computer's note editor, built in
+`yuos-app` (see `products/notes/MODULE.md` there).
 
 `*.web.tsx` files are web-specific variants of the native `*.tsx` screens.

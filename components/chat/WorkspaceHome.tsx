@@ -1,6 +1,7 @@
 /** A workspace's chats, files, memory and instructions, above the composer that starts a chat in it. */
 import { useCallback, useEffect, useState } from 'react';
 import { View, Text, TextInput, Pressable, ScrollView } from 'react-native';
+import { router } from 'expo-router';
 import { Button } from '../ui/button';
 import { Icon, type IconName } from '../ui/Icon';
 import { Hairline, IconButton } from '../ui/quiet';
@@ -16,6 +17,8 @@ import {
   type WorkspaceView,
 } from '../../services/api';
 import { sessionTime, useWorkspaceStore } from '../../stores/workspaceStore';
+import { useNoteStore } from '../../stores/noteStore';
+import { NOTES_APP } from '../../services/notesApi';
 import { useToastStore } from '../../stores/toastStore';
 import { useThemeColors } from '../../hooks/useThemeColors';
 
@@ -38,6 +41,8 @@ export function WorkspaceHome({ workspace, onOpenChat }: { workspace: Workspace;
   const refresh = useWorkspaceStore((s) => s.refresh);
   const save = useWorkspaceStore((s) => s.save);
   const showToast = useToastStore((s) => s.show);
+  const notes = useNoteStore((s) => s.notes);
+  const refreshNotes = useNoteStore((s) => s.refresh);
   const [tab, setTab] = useState<(typeof TABS)[number]>('Chats');
   const [view, setView] = useState<WorkspaceView | null>(null);
   const [learned, setLearned] = useState<MemoryNote | null>(null);
@@ -49,10 +54,13 @@ export function WorkspaceHome({ workspace, onOpenChat }: { workspace: Workspace;
   );
   const load = useCallback(() => {
     refresh().catch(fail);
-    getWorkspace(id).then(setView).catch(fail);
+    getWorkspace(id).then((next) => {
+      setView(next);
+      if (next.objects.some((member) => member.object.app_id === NOTES_APP)) refreshNotes().catch(() => {});
+    }).catch(fail);
     // A workspace Yu has learned nothing in has no note yet.
     readMemoryNote(noteName).then(setLearned).catch(() => {});
-  }, [id, noteName, refresh, fail]);
+  }, [id, noteName, refresh, refreshNotes, fail]);
   useEffect(load, [load]);
 
   const run = async (work: () => Promise<void>) => {
@@ -127,16 +135,24 @@ export function WorkspaceHome({ workspace, onOpenChat }: { workspace: Workspace;
                 onRemove={() => change({ action: 'untag', tag_id: tag.id })}
               />
             ))}
-            {view.objects.map((member) => (
-              <Row
-                key={member.id}
-                icon="description"
-                title={member.object.object_id}
-                detail={member.object.app_id}
-                busy={busy}
-                onRemove={() => change({ action: 'detach_object', member_id: member.id })}
-              />
-            ))}
+            {view.objects.map((member) => {
+              const isNote = member.object.app_id === NOTES_APP;
+              const note = isNote ? notes.find((n) => n.id === member.object.object_id) : undefined;
+              return (
+                <Row
+                  key={member.id}
+                  icon={isNote ? 'sticky_note_2' : 'description'}
+                  title={isNote ? note?.title || 'Note' : member.object.object_id}
+                  detail={isNote ? note?.snippet ?? '' : member.object.app_id}
+                  busy={busy}
+                  onPress={note && (() => router.push(
+                    { pathname: '/(tabs)/today/note', params: { id: note.id } },
+                    { withAnchor: true },
+                  ))}
+                  onRemove={() => change({ action: 'detach_object', member_id: member.id })}
+                />
+              );
+            })}
           </>
         )}
 

@@ -21,6 +21,7 @@ import * as cloud from '../services/cloud';
 import type { CloudAccount, CloudComputer } from '../services/cloud';
 import { useChatStore } from './chatStore';
 import { useCalendarStore } from './calendarStore';
+import { useNoteStore } from './noteStore';
 import { useTodoStore } from './todoStore';
 import { useWorkspaceStore } from './workspaceStore';
 
@@ -89,6 +90,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
     useChatStore.getState().resetForAuthChange();
     useCalendarStore.setState({ events: [] });
     useTodoStore.setState({ todos: [] });
+    useNoteStore.getState().reset();
     useWorkspaceStore.setState({ workspaces: [], sessions: null, workspaceId: null });
     set({ computer, isAuthenticated: !!computer });
   };

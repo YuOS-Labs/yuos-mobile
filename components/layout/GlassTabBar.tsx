@@ -57,6 +57,10 @@ function GlassTabBarBase({ state, navigation, badge = 0 }: Props) {
     [navigation],
   );
 
+  // A note is a full page to write on; its formatting bar takes this place.
+  const nested = state.routes[state.index].state;
+  if (nested?.routes[nested.index ?? 0]?.name === 'note') return null;
+
   return (
     <View
       pointerEvents="box-none"
