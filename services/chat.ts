@@ -56,6 +56,15 @@ export function attachTask(
   return withAuth(`/api/tasks/${encodeURIComponent(taskId)}/stream`, { cursor }, onEvent, signal);
 }
 
+/** The whole conversation of a coding agent's session, then what happens next. */
+export function streamAgent(
+  session: string,
+  onEvent: (event: ChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return withAuth(`/api/external-agents/sessions/${session}/events`, {}, onEvent, signal);
+}
+
 async function withAuth(
   path: string,
   body: unknown,

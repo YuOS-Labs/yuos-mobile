@@ -4,8 +4,10 @@
  */
 import { create } from 'zustand';
 import {
+  agentChatId,
   archiveSession,
   changeWorkspace,
+  listAgentSessions,
   listSessions,
   listWorkspaces,
   type SessionSummary,
@@ -39,10 +41,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   workspaceId: null,
 
   refresh: async () => {
-    const [listed, stored] = await Promise.all([listWorkspaces(), listSessions()]);
+    const [listed, stored, withAgents] = await Promise.all([
+      listWorkspaces(),
+      listSessions(),
+      // Fails while the computer's Agent app is not running.
+      listAgentSessions().catch(() => []),
+    ]);
     const chatId = await getChatSessionId();
     const workspaces = byName(listed.workspaces);
-    const sessions = stored.sessions
+    const agentChats = withAgents.map((s): SessionSummary => ({
+      id: agentChatId(s.id),
+      title: s.title,
+      created_at: s.created_ms,
+      updated_at: s.updated_ms,
+      archived: s.archived,
+      agent_name: s.agent_name,
+    }));
+    const sessions = [...stored.sessions, ...agentChats]
       .filter((s) => !s.deleted && !s.archived)
       .sort((a, b) => sessionTime(b) - sessionTime(a));
     set((state) => {

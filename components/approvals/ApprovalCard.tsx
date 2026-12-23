@@ -7,13 +7,14 @@ import { Pill } from '../ui/quiet';
 import { cn } from '../../lib/utils';
 import { useThemeColors } from '../../hooks/useThemeColors';
 import { unlockMethod, useApprovalsStore } from '../../stores/approvalsStore';
-import type { ApprovalReview } from '../../services/api';
+import type { AgentPermission, ApprovalReview } from '../../services/api';
 
 const FRAME =
   'mx-4 mb-3 rounded-2xl border border-border-subtle bg-surface-raised dark:border-dark-border-subtle dark:bg-dark-surface-raised';
 
 /** One request the agent is waiting on. `more` counts the ones behind it. */
-export function ApprovalCard({ review, more = 0 }: { review: ApprovalReview; more?: number }) {
+export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalReview | AgentPermission; more?: number }) {
+  const review = 'session' in request ? { risk: 'low', reason: '', description: '', details: [], ...request } : request;
   const colors = useThemeColors();
   const [open, setOpen] = useState(false);
   const [choice, setChoice] = useState<string | null>(null);
@@ -57,12 +58,14 @@ export function ApprovalCard({ review, more = 0 }: { review: ApprovalReview; mor
               <Text className="shrink text-row text-ink-primary dark:text-dark-ink-primary">{review.label}</Text>
               {risky ? <Pill tone="warning">{review.risk === 'critical' ? 'Critical' : 'High risk'}</Pill> : null}
             </View>
-            <Text
-              className="mt-0.5 text-row-sub text-ink-secondary dark:text-dark-ink-secondary"
-              numberOfLines={open ? undefined : 3}
-            >
-              {review.target}
-            </Text>
+            {review.target ? (
+              <Text
+                className="mt-0.5 text-row-sub text-ink-secondary dark:text-dark-ink-secondary"
+                numberOfLines={open ? undefined : 3}
+              >
+                {review.target}
+              </Text>
+            ) : null}
           </View>
           {more > 0 ? <Pill>{`+${more}`}</Pill> : null}
           <Icon name={open ? 'expand_less' : 'expand_more'} size={20} color={colors.ink.muted} />
@@ -101,7 +104,7 @@ export function ApprovalCard({ review, more = 0 }: { review: ApprovalReview; mor
             className="flex-1"
             disabled={working}
             loading={working && choice === 'deny'}
-            onPress={() => press('deny', () => deny(review))}
+            onPress={() => press('deny', () => deny(request))}
           >
             Deny
           </Button>
@@ -110,7 +113,7 @@ export function ApprovalCard({ review, more = 0 }: { review: ApprovalReview; mor
               className="flex-1"
               disabled={working}
               loading={working && choice === 'allow_once'}
-              onPress={() => press('allow_once', () => allow(review, 'allow_once'))}
+              onPress={() => press('allow_once', () => allow(request, 'allow_once'))}
             >
               Allow once
             </Button>
@@ -128,7 +131,7 @@ export function ApprovalCard({ review, more = 0 }: { review: ApprovalReview; mor
             className="-mb-2 mt-2"
             disabled={working}
             loading={working && choice === 'allow_session'}
-            onPress={() => press('allow_session', () => allow(review, 'allow_session'))}
+            onPress={() => press('allow_session', () => allow(request, 'allow_session'))}
           >
             Allow for this session
           </Button>

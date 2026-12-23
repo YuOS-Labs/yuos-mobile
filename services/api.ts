@@ -198,6 +198,8 @@ export interface SessionSummary {
   workspace_id?: string | null;
   /** False for conversations the computer can't rename or archive. */
   manageable?: boolean;
+  /** The coding agent of the chat, when it isn't Yu. */
+  agent_name?: string;
 }
 
 export interface HistoryMessage {
@@ -226,6 +228,77 @@ export async function createSession(workspaceId: string): Promise<string> {
 
 export function archiveSession(sessionId: string) {
   return post<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}`, { archived: true });
+}
+
+// ── Coding agents ────────────────────────────────────────────────────────
+
+export interface ExternalAgent {
+  id: string;
+  name: string;
+  available: boolean;
+}
+
+export interface AgentSession {
+  id: string;
+  agent_name: string;
+  title: string;
+  created_ms: number;
+  updated_ms: number;
+  archived: boolean;
+}
+
+/** What an agent asks before it goes on. */
+export interface AgentPermission {
+  session: string;
+  id: string;
+  label: string;
+  target: string;
+  choices: SignedChoice[];
+}
+
+const AGENT_CHAT = 'agent:';
+
+/** The ID an agent's session has among this phone's chats. */
+export const agentChatId = (session: string) => AGENT_CHAT + session;
+
+/** The agent session behind a chat ID, or null for a chat with Yu. */
+export const agentSessionId = (chat: string) =>
+  chat.startsWith(AGENT_CHAT) ? chat.slice(AGENT_CHAT.length) : null;
+
+export function listAgents() {
+  return request<ExternalAgent[]>('/api/external-agents');
+}
+
+export function listAgentSessions() {
+  return request<AgentSession[]>('/api/external-agents/sessions');
+}
+
+export function createAgentSession(agent: string, title: string) {
+  return post<AgentSession>('/api/external-agents/sessions', { agent, title });
+}
+
+export function promptAgent(
+  session: string,
+  text: string,
+  attachments: Array<{ name: string; media_type: string; data: string }>,
+) {
+  return post(`/api/external-agents/sessions/${session}/prompt`, { text, attachments });
+}
+
+export function cancelAgent(session: string) {
+  return post(`/api/external-agents/sessions/${session}/cancel`);
+}
+
+export function declineAgent({ session, id }: AgentPermission) {
+  return post(`/api/external-agents/sessions/${session}/decline`, { request_id: id });
+}
+
+export function challengeAgent({ session, id }: AgentPermission, phone: string) {
+  return post<{ challenge: string; statement: string }>('/api/phone-approvals/challenge-agent', {
+    session,
+    request: id,
+    phone,
+  });
 }
 
 // ── Workspaces ───────────────────────────────────────────────────────────

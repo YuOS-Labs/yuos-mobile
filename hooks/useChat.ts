@@ -6,8 +6,10 @@ import { useTodoStore } from '../stores/todoStore';
 import { useCalendarStore } from '../stores/calendarStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { streamChat, attachTask, HttpError, type ChatEvent } from '../services/chat';
-import { createSession, getSessionHistory, stopTask, type HistoryMessage } from '../services/api';
+import { agentSessionId, createSession, getSessionHistory, listAgentSessions, stopTask, type HistoryMessage } from '../services/api';
 import { getChatSessionId, saveChatSessionId, getPendingTask, savePendingTask, type PendingTask } from '../services/tokenStorage';
+import { closeAgentChat, followAgentChat, inAgentChat, sendToAgent, stopAgent } from '../services/agentChat';
+import { useAgentStore } from '../stores/agentStore';
 import { makeId, uuid } from '../lib/utils';
 import { convertAttachments } from '../lib/imageUtils';
 import type { Message, ToolCallStatus, ImageAttachment } from '../types';
@@ -92,6 +94,7 @@ export function useChat() {
   const processingRef = useRef(false);
   const processMessageRef = useRef<((text: string, attachments?: ImageAttachment[], skipUserMsg?: boolean) => Promise<boolean>) | undefined>(undefined);
   const loadGenRef = useRef(0);
+  const loadHistoryRef = useRef<(() => Promise<void>) | undefined>(undefined);
   // Chunk batching — accumulate chunks and flush every 50ms instead of per-character
   const chunkBufferRef = useRef('');
   const chunkTargetRef = useRef('');
@@ -356,6 +359,16 @@ export function useChat() {
     async (text: string, attachments?: ImageAttachment[]): Promise<boolean> => {
       if (!text.trim() && (!attachments || attachments.length === 0)) return false;
 
+      if (!inAgentChat()) {
+        // The computer could not be asked about this agent chat when it was opened.
+        const chatId = await getChatSessionId();
+        if (chatId && agentSessionId(chatId)) await loadHistoryRef.current?.();
+        if (!inAgentChat() && chatId && chatId === await getChatSessionId() && agentSessionId(chatId)) return false;
+      }
+      const { agent } = useAgentStore.getState();
+      const starting = !useChatStore.getState().messages.length && !useWorkspaceStore.getState().workspaceId;
+      if (inAgentChat() || (agent && starting)) return sendToAgent(text.trim(), attachments);
+
       if (processingRef.current) {
         addMessage({
           id: makeId(),
@@ -375,6 +388,7 @@ export function useChat() {
   );
 
   const stopStreaming = useCallback(() => {
+    if (useAgentStore.getState().session) return stopAgent();
     const task = taskRef.current;
     if (task) {
       stopTask(task.taskId).catch((err) => console.warn('[Chat] Stop failed:', err));
@@ -396,6 +410,7 @@ export function useChat() {
     abortRef.current = null;
     queueRef.current = [];
     processingRef.current = false;
+    closeAgentChat();
     await savePendingTask(null);
     await saveChatSessionId(null);
     clear();
@@ -419,6 +434,18 @@ export function useChat() {
     try {
       const sessionId = isConnected() ? await getChatSessionId() : null;
       if (!sessionId) return;
+      const agentSession = agentSessionId(sessionId);
+      if (agentSession) {
+        const sessions = await listAgentSessions().catch((err) => {
+          if (loadGenRef.current === myGen) setError(err.message);
+          throw err;
+        });
+        const session = sessions.find((s) => s.id === agentSession);
+        if (loadGenRef.current !== myGen || await getChatSessionId() !== sessionId) return;
+        if (session) void followAgentChat(session);
+        else await saveChatSessionId(null);
+        return;
+      }
       const resp = await getSessionHistory(sessionId);
       if (loadGenRef.current !== myGen || processingRef.current) return;
       setMessages(resp.messages.filter((m) => m.text).map(historyToMessage));
@@ -437,6 +464,8 @@ export function useChat() {
       }
     }
   }, []);
+
+  loadHistoryRef.current = loadHistory;
 
   // History is loaded in full, so there is nothing older to page in.
   const loadMore = useCallback(async () => {}, []);

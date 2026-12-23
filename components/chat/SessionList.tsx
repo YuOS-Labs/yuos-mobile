@@ -132,6 +132,7 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
               {chat.title || chat.preview || 'Untitled'}
             </Text>
             <Text className="text-caption text-ink-muted dark:text-dark-ink-muted mt-0.5">
+              {chat.agent_name ? `${chat.agent_name} · ` : ''}
               {new Date(sessionTime(chat)).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
             </Text>
           </View>

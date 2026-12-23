@@ -7,6 +7,8 @@ const YU_LOGO = require('../../assets/icon.png');
 
 interface Props {
   onSuggestionPress?: (text: string) => void;
+  /** The coding agent the chat will be with, when it isn't Yu. */
+  agentName?: string;
 }
 
 interface Suggestion {
@@ -28,10 +30,20 @@ function getGreeting(): string {
   return 'Good evening';
 }
 
-export function EmptyState({ onSuggestionPress }: Props) {
+export function EmptyState({ onSuggestionPress, agentName }: Props) {
   const colors = useThemeColors();
   const hostname = useAuthStore((s) => s.computer?.hostname);
   const greeting = getGreeting();
+
+  if (agentName) {
+    return (
+      <View className="flex-1 items-center justify-center px-4 pb-20">
+        <Text className="text-[28px] font-bold tracking-tight text-ink-primary dark:text-dark-ink-primary">
+          {agentName}
+        </Text>
+      </View>
+    );
+  }
 
   return (
     <View className="flex-1 items-center justify-center px-4 pb-20">

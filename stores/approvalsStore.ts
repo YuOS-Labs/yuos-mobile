@@ -5,7 +5,7 @@ import { randomUUID } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha2.js';
 import approvalKey, { type UnlockMethod } from '../modules/approval-key';
 import * as api from '../services/api';
-import type { ApprovalReview, SignedChoice } from '../services/api';
+import type { AgentPermission, ApprovalReview, SignedChoice } from '../services/api';
 import { useAuthStore } from './authStore';
 import { useToastStore } from './toastStore';
 
@@ -31,8 +31,8 @@ interface ApprovalsState {
   reset: () => void;
   refresh: () => Promise<void>;
   loadPhone: () => Promise<PhoneKey | null>;
-  deny: (review: ApprovalReview) => Promise<void>;
-  allow: (review: ApprovalReview, choice: SignedChoice) => Promise<void>;
+  deny: (review: ApprovalReview | AgentPermission) => Promise<void>;
+  allow: (review: ApprovalReview | AgentPermission, choice: SignedChoice) => Promise<void>;
   enroll: () => Promise<void>;
   pollEnrollment: () => Promise<void>;
   cancelEnrollment: () => Promise<void>;
@@ -74,7 +74,7 @@ function report(error: any) {
 
 export const useApprovalsStore = create<ApprovalsState>((set, get) => {
   /** Runs a decision, then shows what is still waiting. */
-  const decide = async (review: ApprovalReview, run: () => Promise<boolean>) => {
+  const decide = async (review: ApprovalReview | AgentPermission, run: () => Promise<boolean>) => {
     set({ busy: review.id });
     try {
       if (await run()) {
@@ -124,7 +124,7 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
     },
 
     deny: (review) => decide(review, async () => {
-      await api.denyApproval(review);
+      await ('session' in review ? api.declineAgent(review) : api.denyApproval(review));
       return true;
     }),
 
@@ -134,9 +134,14 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
         await get().enroll();
         return false;
       }
-      const { challenge, statement } = await api.challengeApproval(review, choice, phone.id);
+      const { challenge, statement } = await ('session' in review
+        ? api.challengeAgent(review, phone.id)
+        : api.challengeApproval(review, choice, phone.id));
       const signed = decodeStatement(statement);
-      const shown = { id: review.id, revision: review.revision, label: review.label, target: review.target, risk: review.risk, choice };
+      const { id, label } = review;
+      const shown = 'session' in review
+        ? { id, label, choice, session: review.session }
+        : { id, label, choice, revision: review.revision, target: review.target, risk: review.risk };
       if (Object.entries(shown).some(([field, value]) => signed[field] !== value)) {
         toast('This request changed. Check it again.');
         return false;

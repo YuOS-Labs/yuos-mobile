@@ -34,6 +34,7 @@ import { IconButton } from '../../components/ui/quiet';
 import { changeWorkspace } from '../../services/api';
 import type { Message, ImageAttachment } from '../../types';
 import { useChatStore } from '../../stores/chatStore';
+import { useAgentStore } from '../../stores/agentStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useToastStore } from '../../stores/toastStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
@@ -61,6 +62,20 @@ const SIDEBAR_WIDTH = 1000;
 type ListItem =
   | { type: 'message'; message: Message; isGroupEnd: boolean; isGroupStart: boolean }
   | { type: 'date'; date: string };
+
+function Choice({ icon, label }: { icon: IconName; label: string }) {
+  const colors = useThemeColors();
+  return (
+    <View
+      className="h-9 flex-row items-center gap-1.5 rounded-full bg-surface-sunken dark:bg-dark-surface-sunken px-3"
+      accessibilityRole="button"
+    >
+      <Icon name={icon} size={17} color={colors.ink.tertiary} />
+      <Text className="text-small text-ink-secondary dark:text-dark-ink-secondary">{label}</Text>
+      <Icon name="expand_more" size={17} color={colors.ink.tertiary} />
+    </View>
+  );
+}
 
 export default function ChatScreen() {
   const insets = useSafeAreaInsets();
@@ -94,6 +109,10 @@ export default function ChatScreen() {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const workspaceId = useWorkspaceStore((s) => s.workspaceId);
   const workspace = workspaces.find((w) => w.id === workspaceId);
+  const { agents, agent, session: agentSession, activity, permissions } = useAgentStore();
+  const hostname = useAuthStore((s) => s.computer?.hostname);
+  const place = workspace?.name ?? agentSession?.agent_name;
+  const requests = [...permissions, ...reviews];
   const flatListRef = useRef<FlatList>(null);
   const isLoadingOlderRef = useRef(false);
   const [lastFailedText, setLastFailedText] = useState<string | null>(null);
@@ -157,6 +176,7 @@ export default function ChatScreen() {
     if (isAuthenticated && computerId) {
       loadHistory();
       useWorkspaceStore.getState().refresh().catch((err) => console.warn('[Chat] Workspaces load failed:', err));
+      useAgentStore.getState().refresh().catch((err) => console.warn('[Chat] Agents load failed:', err));
     }
   }, [isAuthenticated, computerId, loadHistory]);
 
@@ -414,6 +434,7 @@ export default function ChatScreen() {
   const loading = !cacheLoaded || (messages.length === 0 && isAuthenticated && !remoteSyncResolved);
   const empty = !loading && messages.length === 0;
   const home = empty ? workspace : undefined;
+  const chatAgent = agentSession?.agent_name ?? (empty ? agent?.name : undefined);
 
   return (
     <View className="flex-1 flex-row bg-surface-page dark:bg-dark-surface-page">
@@ -483,7 +504,10 @@ export default function ChatScreen() {
                   accessibilityRole={workspace && !home ? 'button' : 'header'}
                 >
                   <Text className="text-screen-sm text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
-                    {workspace?.name ?? 'Yu'}
+                    {hostname ?? 'Yu'}
+                    {place && (
+                      <Text className="text-ink-tertiary dark:text-dark-ink-tertiary">{` · ${place}`}</Text>
+                    )}
                   </Text>
                 </Pressable>
               )}
@@ -560,7 +584,7 @@ export default function ChatScreen() {
                         color={colors.ink.muted}
                       />
                       <Text className="text-caption text-ink-muted dark:text-dark-ink-muted">
-                        {item.role === 'user' ? 'You' : 'Yu'} · {new Date(item.timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                        {item.role === 'user' ? 'You' : agentSession?.agent_name ?? 'Yu'} · {new Date(item.timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
                       </Text>
                     </View>
                     <Text className="text-body text-ink-primary dark:text-dark-ink-primary" numberOfLines={2}>
@@ -588,7 +612,7 @@ export default function ChatScreen() {
           ) : home ? (
             <WorkspaceHome key={home.id} workspace={home} onOpenChat={openChat} />
           ) : empty ? (
-            <EmptyState onSuggestionPress={handleSend} />
+            <EmptyState onSuggestionPress={handleSend} agentName={agent?.name} />
           ) : (
             <FlatList
               ref={flatListRef}
@@ -619,37 +643,54 @@ export default function ChatScreen() {
               />
             )}
 
-            {reviews.length > 0 ? (
-              <ApprovalCard key={reviews[0].id} review={reviews[0]} more={reviews.length - 1} />
+            {activity && !permissions.length && (
+              <Text
+                className="px-4 pb-2 text-caption text-ink-muted dark:text-dark-ink-muted"
+                numberOfLines={1}
+              >
+                {activity}
+              </Text>
+            )}
+
+            {requests.length > 0 ? (
+              <ApprovalCard key={requests[0].id} review={requests[0]} more={requests.length - 1} />
             ) : (
               <ComputerApprovals labels={computerOnly} />
             )}
 
             {empty && !home && (
-              <View className="flex-row px-4 pb-1.5">
-                <MenuView
-                  actions={[
-                    ...workspaces.map((w) => ({ id: w.id, title: w.name })),
-                    { id: 'new', title: 'New workspace' },
-                  ]}
-                  onPressAction={({ nativeEvent }) => {
-                    if (nativeEvent.event === 'new') {
-                      setCreating(true);
-                      showSessions();
-                    } else {
-                      openWorkspace(nativeEvent.event);
+              <View className="flex-row gap-2 px-4 pb-1.5">
+                {agents.length > 0 && (
+                  <MenuView
+                    actions={[{ id: 'yu', title: 'Yu' }, ...agents.map((a) => ({ id: a.id, title: a.name }))].map((a) => ({
+                      ...a,
+                      state: a.id === (agent?.id ?? 'yu') ? 'on' as const : 'off' as const,
+                    }))}
+                    onPressAction={({ nativeEvent }) =>
+                      useAgentStore.setState({ agent: agents.find((a) => a.id === nativeEvent.event) ?? null })
                     }
-                  }}
-                >
-                  <View
-                    className="h-9 flex-row items-center gap-1.5 rounded-full bg-surface-sunken dark:bg-dark-surface-sunken px-3"
-                    accessibilityRole="button"
                   >
-                    <Icon name="folder" size={17} color={colors.ink.tertiary} />
-                    <Text className="text-small text-ink-secondary dark:text-dark-ink-secondary">No workspace</Text>
-                    <Icon name="expand_more" size={17} color={colors.ink.tertiary} />
-                  </View>
-                </MenuView>
+                    <Choice icon="smart_toy" label={agent?.name ?? 'Yu'} />
+                  </MenuView>
+                )}
+                {!agent && (
+                  <MenuView
+                    actions={[
+                      ...workspaces.map((w) => ({ id: w.id, title: w.name })),
+                      { id: 'new', title: 'New workspace' },
+                    ]}
+                    onPressAction={({ nativeEvent }) => {
+                      if (nativeEvent.event === 'new') {
+                        setCreating(true);
+                        showSessions();
+                      } else {
+                        openWorkspace(nativeEvent.event);
+                      }
+                    }}
+                  >
+                    <Choice icon="folder" label="No workspace" />
+                  </MenuView>
+                )}
               </View>
             )}
 
@@ -659,7 +700,7 @@ export default function ChatScreen() {
               disabled={false}
               isStreaming={isStreaming}
               onStopStreaming={stopStreaming}
-              placeholder={home ? `New chat in ${home.name}` : undefined}
+              placeholder={home ? `New chat in ${home.name}` : chatAgent && `Message ${chatAgent}`}
             />
           </View>
           {/*

@@ -24,6 +24,8 @@ import { useCalendarStore } from './calendarStore';
 import { useNoteStore } from './noteStore';
 import { useTodoStore } from './todoStore';
 import { useWorkspaceStore } from './workspaceStore';
+import { useAgentStore } from './agentStore';
+import { closeAgentChat } from '../services/agentChat';
 
 /**
  * The selected Yu computer: on the local network (`id` is its address) or
@@ -92,6 +94,8 @@ export const useAuthStore = create<AuthState>((set, get) => {
     useTodoStore.setState({ todos: [] });
     useNoteStore.getState().reset();
     useWorkspaceStore.setState({ workspaces: [], sessions: null, workspaceId: null });
+    closeAgentChat();
+    useAgentStore.getState().reset();
     set({ computer, isAuthenticated: !!computer });
   };
 
