@@ -9,8 +9,10 @@ import { EnrollmentSheet } from '../../components/approvals/EnrollmentSheet';
 import { ApprovalTaps } from '../../components/notifications/ApprovalTaps';
 import { useApprovalsStore } from '../../stores/approvalsStore';
 import { useAuthStore } from '../../stores/authStore';
+import { useWide } from '../../hooks/useWide';
 
 export default function AppLayout() {
+  const wide = useWide();
   const events = useCalendarStore((s) => s.events);
   const todayStr = new Date().toDateString();
   const computerId = useAuthStore((s) => s.computer?.id);
@@ -33,6 +35,7 @@ export default function AppLayout() {
         screenOptions={{
           headerShown: false,
           lazy: true,
+          tabBarPosition: wide ? 'left' : 'bottom',
           tabBarStyle: { position: 'absolute', borderTopWidth: 0 },
         }}
         tabBar={(props) => <GlassTabBar {...props} badge={todayBadgeCount} />}

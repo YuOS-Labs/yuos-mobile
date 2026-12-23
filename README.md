@@ -16,6 +16,10 @@ Yu agent web server running on the computer (`yu agent serve`) and gives you:
 - In-app notifications from the computer
 - Settings: appearance, notifications, privacy, app lock, permissions, help
 
+On a tablet the tabs move to the left edge and lists stay open beside the page
+they lead to. The layout follows the window width (`hooks/useWide.ts`), so a
+narrow split view gets the phone layout.
+
 Cloud accounts and encrypted relay connections are optional. To enable them,
 build with the URL of a YuOS Cloud server in `YUOS_CLOUD_SERVER`. Without it,
 local computer pairing still works, while account and relay features are
@@ -82,7 +86,7 @@ in secure storage; "Disconnect" in Settings removes them.
 
 ```
 app/            Expo Router pages: (auth)/login (pairing), (tabs) chat, today, settings
-components/     UI components
+components/     UI components (layout/ has the tab bar and the tablet panes)
 hooks/          React hooks (useChat, today data, app lock)
 services/       Yu client (api.ts, chat.ts, todoApi.ts, calendarApi.ts, tokenStorage)
 stores/         Zustand stores

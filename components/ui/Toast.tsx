@@ -67,7 +67,7 @@ export function ToastContainer() {
   if (toasts.length === 0) return null;
 
   return (
-    <View className="absolute top-14 left-0 right-0 z-50" pointerEvents="box-none">
+    <View className="absolute left-0 right-0 top-14 z-50 w-full max-w-md self-center" pointerEvents="box-none">
       {toasts.map((t) => (
         <SingleToast key={t.id} toast={t} />
       ))}

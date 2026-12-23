@@ -3,6 +3,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icon, type IconName } from '../../../components/ui/Icon';
 import { router } from 'expo-router';
 import { useThemeColors } from '../../../hooks/useThemeColors';
+import { useWide } from '../../../hooks/useWide';
 import { PRIVACY_SECTIONS } from '../../../constants/privacy';
 
 const ICONS = {
@@ -13,14 +14,17 @@ const ICONS = {
 } as const;
 
 export default function PrivacyScreen() {
+  const wide = useWide();
   const colors = useThemeColors();
 
   return (
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page">
       <View className="flex-row items-center gap-3 px-6 py-3.5">
-        <Pressable onPress={() => router.back()} className="p-1">
-          <Icon name="arrow_back" size={24} color={colors.ink.primary} />
-        </Pressable>
+        {!wide && (
+          <Pressable onPress={() => router.back()} className="p-1">
+            <Icon name="arrow_back" size={24} color={colors.ink.primary} />
+          </Pressable>
+        )}
         <View className="flex-1">
           <Text className="text-[28px] font-bold tracking-tight text-ink-primary dark:text-dark-ink-primary">
             Privacy

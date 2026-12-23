@@ -675,7 +675,7 @@ export default function EventEditorScreen() {
         <ScrollView
           className="flex-1"
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: 40 }}
+          contentContainerClassName="w-full max-w-settings-max-width self-center pb-10"
         >
           {/* ── Title ── */}
           <View className="px-4 pt-4 pb-2">

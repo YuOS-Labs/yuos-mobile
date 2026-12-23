@@ -100,7 +100,7 @@ export default function LanPairingScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
-          contentContainerClassName="flex-grow px-gutter pt-6"
+          contentContainerClassName="w-full max-w-md flex-grow self-center px-gutter pt-6"
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >

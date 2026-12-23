@@ -25,6 +25,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icon, type IconName } from '../../../components/ui/Icon';
 import { router } from 'expo-router';
 import { useThemeColors } from '../../../hooks/useThemeColors';
+import { useWide } from '../../../hooks/useWide';
 import { useTodoStore } from '../../../stores/todoStore';
 import type { Todo, TodoList } from '../../../services/todoApi';
 import { BlurBackdrop } from '../../../components/ui/BlurBackdrop';
@@ -538,18 +539,18 @@ function EditTodoModal({
       onRequestClose={onClose}
     >
       <KeyboardAvoidingView
-        className="flex-1"
+        className="flex-1 justify-end"
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <Pressable
-          className="flex-1"
+          className="absolute inset-0"
           onPress={onClose}
           accessibilityRole="button"
           accessibilityLabel="Close editor"
         >
           <BlurBackdrop />
         </Pressable>
-        <View className="bg-surface-raised dark:bg-dark-surface-raised rounded-t-2xl">
+        <View className="w-full max-w-settings-max-width self-center rounded-t-2xl bg-surface-raised dark:bg-dark-surface-raised">
           <ScrollView
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
@@ -852,6 +853,7 @@ type ListItem = SectionItem | TodoItem_;
 // ─── Main Screen ────────────────────────────────────────────────────────────
 
 export default function TodosScreen() {
+  const wide = useWide();
   const colors = useThemeColors();
   const quickAddRef = useRef<TextInput>(null);
 
@@ -1032,14 +1034,16 @@ export default function TodosScreen() {
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top']}>
       {/* ── Header ── */}
       <View className="flex-row items-center gap-3 px-4 py-3">
-        <Pressable
-          onPress={() => router.back()}
-          className="h-10 w-10 items-center justify-center rounded-full active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-        >
-          <Icon name="arrow_back" size={24} color={colors.ink.primary} />
-        </Pressable>
+        {!wide && (
+          <Pressable
+            onPress={() => router.back()}
+            className="h-10 w-10 items-center justify-center rounded-full active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+          >
+            <Icon name="arrow_back" size={24} color={colors.ink.primary} />
+          </Pressable>
+        )}
         <View className="flex-1">
           <Text className="text-xl font-bold text-ink-primary dark:text-dark-ink-primary">
             To-Do

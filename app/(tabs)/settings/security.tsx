@@ -16,11 +16,13 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { unlockMethod, useApprovalsStore } from '../../../stores/approvalsStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { useThemeColors } from '../../../hooks/useThemeColors';
+import { useWide } from '../../../hooks/useWide';
 import { useBiometricLabel } from '../../../lib/biometricLabel';
 import { LOCK_TIMEOUT_OPTIONS, labelForTimeoutMs } from '../../../lib/lockPolicy';
 import { attemptBiometricAuth } from '../../../hooks/useBiometricLock';
 
 export default function SecurityScreen() {
+  const wide = useWide();
   const colors = useThemeColors();
   const label = useBiometricLabel();
 
@@ -95,14 +97,16 @@ export default function SecurityScreen() {
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page">
       {/* Header */}
       <View className="flex-row items-center gap-3 px-4 py-3">
-        <Pressable
-          onPress={() => router.back()}
-          className="h-10 w-10 items-center justify-center rounded-full active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-        >
-          <Icon name="arrow_back" size={24} color={colors.ink.primary} />
-        </Pressable>
+        {!wide && (
+          <Pressable
+            onPress={() => router.back()}
+            className="h-10 w-10 items-center justify-center rounded-full active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+          >
+            <Icon name="arrow_back" size={24} color={colors.ink.primary} />
+          </Pressable>
+        )}
         <Text className="text-title font-semibold text-ink-primary dark:text-dark-ink-primary">
           {headerTitle}
         </Text>

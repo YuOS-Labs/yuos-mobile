@@ -13,6 +13,7 @@ import {
   NativeScrollEvent,
   Alert,
   TextInput as RNTextInput,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MenuView } from '@react-native-menu/menu';
@@ -23,7 +24,7 @@ import { MessageBubble } from '../../components/chat/MessageBubble';
 import { MessageInput } from '../../components/chat/MessageInput';
 import { DateSeparator } from '../../components/chat/DateSeparator';
 import { EmptyState } from '../../components/chat/EmptyState';
-import { TAB_BAR_HEIGHT } from '../../components/layout/GlassTabBar';
+import { useTabBarHeight } from '../../components/layout/GlassTabBar';
 import { ErrorBanner } from '../../components/chat/ErrorBanner';
 import { ApprovalCard, ComputerApprovals } from '../../components/approvals/ApprovalCard';
 import { ChatSkeleton } from '../../components/chat/ChatSkeleton';
@@ -37,6 +38,7 @@ import { useAuthStore } from '../../stores/authStore';
 import { useToastStore } from '../../stores/toastStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { useThemeColors } from '../../hooks/useThemeColors';
+import { useWide } from '../../hooks/useWide';
 import { withAlpha } from '../../lib/color';
 
 function isSameGroup(a: Message, b: Message): boolean {
@@ -52,6 +54,9 @@ function isDifferentDay(a: string, b: string): boolean {
   const dateB = new Date(b).toDateString();
   return dateA !== dateB;
 }
+
+/** The narrowest window where the chat list opens beside the conversation by itself. */
+const SIDEBAR_WIDTH = 1000;
 
 type ListItem =
   | { type: 'message'; message: Message; isGroupEnd: boolean; isGroupStart: boolean }
@@ -76,7 +81,14 @@ export default function ChatScreen() {
     openSession,
   } = useChat();
   const { reviews, computerOnly } = useApprovals(isStreaming ? 3000 : 15000);
-  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const wide = useWide();
+  const { width } = useWindowDimensions();
+  const tabBarHeight = useTabBarHeight();
+  const [sheetOpen, setSheetOpen] = useState(false);
+  /** Null until the user shows or hides the list beside the conversation. */
+  const [sidebar, setSidebar] = useState<boolean | null>(null);
+  const sidebarOpen = sidebar ?? width >= SIDEBAR_WIDTH;
+  const showSessions = () => (wide ? setSidebar(true) : setSheetOpen(true));
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const workspaces = useWorkspaceStore((s) => s.workspaces);
@@ -178,12 +190,12 @@ export default function ChatScreen() {
   }, [lastFailedText, dismissError, sendMessage]);
 
   const openWorkspace = useCallback((id: string) => {
-    setSessionsOpen(false);
+    setSheetOpen(false);
     void clearHistory(id);
   }, [clearHistory]);
 
   const openChat = useCallback((id: string) => {
-    setSessionsOpen(false);
+    setSheetOpen(false);
     void openSession(id);
   }, [openSession]);
 
@@ -404,253 +416,260 @@ export default function ChatScreen() {
   const home = empty ? workspace : undefined;
 
   return (
-    <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top', 'left', 'right']}>
-      {/* Header — 48px */}
-      {searchActive ? (
-        <View className="h-12 flex-row items-center px-4 gap-3">
-          <View className="flex-1 flex-row items-center rounded-xl bg-surface-muted dark:bg-dark-surface-muted px-3 py-1.5">
-            <Icon name="search" size={18} color={colors.ink.muted} />
-            <TextInput
-              ref={searchInputRef}
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholder="Search messages…"
-              placeholderTextColor={colors.ink.muted}
-              className="flex-1 ml-2 text-body text-ink-primary dark:text-dark-ink-primary"
-              autoCapitalize="none"
-              autoCorrect={false}
-              returnKeyType="search"
-              clearButtonMode="while-editing"
-            />
-          </View>
-          <Pressable onPress={closeSearch} hitSlop={8}>
-            <Text className="text-body font-medium text-primary-500 dark:text-dark-primary-500">Cancel</Text>
-          </Pressable>
-        </View>
-      ) : (
-        <View className="h-12 flex-row items-center justify-between px-gutter">
-          <View className="min-w-0 flex-1 flex-row items-center">
-            <Pressable
-              onPress={() => { setCreating(false); setSessionsOpen(true); }}
-              className="h-9 w-9 -ml-2 items-center justify-center active:opacity-50"
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel="Chats"
-            >
-              <Icon name="menu" size={22} color={colors.ink.secondary} />
-            </Pressable>
-            {home && renaming ? (
-              <TextInput
-                autoFocus
-                defaultValue={home.name}
-                maxLength={80}
-                returnKeyType="done"
-                onBlur={() => setRenaming(false)}
-                onSubmitEditing={(e) => void rename(e.nativeEvent.text)}
-                className="flex-1 text-screen-sm text-ink-primary dark:text-dark-ink-primary"
-                accessibilityLabel="Workspace name"
-              />
-            ) : (
-              <Pressable
-                onPress={() => workspace && openWorkspace(workspace.id)}
-                disabled={!workspace || !!home}
-                className="min-w-0 flex-1 active:opacity-50"
-                accessibilityRole={workspace && !home ? 'button' : 'header'}
-              >
-                <Text className="text-screen-sm text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
-                  {workspace?.name ?? 'Yu'}
-                </Text>
-              </Pressable>
-            )}
-          </View>
-          <View className="flex-row items-center">
-            {home ? (
-              <MenuView
-                actions={[
-                  { id: 'rename', title: 'Rename' },
-                  { id: 'delete', title: 'Delete', attributes: { destructive: true } },
-                ]}
-                onPressAction={({ nativeEvent }) => {
-                  if (nativeEvent.event === 'rename') setRenaming(true);
-                  else confirmDelete();
-                }}
-              >
-                <IconButton icon="more_horiz" label="Workspace options" />
-              </MenuView>
-            ) : (
-              <Pressable
-                onPress={openSearch}
-                className="h-9 w-9 items-center justify-center active:opacity-50"
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel="Search messages"
-              >
-                <Icon name="search" size={22} color={colors.ink.secondary} />
-              </Pressable>
-            )}
-            <Pressable
-              onPress={() => {
-                if (empty) {
-                  void clearHistory();
-                  return;
-                }
-                Alert.alert('Start a new chat?', 'This conversation stays on your computer.', [
-                  { text: 'Cancel', style: 'cancel' },
-                  { text: 'New Chat', onPress: () => { void clearHistory(); } },
-                ]);
-              }}
-              className="h-9 w-9 items-center justify-center active:opacity-50"
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel="New chat"
-            >
-              <Icon name="add_comment" size={22} color={colors.ink.secondary} />
-            </Pressable>
-          </View>
-        </View>
-      )}
-
-      {/* Search results overlay */}
-      {searchActive && searchQuery.trim().length > 0 && (
-        <View className="absolute top-12 left-0 right-0 z-20 bg-surface-page dark:bg-dark-surface-page border-b border-border-subtle dark:border-dark-border-subtle" style={{ top: insets.top + 48, maxHeight: 360 }}>
-          {searchResults.length === 0 ? (
-            <View className="items-center py-8">
-              <Icon name="search_off" size={32} color={colors.ink.muted} />
-              <Text className="text-caption text-ink-tertiary dark:text-dark-ink-tertiary mt-2">No messages found</Text>
-            </View>
-          ) : (
-            <FlatList
-              data={searchResults}
-              keyExtractor={(item) => item.id}
-              keyboardShouldPersistTaps="handled"
-              renderItem={({ item }) => (
-                <Pressable
-                  onPress={() => scrollToMessage(item.id)}
-                  className="px-4 py-3 border-b border-border-subtle dark:border-dark-border-subtle active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
-                >
-                  <View className="flex-row items-center gap-2 mb-1">
-                    <Icon
-                      name={item.role === 'user' ? 'person' : 'smart_toy'}
-                      size={14}
-                      color={colors.ink.muted}
-                    />
-                    <Text className="text-caption text-ink-muted dark:text-dark-ink-muted">
-                      {item.role === 'user' ? 'You' : 'Yu'} · {new Date(item.timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
-                    </Text>
-                  </View>
-                  <Text className="text-body text-ink-primary dark:text-dark-ink-primary" numberOfLines={2}>
-                    {item.content}
-                  </Text>
-                </Pressable>
-              )}
-              ListHeaderComponent={
-                <Text className="px-4 pt-3 pb-2 text-caption font-semibold text-ink-tertiary dark:text-dark-ink-tertiary">
-                  {searchResults.length} result{searchResults.length !== 1 ? 's' : ''}
-                </Text>
-              }
-            />
-          )}
-        </View>
-      )}
-
-      <KeyboardAvoidingView
-        className="flex-1"
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={0}
-      >
-        {loading ? (
-          <ChatSkeleton />
-        ) : home ? (
-          <WorkspaceHome key={home.id} workspace={home} onOpenChat={openChat} />
-        ) : empty ? (
-          <EmptyState onSuggestionPress={handleSend} />
-        ) : (
-          <FlatList
-            ref={flatListRef}
-            className="flex-1"
-            inverted
-            data={listItems}
-            renderItem={renderItem}
-            keyExtractor={keyExtractor}
-            contentContainerClassName="px-4 pb-2 pt-1"
-            onScroll={handleScroll}
-            scrollEventThrottle={16}
-            onMomentumScrollEnd={handleMomentumEnd}
-            ListFooterComponent={ListHeader}
-            maxToRenderPerBatch={15}
-            windowSize={11}
-            removeClippedSubviews
-            keyboardDismissMode="on-drag"
-            onScrollToIndexFailed={handleScrollToIndexFailed}
-          />
-        )}
-
-        {error && (
-          <ErrorBanner
-            message={error}
-            onDismiss={dismissError}
-            onRetry={lastFailedText ? handleRetry : undefined}
-          />
-        )}
-
-        {reviews.length > 0 ? (
-          <ApprovalCard key={reviews[0].id} review={reviews[0]} more={reviews.length - 1} />
-        ) : (
-          <ComputerApprovals labels={computerOnly} />
-        )}
-
-        {empty && !home && (
-          <View className="flex-row px-4 pb-1.5">
-            <MenuView
-              actions={[
-                ...workspaces.map((w) => ({ id: w.id, title: w.name })),
-                { id: 'new', title: 'New workspace' },
-              ]}
-              onPressAction={({ nativeEvent }) => {
-                if (nativeEvent.event === 'new') {
-                  setCreating(true);
-                  setSessionsOpen(true);
-                } else {
-                  openWorkspace(nativeEvent.event);
-                }
-              }}
-            >
-              <View
-                className="h-9 flex-row items-center gap-1.5 rounded-full bg-surface-sunken dark:bg-dark-surface-sunken px-3"
-                accessibilityRole="button"
-              >
-                <Icon name="folder" size={17} color={colors.ink.tertiary} />
-                <Text className="text-small text-ink-secondary dark:text-dark-ink-secondary">No workspace</Text>
-                <Icon name="expand_more" size={17} color={colors.ink.tertiary} />
-              </View>
-            </MenuView>
-          </View>
-        )}
-
-        <MessageInput
-          ref={inputRef}
-          onSend={handleSend}
-          disabled={false}
-          isStreaming={isStreaming}
-          onStopStreaming={stopStreaming}
-          placeholder={home ? `New chat in ${home.name}` : undefined}
-        />
-        {/*
-          Sit the composer on top of the floating tab pill. When the keyboard
-          is up the pill is hidden behind it, so the gap collapses and the
-          composer rides directly on the keyboard.
-        */}
-        <View style={{ height: keyboardVisible ? 6 : TAB_BAR_HEIGHT }} />
-      </KeyboardAvoidingView>
-
+    <View className="flex-1 flex-row bg-surface-page dark:bg-dark-surface-page">
       <SessionList
-        visible={sessionsOpen}
+        visible={wide ? sidebarOpen : sheetOpen}
         creating={creating}
         onCreating={setCreating}
-        onClose={() => setSessionsOpen(false)}
+        onClose={() => setSheetOpen(false)}
         onSelect={openChat}
         onOpenWorkspace={openWorkspace}
       />
-    </SafeAreaView>
+      <SafeAreaView className="flex-1" edges={['top', 'left', 'right']}>
+        {/* Header — 48px */}
+        {searchActive ? (
+          <View className="h-12 flex-row items-center px-4 gap-3">
+            <View className="flex-1 flex-row items-center rounded-xl bg-surface-muted dark:bg-dark-surface-muted px-3 py-1.5">
+              <Icon name="search" size={18} color={colors.ink.muted} />
+              <TextInput
+                ref={searchInputRef}
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                placeholder="Search messages…"
+                placeholderTextColor={colors.ink.muted}
+                className="flex-1 ml-2 text-body text-ink-primary dark:text-dark-ink-primary"
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+                clearButtonMode="while-editing"
+              />
+            </View>
+            <Pressable onPress={closeSearch} hitSlop={8}>
+              <Text className="text-body font-medium text-primary-500 dark:text-dark-primary-500">Cancel</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View className="h-12 flex-row items-center justify-between px-gutter">
+            <View className="min-w-0 flex-1 flex-row items-center">
+              <Pressable
+                onPress={() => {
+                  setCreating(false);
+                  if (wide) setSidebar(!sidebarOpen);
+                  else setSheetOpen(true);
+                }}
+                className="h-9 w-9 -ml-2 items-center justify-center active:opacity-50"
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Chats"
+              >
+                <Icon name="menu" size={22} color={colors.ink.secondary} />
+              </Pressable>
+              {home && renaming ? (
+                <TextInput
+                  autoFocus
+                  defaultValue={home.name}
+                  maxLength={80}
+                  returnKeyType="done"
+                  onBlur={() => setRenaming(false)}
+                  onSubmitEditing={(e) => void rename(e.nativeEvent.text)}
+                  className="flex-1 text-screen-sm text-ink-primary dark:text-dark-ink-primary"
+                  accessibilityLabel="Workspace name"
+                />
+              ) : (
+                <Pressable
+                  onPress={() => workspace && openWorkspace(workspace.id)}
+                  disabled={!workspace || !!home}
+                  className="min-w-0 flex-1 active:opacity-50"
+                  accessibilityRole={workspace && !home ? 'button' : 'header'}
+                >
+                  <Text className="text-screen-sm text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
+                    {workspace?.name ?? 'Yu'}
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+            <View className="flex-row items-center">
+              {home ? (
+                <MenuView
+                  actions={[
+                    { id: 'rename', title: 'Rename' },
+                    { id: 'delete', title: 'Delete', attributes: { destructive: true } },
+                  ]}
+                  onPressAction={({ nativeEvent }) => {
+                    if (nativeEvent.event === 'rename') setRenaming(true);
+                    else confirmDelete();
+                  }}
+                >
+                  <IconButton icon="more_horiz" label="Workspace options" />
+                </MenuView>
+              ) : (
+                <Pressable
+                  onPress={openSearch}
+                  className="h-9 w-9 items-center justify-center active:opacity-50"
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Search messages"
+                >
+                  <Icon name="search" size={22} color={colors.ink.secondary} />
+                </Pressable>
+              )}
+              <Pressable
+                onPress={() => {
+                  if (empty) {
+                    void clearHistory();
+                    return;
+                  }
+                  Alert.alert('Start a new chat?', 'This conversation stays on your computer.', [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'New Chat', onPress: () => { void clearHistory(); } },
+                  ]);
+                }}
+                className="h-9 w-9 items-center justify-center active:opacity-50"
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="New chat"
+              >
+                <Icon name="add_comment" size={22} color={colors.ink.secondary} />
+              </Pressable>
+            </View>
+          </View>
+        )}
+
+        {/* Search results overlay */}
+        {searchActive && searchQuery.trim().length > 0 && (
+          <View className="absolute top-12 left-0 right-0 z-20 bg-surface-page dark:bg-dark-surface-page border-b border-border-subtle dark:border-dark-border-subtle" style={{ top: insets.top + 48, maxHeight: 360 }}>
+            {searchResults.length === 0 ? (
+              <View className="items-center py-8">
+                <Icon name="search_off" size={32} color={colors.ink.muted} />
+                <Text className="text-caption text-ink-tertiary dark:text-dark-ink-tertiary mt-2">No messages found</Text>
+              </View>
+            ) : (
+              <FlatList
+                data={searchResults}
+                keyExtractor={(item) => item.id}
+                keyboardShouldPersistTaps="handled"
+                renderItem={({ item }) => (
+                  <Pressable
+                    onPress={() => scrollToMessage(item.id)}
+                    className="px-4 py-3 border-b border-border-subtle dark:border-dark-border-subtle active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
+                  >
+                    <View className="flex-row items-center gap-2 mb-1">
+                      <Icon
+                        name={item.role === 'user' ? 'person' : 'smart_toy'}
+                        size={14}
+                        color={colors.ink.muted}
+                      />
+                      <Text className="text-caption text-ink-muted dark:text-dark-ink-muted">
+                        {item.role === 'user' ? 'You' : 'Yu'} · {new Date(item.timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                      </Text>
+                    </View>
+                    <Text className="text-body text-ink-primary dark:text-dark-ink-primary" numberOfLines={2}>
+                      {item.content}
+                    </Text>
+                  </Pressable>
+                )}
+                ListHeaderComponent={
+                  <Text className="px-4 pt-3 pb-2 text-caption font-semibold text-ink-tertiary dark:text-dark-ink-tertiary">
+                    {searchResults.length} result{searchResults.length !== 1 ? 's' : ''}
+                  </Text>
+                }
+              />
+            )}
+          </View>
+        )}
+
+        <KeyboardAvoidingView
+          className="flex-1"
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          keyboardVerticalOffset={0}
+        >
+          {loading ? (
+            <ChatSkeleton />
+          ) : home ? (
+            <WorkspaceHome key={home.id} workspace={home} onOpenChat={openChat} />
+          ) : empty ? (
+            <EmptyState onSuggestionPress={handleSend} />
+          ) : (
+            <FlatList
+              ref={flatListRef}
+              className="flex-1"
+              inverted
+              data={listItems}
+              renderItem={renderItem}
+              keyExtractor={keyExtractor}
+              contentContainerClassName="w-full max-w-chat-max-width self-center px-4 pb-2 pt-1"
+              onScroll={handleScroll}
+              scrollEventThrottle={16}
+              onMomentumScrollEnd={handleMomentumEnd}
+              ListFooterComponent={ListHeader}
+              maxToRenderPerBatch={15}
+              windowSize={11}
+              removeClippedSubviews
+              keyboardDismissMode="on-drag"
+              onScrollToIndexFailed={handleScrollToIndexFailed}
+            />
+          )}
+
+          <View className="w-full max-w-chat-max-width self-center">
+            {error && (
+              <ErrorBanner
+                message={error}
+                onDismiss={dismissError}
+                onRetry={lastFailedText ? handleRetry : undefined}
+              />
+            )}
+
+            {reviews.length > 0 ? (
+              <ApprovalCard key={reviews[0].id} review={reviews[0]} more={reviews.length - 1} />
+            ) : (
+              <ComputerApprovals labels={computerOnly} />
+            )}
+
+            {empty && !home && (
+              <View className="flex-row px-4 pb-1.5">
+                <MenuView
+                  actions={[
+                    ...workspaces.map((w) => ({ id: w.id, title: w.name })),
+                    { id: 'new', title: 'New workspace' },
+                  ]}
+                  onPressAction={({ nativeEvent }) => {
+                    if (nativeEvent.event === 'new') {
+                      setCreating(true);
+                      showSessions();
+                    } else {
+                      openWorkspace(nativeEvent.event);
+                    }
+                  }}
+                >
+                  <View
+                    className="h-9 flex-row items-center gap-1.5 rounded-full bg-surface-sunken dark:bg-dark-surface-sunken px-3"
+                    accessibilityRole="button"
+                  >
+                    <Icon name="folder" size={17} color={colors.ink.tertiary} />
+                    <Text className="text-small text-ink-secondary dark:text-dark-ink-secondary">No workspace</Text>
+                    <Icon name="expand_more" size={17} color={colors.ink.tertiary} />
+                  </View>
+                </MenuView>
+              </View>
+            )}
+
+            <MessageInput
+              ref={inputRef}
+              onSend={handleSend}
+              disabled={false}
+              isStreaming={isStreaming}
+              onStopStreaming={stopStreaming}
+              placeholder={home ? `New chat in ${home.name}` : undefined}
+            />
+          </View>
+          {/*
+            Sit the composer on top of the floating tab pill. When the keyboard
+            is up the pill is hidden behind it, so the gap collapses and the
+            composer rides directly on the keyboard.
+          */}
+          <View style={{ height: keyboardVisible ? 6 : tabBarHeight }} />
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </View>
   );
 }

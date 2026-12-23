@@ -66,12 +66,13 @@ export function BackHeader({
   actions,
 }: {
   title: string;
-  onBack: () => void;
+  /** Omitted when the list beside the page is the way back. */
+  onBack?: () => void;
   actions?: React.ReactNode;
 }) {
   return (
     <View className="flex-row items-center gap-2 px-gutter pb-2.5 pt-0.5">
-      <IconButton icon="arrow_back" onPress={onBack} label="Go back" />
+      {onBack ? <IconButton icon="arrow_back" onPress={onBack} label="Go back" /> : null}
       <Text className="flex-1 text-[17px] font-semibold tracking-[-0.02em] text-ink-primary dark:text-dark-ink-primary">
         {title}
       </Text>
@@ -157,6 +158,7 @@ export function ListRow({
   onPress,
   right,
   destructive,
+  selected,
   strokeIcon,
 }: {
   /** Optional when `strokeIcon` supplies the leading slot instead. */
@@ -167,6 +169,8 @@ export function ListRow({
   onPress?: () => void;
   right?: React.ReactNode;
   destructive?: boolean;
+  /** Its page is open beside the list. */
+  selected?: boolean;
   /** Renders the leading slot from a custom node instead of an icon name. */
   strokeIcon?: React.ReactNode;
 }) {
@@ -183,7 +187,8 @@ export function ListRow({
       disabled={!onPress}
       accessibilityRole={onPress ? 'button' : undefined}
       accessibilityLabel={title}
-      className="min-h-[54px] flex-row items-center gap-3 px-gutter py-[13px] active:opacity-55"
+      accessibilityState={selected === undefined ? undefined : { selected }}
+      className={`min-h-[54px] flex-row items-center gap-3 py-[13px] active:opacity-55 ${selected ? 'mx-3 rounded-xl bg-surface-sunken px-[14px] dark:bg-dark-surface-sunken' : 'px-gutter'}`}
     >
       <View className="h-[26px] w-[26px] items-center justify-center">
         {strokeIcon ?? (icon ? <Icon name={icon} size={21} color={tint} /> : null)}
@@ -206,7 +211,7 @@ export function ListRow({
       </View>
       {right !== undefined ? (
         right
-      ) : onPress ? (
+      ) : onPress && selected === undefined ? (
         <Icon name="chevron_right" size={18} color={colors.ink.muted} />
       ) : null}
     </Pressable>

@@ -6,6 +6,7 @@ import { Camera } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import * as Notifications from 'expo-notifications';
 import { BackHeader, ListRow, Pill, RowGroup } from '../../../components/ui/quiet';
+import { useWide } from '../../../hooks/useWide';
 
 interface PermissionResult {
   granted: boolean;
@@ -47,6 +48,7 @@ const PERMISSIONS: {
 ];
 
 export default function PermissionsScreen() {
+  const wide = useWide();
   const [status, setStatus] = useState<Record<string, PermissionResult>>({});
 
   const refresh = useCallback(async () => {
@@ -74,7 +76,7 @@ export default function PermissionsScreen() {
 
   return (
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page">
-      <BackHeader title="Permissions" onBack={() => router.back()} />
+      <BackHeader title="Permissions" onBack={wide ? undefined : () => router.back()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         <RowGroup>
           {PERMISSIONS.map((permission) => {

@@ -5,7 +5,7 @@
 import { useMemo } from 'react';
 import { View, Text, Pressable } from 'react-native';
 import { Icon, type IconName } from '../ui/Icon';
-import { router } from 'expo-router';
+import { openPage } from '../layout/SplitView';
 import * as Haptics from 'expo-haptics';
 import { useThemeColors } from '../../hooks/useThemeColors';
 import type { CalendarEvent } from '../../services/calendarApi';
@@ -93,7 +93,7 @@ export default function TodayBriefingCard({ events, todos, reminders }: TodayBri
   );
 
   const rows: BriefingRow[] = [];
-  const openCalendar = () => router.push('/(tabs)/today/calendar' as any);
+  const openCalendar = () => openPage('/(tabs)/today/calendar');
   const todaysEvents = events.filter((e) => dayOffset(e.start_at) <= 0);
 
   if (events.length === 0) {
@@ -132,7 +132,7 @@ export default function TodayBriefingCard({ events, todos, reminders }: TodayBri
       iconColor: '#8B5CF6',
       title: `${reminders.length} reminder${reminders.length === 1 ? '' : 's'} today`,
       subtitle: `${truncate(first.todo.title)} at ${formatTime(first.at)}${more > 0 ? ` · +${more} more` : ''}`,
-      onPress: () => router.push('/(tabs)/today/reminders' as any),
+      onPress: () => openPage('/(tabs)/today/reminders'),
     });
   }
 
@@ -146,7 +146,7 @@ export default function TodayBriefingCard({ events, todos, reminders }: TodayBri
       iconColor: '#3B82F6',
       title: `${todos.length} task${todos.length === 1 ? '' : 's'} pending`,
       subtitle: dueToday > 0 ? `${dueToday} due today · ${todos.length - dueToday} more pending` : 'Tap to plan your day',
-      onPress: () => router.push('/(tabs)/today/todos' as any),
+      onPress: () => openPage('/(tabs)/today/todos'),
     });
   }
 

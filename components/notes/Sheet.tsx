@@ -13,7 +13,7 @@ export function Sheet({ open, onClose, children }: { open: boolean; onClose: () 
       <KeyboardAvoidingView className="flex-1 justify-end" behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <Pressable className="absolute inset-0" onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
         <View
-          className="max-h-[70%] rounded-t-3xl bg-surface-raised pt-2 dark:bg-dark-surface-raised"
+          className="max-h-[70%] w-full max-w-settings-max-width self-center rounded-t-3xl bg-surface-raised pt-2 dark:bg-dark-surface-raised"
           style={{
             paddingBottom: insets.bottom + 10,
             shadowColor: '#000',

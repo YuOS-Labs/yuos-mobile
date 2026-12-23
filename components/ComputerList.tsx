@@ -164,7 +164,7 @@ export function ComputerList({ header }: { header: (addButton: React.ReactNode) 
             </View>
             <Pressable
               onPress={startScan}
-              className="mt-8 h-[52px] flex-row items-center justify-center gap-2 self-stretch rounded-xl bg-glass-solid active:opacity-80 dark:bg-dark-glass-solid"
+              className="mt-8 h-[52px] w-full max-w-sm flex-row items-center justify-center gap-2 rounded-xl bg-glass-solid active:opacity-80 dark:bg-dark-glass-solid"
               accessibilityRole="button"
             >
               <Icon name="qr_code_scanner" size={20} color={colors.surface.page} />

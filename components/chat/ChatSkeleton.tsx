@@ -7,7 +7,7 @@ import { Skeleton } from '../ui/skeleton';
  */
 export function ChatSkeleton() {
   return (
-    <View className="px-3 py-4 gap-3">
+    <View className="w-full max-w-chat-max-width self-center px-3 py-4 gap-3">
       {/* Fake assistant message (left-aligned, wider) */}
       <View className="self-start w-[75%] gap-2">
         <Skeleton className="h-4 w-full" />

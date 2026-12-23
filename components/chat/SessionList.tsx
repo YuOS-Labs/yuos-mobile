@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Modal, View, Text, FlatList, Pressable, ActivityIndicator } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icon } from '../ui/Icon';
 import { IconButton } from '../ui/quiet';
 import { UnderlineField } from '../ui/UnderlineField';
+import { Pane } from '../layout/SplitView';
 import { createWorkspace, type SessionSummary, type Workspace } from '../../services/api';
 import { getChatSessionId } from '../../services/tokenStorage';
 import { sessionTime, useWorkspaceStore } from '../../stores/workspaceStore';
+import { useChatStore } from '../../stores/chatStore';
 import { useThemeColors } from '../../hooks/useThemeColors';
+import { useWide } from '../../hooks/useWide';
 
 interface Props {
   visible: boolean;
@@ -27,7 +31,10 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function SessionList({ visible, creating, onCreating, onClose, onSelect, onOpenWorkspace }: Props) {
   const colors = useThemeColors();
+  const wide = useWide();
   const { workspaces, sessions, refresh, save } = useWorkspaceStore();
+  const firstMessage = useChatStore((s) => s.messages[0]?.id);
+  const isStreaming = useChatStore((s) => s.isStreaming);
   const [current, setCurrent] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -38,9 +45,16 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
     if (!visible) return;
     setError(null);
     setName('');
-    getChatSessionId().then(setCurrent);
-    refresh().catch((e) => setError(errorText(e)));
-  }, [visible, refresh]);
+  }, [visible]);
+
+  // A turn starts a chat, names it and moves it to the top.
+  useEffect(() => {
+    if (visible) refresh().then(() => setError(null), (e) => setError(errorText(e)));
+  }, [visible, isStreaming, refresh]);
+
+  useEffect(() => {
+    if (visible) getChatSessionId().then(setCurrent);
+  }, [visible, firstMessage, sessions]);
 
   const create = async () => {
     if (!name.trim()) return onCreating(false);
@@ -48,6 +62,8 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
     try {
       const { workspace } = await createWorkspace(name.trim());
       save(workspace);
+      setName('');
+      onCreating(false);
       onOpenWorkspace(workspace.id);
     } catch (e) {
       setError(errorText(e));
@@ -100,11 +116,16 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
     }
     if ('chat' in item) {
       const { chat, nested } = item;
+      const selected = chat.id === current;
+      const inset = wide && selected
+        ? `mx-3 rounded-xl bg-surface-sunken pr-[14px] dark:bg-dark-surface-sunken ${nested ? 'pl-[47px]' : 'pl-[14px]'}`
+        : `pr-gutter ${nested ? 'pl-[59px]' : 'pl-gutter'}`;
       return (
         <Pressable
           onPress={() => onSelect(chat.id)}
-          className={`flex-row items-center pr-gutter py-3 active:opacity-55 ${nested ? 'pl-[59px]' : 'pl-gutter'}`}
+          className={`flex-row items-center py-3 active:opacity-55 ${inset}`}
           accessibilityRole="button"
+          accessibilityState={{ selected }}
         >
           <View className="min-w-0 flex-1">
             <Text className="text-body text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
@@ -114,7 +135,7 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
               {new Date(sessionTime(chat)).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
             </Text>
           </View>
-          {chat.id === current && <Icon name="check" size={20} color={colors.ink.secondary} />}
+          {selected && !wide && <Icon name="check" size={20} color={colors.ink.secondary} />}
         </Pressable>
       );
     }
@@ -156,26 +177,41 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
     );
   };
 
+  const list = (
+    <>
+      {error && (
+        <Text className="px-gutter pb-3 text-body text-status-error dark:text-dark-status-error">{error}</Text>
+      )}
+      {sessions ? (
+        <FlatList
+          data={rows}
+          keyExtractor={(row) => row.key}
+          renderItem={renderRow}
+          keyboardShouldPersistTaps="handled"
+          contentContainerClassName="pb-10"
+        />
+      ) : (
+        !error && <ActivityIndicator className="mt-8" />
+      )}
+    </>
+  );
+
+  if (wide) {
+    if (!visible) return null;
+    return (
+      <Pane>
+        <SafeAreaView className="flex-1" edges={['top']}>{list}</SafeAreaView>
+      </Pane>
+    );
+  }
+
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <View className="flex-1 bg-surface-page dark:bg-dark-surface-page">
         <View className="h-14 flex-row items-center justify-end pr-3">
           <IconButton icon="close" label="Close" onPress={onClose} />
         </View>
-        {error && (
-          <Text className="px-gutter pb-3 text-body text-status-error dark:text-dark-status-error">{error}</Text>
-        )}
-        {sessions ? (
-          <FlatList
-            data={rows}
-            keyExtractor={(row) => row.key}
-            renderItem={renderRow}
-            keyboardShouldPersistTaps="handled"
-            contentContainerClassName="pb-10"
-          />
-        ) : (
-          !error && <ActivityIndicator className="mt-8" />
-        )}
+        {list}
       </View>
     </Modal>
   );

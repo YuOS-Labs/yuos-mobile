@@ -5,7 +5,6 @@ import {
   Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
 import Constants from 'expo-constants';
 import { useAuthStore } from '../../../stores/authStore';
 import { SettingsIdentityHeader } from '../../../components/settings/SettingsIdentityHeader';
@@ -15,11 +14,27 @@ import {
   ListRow,
   RowGroup,
 } from '../../../components/ui/quiet';
-import { TAB_BAR_CLEARANCE } from '../../../components/layout/GlassTabBar';
+import { useTabBarClearance } from '../../../components/layout/GlassTabBar';
+import { openPage, useOpenPage } from '../../../components/layout/SplitView';
 import { getSettingsIdentityPresentation } from '../../../lib/settingsIdentityPresentation';
 import { useBiometricLabel } from '../../../lib/biometricLabel';
+import { useWide } from '../../../hooks/useWide';
+import NotificationsScreen from './notifications';
 
+/** Beside the list, its first page is open until another is chosen. */
 export default function MeScreen() {
+  return useWide() ? <NotificationsScreen /> : <SettingsHome />;
+}
+
+export function SettingsHome() {
+  const wide = useWide();
+  const clearance = useTabBarClearance();
+  const open = useOpenPage('settings') ?? 'notifications';
+  /** What a row that opens `page` needs. */
+  const link = (page: 'notifications' | 'appearance' | 'permissions' | 'privacy' | 'security' | 'help' | 'computers' | 'account') => ({
+    onPress: () => openPage(`/(tabs)/settings/${page}`),
+    selected: wide ? page === open : undefined,
+  });
   const { computer, account, disconnect, signOut, deleteAccount } = useAuthStore();
   const biometricLabel = useBiometricLabel();
 
@@ -57,7 +72,7 @@ export default function MeScreen() {
       <ScreenHeader title="Me" />
 
       <ScrollView
-        contentContainerStyle={{ paddingBottom: TAB_BAR_CLEARANCE }}
+        contentContainerStyle={{ paddingBottom: clearance }}
         showsVerticalScrollIndicator={false}
       >
         {/* ─── Computer ─── */}
@@ -78,17 +93,17 @@ export default function MeScreen() {
           <ListRow
             icon="notifications"
             title="Notifications"
-            onPress={() => router.push('/(tabs)/settings/notifications')}
+            {...link('notifications')}
           />
           <ListRow
             icon="palette"
             title="Appearance"
-            onPress={() => router.push('/(tabs)/settings/appearance')}
+            {...link('appearance')}
           />
           <ListRow
             icon="verified_user"
             title="Permissions"
-            onPress={() => router.push('/(tabs)/settings/permissions')}
+            {...link('permissions')}
           />
         </RowGroup>
 
@@ -98,7 +113,7 @@ export default function MeScreen() {
           <ListRow
             icon="shield"
             title="Privacy & Data"
-            onPress={() => router.push('/(tabs)/settings/privacy')}
+            {...link('privacy')}
           />
         </RowGroup>
 
@@ -108,7 +123,7 @@ export default function MeScreen() {
           <ListRow
             icon="lock"
             title={biometricLabel === 'Biometric Lock' ? 'App Lock' : biometricLabel}
-            onPress={() => router.push('/(tabs)/settings/security')}
+            {...link('security')}
           />
         </RowGroup>
 
@@ -118,7 +133,7 @@ export default function MeScreen() {
           <ListRow
             icon="help"
             title="Help & Support"
-            onPress={() => router.push('/(tabs)/settings/help')}
+            {...link('help')}
           />
         </RowGroup>
 
@@ -129,7 +144,7 @@ export default function MeScreen() {
               icon="computer"
               title="Computers"
               subtitle={computer?.hostname}
-              onPress={() => router.push('/(tabs)/settings/computers')}
+              {...link('computers')}
             />
           ) : null}
           {computer?.kind === 'lan' ? (
@@ -146,7 +161,7 @@ export default function MeScreen() {
               <ListRow icon="delete" title="Delete account" destructive onPress={confirmDelete} />
             </>
           ) : (
-            <ListRow icon="person" title="Sign in to Yu" onPress={() => router.push('/(tabs)/settings/account')} />
+            <ListRow icon="person" title="Sign in to Yu" {...link('account')} />
           )}
         </RowGroup>
 

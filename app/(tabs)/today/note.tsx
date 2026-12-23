@@ -16,6 +16,7 @@ import { useGold } from '../../../components/notes/gold';
 import type { EditorEvent, EditorHandle, EditorMessage, EditorState } from '../../../components/notes/editorMessages';
 import { useNotesSync } from '../../../hooks/useNotesSync';
 import { useThemeColors } from '../../../hooks/useThemeColors';
+import { useWide } from '../../../hooks/useWide';
 import { addNoteImage, deleteNote, noteImage } from '../../../services/notesApi';
 import { useNoteStore } from '../../../stores/noteStore';
 import { useToastStore } from '../../../stores/toastStore';
@@ -26,6 +27,7 @@ export default function NoteScreen() {
   const params = useLocalSearchParams<{ id: string; fresh?: string }>();
   const colors = useThemeColors();
   const gold = useGold();
+  const wide = useWide();
   const { colorScheme } = useColorScheme();
   const theme = colorScheme === 'dark' ? 'dark' : 'light';
   const showToast = useToastStore((s) => s.show);
@@ -139,7 +141,7 @@ export default function NoteScreen() {
   return (
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page">
       <View className="flex-row items-center gap-1 px-gutter pb-1.5 pt-0.5">
-        <IconButton icon="arrow_back" onPress={back} label="Go back" />
+        {!wide && <IconButton icon="arrow_back" onPress={back} label="Go back" />}
         <View className="flex-1" />
         {note && !note.deleted && (
           <Pressable

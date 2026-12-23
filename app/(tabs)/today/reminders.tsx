@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icon, type IconName } from '../../../components/ui/Icon';
 import { router } from 'expo-router';
 import { useThemeColors } from '../../../hooks/useThemeColors';
+import { useWide } from '../../../hooks/useWide';
 import { useTodoStore } from '../../../stores/todoStore';
 import TodayLoadError from '../../../components/today/TodayLoadError';
 import { reminderTimes } from '../../../lib/reminders';
@@ -53,6 +54,7 @@ function ReminderRow({ todo, onToggle }: { todo: Todo; onToggle: (id: string) =>
 }
 
 export default function RemindersScreen() {
+  const wide = useWide();
   const colors = useThemeColors();
   const { todos, isLoading, error, fetchTodos, toggleTodo, lastFetched } = useTodoStore();
   const [refreshing, setRefreshing] = useState(false);
@@ -76,14 +78,16 @@ export default function RemindersScreen() {
   return (
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top']}>
       <View className="flex-row items-center gap-3 px-4 py-3">
-        <Pressable
-          onPress={() => router.back()}
-          className="h-10 w-10 items-center justify-center rounded-full active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-        >
-          <Icon name="arrow_back" size={24} color={colors.ink.primary} />
-        </Pressable>
+        {!wide && (
+          <Pressable
+            onPress={() => router.back()}
+            className="h-10 w-10 items-center justify-center rounded-full active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+          >
+            <Icon name="arrow_back" size={24} color={colors.ink.primary} />
+          </Pressable>
+        )}
         <View className="flex-1">
           <Text className="text-xl font-bold text-ink-primary dark:text-dark-ink-primary">Reminders</Text>
           <Text className="text-sm text-ink-tertiary dark:text-dark-ink-tertiary">{withReminders.length} active</Text>

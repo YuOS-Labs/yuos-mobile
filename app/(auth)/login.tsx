@@ -10,7 +10,7 @@ export default function SignInScreen() {
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page">
       <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <ScrollView
-          contentContainerClassName="flex-grow justify-center px-gutter pb-10"
+          contentContainerClassName="w-full max-w-md flex-grow justify-center self-center px-gutter pb-10"
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >

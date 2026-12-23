@@ -72,7 +72,8 @@
           "cameraPermission": "Yu uses the camera to scan your computer's pairing code."
         }
       ],
-      "./plugins/with-yu-notification-service"
+      "./plugins/with-yu-notification-service",
+      "./plugins/with-tablet-rotation"
     ],
     "extra": {
       "router": {}

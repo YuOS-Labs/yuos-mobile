@@ -3,16 +3,18 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, SectionList, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { router, useGlobalSearchParams } from 'expo-router';
 import { Icon, type IconName } from '../../../components/ui/Icon';
 import { Hairline, IconButton } from '../../../components/ui/quiet';
-import { TAB_BAR_CLEARANCE } from '../../../components/layout/GlassTabBar';
+import { useTabBarClearance } from '../../../components/layout/GlassTabBar';
+import { useOpenPage } from '../../../components/layout/SplitView';
 import TodayLoadError from '../../../components/today/TodayLoadError';
 import { NoteSheet } from '../../../components/notes/NoteSheet';
 import { Sheet, SheetField, SheetRow } from '../../../components/notes/Sheet';
 import { useGold } from '../../../components/notes/gold';
 import { useNotesSync } from '../../../hooks/useNotesSync';
 import { useThemeColors } from '../../../hooks/useThemeColors';
+import { useWide } from '../../../hooks/useWide';
 import {
   createNote,
   deleteFolder,
@@ -61,8 +63,23 @@ function Thumb({ id }: { id: string }) {
   return uri ? <Image source={{ uri }} style={{ width: 46, height: 46, borderRadius: 8 }} contentFit="cover" /> : null;
 }
 
+/** Beside the list, this is the empty page a note opens on. */
 export default function NotesScreen() {
   const colors = useThemeColors();
+  if (!useWide()) return <NotesHome />;
+  return (
+    <View className="flex-1 items-center justify-center bg-surface-page dark:bg-dark-surface-page">
+      <Icon name="sticky_note_2" size={56} color={colors.ink.faint} />
+    </View>
+  );
+}
+
+export function NotesHome() {
+  const colors = useThemeColors();
+  const wide = useWide();
+  const clearance = useTabBarClearance();
+  const noteOpen = useOpenPage('today') === 'note';
+  const { id: openId } = useGlobalSearchParams<{ id?: string }>();
   const gold = useGold();
   const showToast = useToastStore((s) => s.show);
   const { version, folders, notes, workspaces, refresh, refreshWorkspaces, merge, link } = useNoteStore();
@@ -127,6 +144,12 @@ export default function NotesScreen() {
     return groups;
   }, [notes, workspaces, place, results]);
 
+  const open = (params: { id: string; fresh?: string }) => {
+    const note = { pathname: '/(tabs)/today/note', params } as const;
+    if (noteOpen) router.replace(note);
+    else router.push(note);
+  };
+
   const compose = async () => {
     if (creating) return;
     setCreating(true);
@@ -134,7 +157,7 @@ export default function NotesScreen() {
       const { note } = await createNote(place.kind === 'folder' ? place.id : '');
       if (place.kind === 'workspace') await link(note.id, place.id, true);
       merge(note);
-      router.push({ pathname: '/(tabs)/today/note', params: { id: note.id, fresh: '1' } });
+      open({ id: note.id, fresh: '1' });
     } catch (e) {
       fail(e);
     } finally {
@@ -186,7 +209,7 @@ export default function NotesScreen() {
   return (
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top', 'left', 'right']}>
       <View className="flex-row items-center gap-1 px-gutter pt-0.5">
-        <IconButton icon="arrow_back" onPress={() => router.back()} label="Go back" />
+        <IconButton icon="arrow_back" onPress={() => (router.canDismiss() ? router.dismissAll() : router.back())} label="Go back" />
         <View className="flex-1" />
         <IconButton icon="create_new_folder" label="New Folder" onPress={() => setFolder({ id: '', name: '' })} />
         <IconButton icon="edit_square" label="New Note" tint={gold.solid} onPress={compose} />
@@ -215,7 +238,7 @@ export default function NotesScreen() {
           stickySectionHeadersEnabled={false}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: TAB_BAR_CLEARANCE }}
+          contentContainerStyle={{ paddingBottom: clearance }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pull} tintColor={gold.solid} />}
           ListHeaderComponent={results ? null : (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2 px-gutter pb-1">
@@ -239,9 +262,10 @@ export default function NotesScreen() {
           ItemSeparatorComponent={Hairline}
           renderItem={({ item }) => (
             <Pressable
-              onPress={() => router.push({ pathname: '/(tabs)/today/note', params: { id: item.id } })}
+              onPress={() => open({ id: item.id })}
               onLongPress={() => setChosen(item)}
               className="min-h-[62px] flex-row items-center gap-3 px-gutter py-2.5 active:opacity-55"
+              style={wide && noteOpen && item.id === openId ? { backgroundColor: gold.soft } : undefined}
               accessibilityRole="button"
             >
               <View className="min-w-0 flex-1">

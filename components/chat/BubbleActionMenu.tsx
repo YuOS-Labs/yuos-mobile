@@ -4,7 +4,7 @@ import {
   Pressable,
   View,
   Text,
-  Dimensions,
+  useWindowDimensions,
   StyleSheet,
   type ViewStyle,
 } from 'react-native';
@@ -54,7 +54,7 @@ const SCREEN_MARGIN = 14;
 
 export function BubbleActionMenu({ anchor, visible, actions, onClose, onPick }: Props) {
   const insets = useSafeAreaInsets();
-  const screen = Dimensions.get('window');
+  const screen = useWindowDimensions();
 
   const scale = useSharedValue(0.85);
   const opacity = useSharedValue(0);

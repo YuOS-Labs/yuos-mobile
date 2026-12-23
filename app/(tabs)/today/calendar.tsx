@@ -1,23 +1,26 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View, Text, ScrollView, Pressable, ActivityIndicator,
-  RefreshControl, Dimensions, LayoutChangeEvent, Animated, Easing,
+  RefreshControl, Animated, Easing, type DimensionValue,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { TAB_BAR_CLEARANCE } from '../../../components/layout/GlassTabBar';
+import { useTabBarClearance } from '../../../components/layout/GlassTabBar';
 import { Icon, type IconName } from '../../../components/ui/Icon';
 import { router } from 'expo-router';
 import { MenuView } from '@react-native-menu/menu';
 import { useThemeColors } from '../../../hooks/useThemeColors';
+import { useWide } from '../../../hooks/useWide';
 import { TodayLoadError } from '../../../components/today';
 import { useCalendarStore, type CalendarViewMode } from '../../../stores/calendarStore';
 import type { CalendarEvent } from '../../../services/calendarApi';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-const SCREEN_WIDTH = Dimensions.get('window').width;
 const HOUR_HEIGHT = 60;
 const TOTAL_HOURS = 24;
+/** Month cells at least this wide list their events instead of dots. */
+const EVENT_CELL_WIDTH = 88;
+const EVENT_LINE_HEIGHT = 18;
 const DAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
 const DAY_LABELS_FULL = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTH_NAMES = [
@@ -260,6 +263,13 @@ function formatHeaderTitle(dateStr: string, mode: CalendarViewMode): string {
   return `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}${showYear ? `, ${d.getFullYear()}` : ''}`;
 }
 
+/** Column `index` of `count` equal ones, as absolute insets. */
+type Column = { left: DimensionValue; right: DimensionValue };
+
+function columnInsets(index: number, count: number): Column {
+  return { left: `${(index / count) * 100}%`, right: `${((count - index - 1) / count) * 100}%` };
+}
+
 // ─── NavigationHeader ────────────────────────────────────────────────────────
 
 function NavigationHeader({
@@ -446,21 +456,19 @@ function MonthView({
   const today = useMemo(todayStr, []);
   const { month, year } = useMemo(() => getMonthYear(selectedDate), [selectedDate]);
   const gridDates = useMemo(() => getMonthGridDates(selectedDate), [selectedDate]);
-  const cellWidth = useMemo(() => (SCREEN_WIDTH - 16) / 7, []); // 8px padding each side
+  const [cellWidth, setCellWidth] = useState(0);
+  const listsEvents = cellWidth >= EVENT_CELL_WIDTH;
+  const eventLines = Math.floor((cellWidth * 0.85 - 40) / EVENT_LINE_HEIGHT);
 
-  // Precompute event colors per date for dot indicators (multi-day aware)
+  // Events per date (multi-day aware), all-day ones first
   const eventsByDate = useMemo(() => {
-    const map: Record<string, { colors: string[] }> = {};
-    for (const ev of events) {
+    const map: Record<string, CalendarEvent[]> = {};
+    const ordered = [...events].sort(
+      (a, b) => Number(isAllDayLike(b)) - Number(isAllDayLike(a)) || a.start_at.localeCompare(b.start_at),
+    );
+    for (const ev of ordered) {
       const { startDay, endDay } = eventDateRange(ev);
-      const days = eachDayBetween(startDay, endDay);
-      const color = ev.color || '#3B82F6';
-      for (const dateKey of days) {
-        if (!map[dateKey]) map[dateKey] = { colors: [] };
-        if (map[dateKey].colors.length < 3) {
-          map[dateKey].colors.push(color);
-        }
-      }
+      for (const dateKey of eachDayBetween(startDay, endDay)) (map[dateKey] ??= []).push(ev);
     }
     return map;
   }, [events]);
@@ -478,7 +486,7 @@ function MonthView({
       {/* Day-of-week headers */}
       <View className="flex-row px-2">
         {DAY_LABELS.map((d, i) => (
-          <View key={i} style={{ width: cellWidth, alignItems: 'center', paddingVertical: 4 }}>
+          <View key={i} style={{ flex: 1, alignItems: 'center', paddingVertical: 4 }}>
             <Text
               className="text-ink-muted dark:text-dark-ink-muted"
               style={{ fontSize: 11, fontWeight: '600' }}
@@ -490,9 +498,12 @@ function MonthView({
       </View>
 
       {/* Grid */}
-      <View className="px-2">
+      <View className="px-2" onLayout={(e) => setCellWidth((e.nativeEvent.layout.width - 16) / 7)}>
         {Array.from({ length: 6 }, (_, row) => (
-          <View key={row} className="flex-row">
+          <View
+            key={row}
+            className={`flex-row ${listsEvents ? 'border-t border-glass-hairline-soft dark:border-dark-glass-hairline-soft' : ''}`}
+          >
             {Array.from({ length: 7 }, (_, col) => {
               const idx = row * 7 + col;
               const dateStr = gridDates[idx];
@@ -501,17 +512,19 @@ function MonthView({
               const isCurrentMonth = dateMonth === month;
               const isToday = dateStr === today;
               const isSelected = dateStr === selectedDate;
-              const dotColors = eventsByDate[dateStr]?.colors || [];
+              const dayEvents = eventsByDate[dateStr] ?? [];
+              const shown = dayEvents.length > eventLines ? eventLines - 1 : eventLines;
 
               return (
                 <Pressable
                   key={dateStr}
                   onPress={() => onSelectDate(dateStr)}
                   style={{
-                    width: cellWidth,
-                    height: cellWidth * 0.85,
+                    flex: 1,
+                    aspectRatio: 1 / 0.85,
                     alignItems: 'center',
-                    justifyContent: 'center',
+                    justifyContent: listsEvents ? 'flex-start' : 'center',
+                    paddingTop: listsEvents ? 3 : 0,
                   }}
                   accessibilityRole="button"
                   accessibilityLabel={`${d.toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}`}
@@ -561,26 +574,53 @@ function MonthView({
                     </Text>
                   </View>
 
-                  {/* Event dots */}
-                  {dotColors.length > 0 && (
+                  {listsEvents ? (
+                    <View style={{ alignSelf: 'stretch', paddingHorizontal: 2, marginTop: 2, gap: 2 }}>
+                      {dayEvents.slice(0, shown).map((ev) => (
+                        <Text
+                          key={ev.id}
+                          numberOfLines={1}
+                          style={{
+                            height: EVENT_LINE_HEIGHT - 2,
+                            lineHeight: EVENT_LINE_HEIGHT - 2,
+                            fontSize: 11,
+                            fontWeight: '500',
+                            paddingHorizontal: 4,
+                            borderRadius: 4,
+                            overflow: 'hidden',
+                            color: ev.color || '#3B82F6',
+                            backgroundColor: (ev.color || '#3B82F6') + '20',
+                          }}
+                        >
+                          {ev.title}
+                        </Text>
+                      ))}
+                      {dayEvents.length > shown && (
+                        <Text style={{ fontSize: 11, paddingHorizontal: 4, color: colors.ink.tertiary }}>
+                          +{dayEvents.length - shown}
+                        </Text>
+                      )}
+                    </View>
+                  ) : dayEvents.length > 0 ? (
                     <View
                       className="flex-row"
                       style={{ gap: 2, marginTop: 2, height: 5 }}
                     >
-                      {dotColors.map((c, i) => (
+                      {dayEvents.slice(0, 3).map((ev) => (
                         <View
-                          key={i}
+                          key={ev.id}
                           style={{
                             width: 4,
                             height: 4,
                             borderRadius: 2,
-                            backgroundColor: c,
+                            backgroundColor: ev.color || '#3B82F6',
                           }}
                         />
                       ))}
                     </View>
+                  ) : (
+                    <View style={{ height: 7 }} />
                   )}
-                  {dotColors.length === 0 && <View style={{ height: 7 }} />}
                 </Pressable>
               );
             })}
@@ -680,13 +720,7 @@ function HourLines() {
   );
 }
 
-function CurrentTimeIndicator({
-  columnLeft,
-  columnWidth,
-}: {
-  columnLeft: number;
-  columnWidth: number;
-}) {
+function CurrentTimeIndicator({ column }: { column: Column }) {
   const colors = useThemeColors();
   const [now, setNow] = useState(new Date());
 
@@ -704,7 +738,8 @@ function CurrentTimeIndicator({
         style={{
           position: 'absolute',
           top: top - 4,
-          left: columnLeft - 4,
+          left: column.left,
+          marginLeft: -4,
           width: 8,
           height: 8,
           borderRadius: 4,
@@ -717,8 +752,7 @@ function CurrentTimeIndicator({
         style={{
           position: 'absolute',
           top,
-          left: columnLeft,
-          width: columnWidth,
+          ...column,
           height: 2,
           backgroundColor: colors.status.error,
           zIndex: 20,
@@ -781,13 +815,11 @@ function AllDayBar({
 
 function TimeBlockEvent({
   event,
-  left,
-  width,
+  column,
   onPress,
 }: {
   event: CalendarEvent;
-  left: number;
-  width: number;
+  column: Column;
   onPress: () => void;
 }) {
   const topPos = getHourFraction(event.start_at) * HOUR_HEIGHT;
@@ -805,8 +837,8 @@ function TimeBlockEvent({
       style={{
         position: 'absolute',
         top: topPos,
-        left: left + 1,
-        width: width - 2,
+        ...column,
+        marginHorizontal: 1,
         height: height - 1,
         backgroundColor: bg + '25',
         borderLeftWidth: 3,
@@ -861,10 +893,7 @@ function WeekView({
   const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
 
   const HOUR_LABEL_WIDTH = 48;
-  const columnWidth = useMemo(
-    () => (SCREEN_WIDTH - HOUR_LABEL_WIDTH) / 7,
-    [],
-  );
+  const clearance = useTabBarClearance();
 
   // Auto-scroll to ~8am on mount / when week changes
   useEffect(() => {
@@ -947,7 +976,7 @@ function WeekView({
               key={dateStr}
               onPress={() => onSelectDate(dateStr)}
               style={{
-                width: columnWidth,
+                flex: 1,
                 alignItems: 'center',
                 paddingVertical: 6,
               }}
@@ -1004,7 +1033,7 @@ function WeekView({
       <ScrollView
         ref={scrollRef}
         className="flex-1"
-        contentContainerStyle={{ paddingBottom: TAB_BAR_CLEARANCE }}
+        contentContainerStyle={{ paddingBottom: clearance }}
         showsVerticalScrollIndicator={false}
       >
         <View className="flex-row" style={{ height: TOTAL_HOURS * HOUR_HEIGHT }}>
@@ -1019,9 +1048,8 @@ function WeekView({
                 onPress={(e) => handleGridTap(dayIndex, e.nativeEvent.locationY)}
                 style={{
                   position: 'absolute',
-                  left: dayIndex * columnWidth,
+                  ...columnInsets(dayIndex, 7),
                   top: 0,
-                  width: columnWidth,
                   height: TOTAL_HOURS * HOUR_HEIGHT,
                   zIndex: 1,
                 }}
@@ -1034,8 +1062,7 @@ function WeekView({
                 <TimeBlockEvent
                   key={ev.id}
                   event={ev}
-                  left={dayIndex * columnWidth}
-                  width={columnWidth}
+                  column={columnInsets(dayIndex, 7)}
                   onPress={() => onEventPress(ev)}
                 />
               )),
@@ -1043,10 +1070,7 @@ function WeekView({
 
             {/* Current time indicator */}
             {todayColumnIndex >= 0 && (
-              <CurrentTimeIndicator
-                columnLeft={todayColumnIndex * columnWidth}
-                columnWidth={columnWidth}
-              />
+              <CurrentTimeIndicator column={columnInsets(todayColumnIndex, 7)} />
             )}
           </View>
         </View>
@@ -1074,7 +1098,7 @@ function DayView({
   const scrollRef = useRef<ScrollView>(null);
   const today = useMemo(todayStr, []);
   const isToday = selectedDate === today;
-  const [gridWidth, setGridWidth] = useState(SCREEN_WIDTH - 48);
+  const clearance = useTabBarClearance();
 
   // Auto-scroll to current time area
   useEffect(() => {
@@ -1085,10 +1109,6 @@ function DayView({
     }, 100);
     return () => clearTimeout(timer);
   }, [selectedDate]);
-
-  const handleGridLayout = useCallback((e: LayoutChangeEvent) => {
-    setGridWidth(e.nativeEvent.layout.width);
-  }, []);
 
   // Build label
   const label = useMemo(() => {
@@ -1181,7 +1201,7 @@ function DayView({
       <ScrollView
         ref={scrollRef}
         className="flex-1"
-        contentContainerStyle={{ paddingBottom: TAB_BAR_CLEARANCE }}
+        contentContainerStyle={{ paddingBottom: clearance }}
         showsVerticalScrollIndicator={false}
       >
         <View className="flex-row" style={{ height: TOTAL_HOURS * HOUR_HEIGHT }}>
@@ -1189,27 +1209,22 @@ function DayView({
           <Pressable
             onPress={(e) => handleTapGrid(e.nativeEvent.locationY)}
             style={{ flex: 1, position: 'relative' }}
-            onLayout={handleGridLayout}
           >
             <HourLines />
 
             {/* Render events */}
-            {positionedEvents.map(({ event, column, totalColumns }) => {
-              const colWidth = gridWidth / totalColumns;
-              return (
-                <TimeBlockEvent
-                  key={event.id}
-                  event={event}
-                  left={column * colWidth}
-                  width={colWidth}
-                  onPress={() => onEventPress(event)}
-                />
-              );
-            })}
+            {positionedEvents.map(({ event, column, totalColumns }) => (
+              <TimeBlockEvent
+                key={event.id}
+                event={event}
+                column={columnInsets(column, totalColumns)}
+                onPress={() => onEventPress(event)}
+              />
+            ))}
 
             {/* Current time indicator */}
             {isToday && (
-              <CurrentTimeIndicator columnLeft={0} columnWidth={gridWidth} />
+              <CurrentTimeIndicator column={columnInsets(0, 1)} />
             )}
           </Pressable>
         </View>
@@ -1221,6 +1236,8 @@ function DayView({
 // ─── Main Screen ─────────────────────────────────────────────────────────────
 
 export default function CalendarScreen() {
+  const wide = useWide();
+  const clearance = useTabBarClearance();
   const colors = useThemeColors();
   // Selected individually: the store also holds error/lastFetched/lastSyncedAt,
   // which change on every fetch and re-rendered this whole screen (including
@@ -1406,15 +1423,17 @@ export default function CalendarScreen() {
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top', 'left', 'right']}>
       {/* Header */}
       <View className="flex-row items-center gap-2 px-gutter py-2">
-        <Pressable
-          onPress={() => router.back()}
-          hitSlop={8}
-          className="h-9 w-9 items-center justify-center active:opacity-50"
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-        >
-          <Icon name="arrow_back" size={22} color={colors.ink.primary} />
-        </Pressable>
+        {!wide && (
+          <Pressable
+            onPress={() => router.back()}
+            hitSlop={8}
+            className="h-9 w-9 items-center justify-center active:opacity-50"
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+          >
+            <Icon name="arrow_back" size={22} color={colors.ink.primary} />
+          </Pressable>
+        )}
         <View style={{ flex: 1, flexShrink: 1, minWidth: 0 }}>
           <MenuView
             title=""
@@ -1525,7 +1544,7 @@ export default function CalendarScreen() {
           className="flex-1"
           // Runs to the bottom of the device so the agenda passes beneath the
           // floating tab pill.
-          contentContainerStyle={{ paddingBottom: TAB_BAR_CLEARANCE }}
+          contentContainerStyle={{ paddingBottom: clearance }}
           showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl

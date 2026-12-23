@@ -1,5 +1,5 @@
 import { useMemo, useCallback, useState, useEffect } from 'react';
-import { View, Image as RNImage, Dimensions, Linking, Platform } from 'react-native';
+import { View, Image as RNImage, Linking, Platform } from 'react-native';
 import { Image } from 'expo-image';
 import Markdown from 'react-native-markdown-display';
 import { useThemeColors } from '../../hooks/useThemeColors';
@@ -11,7 +11,6 @@ interface MarkdownRendererProps {
 }
 
 const MONO_FONT = Platform.select({ ios: 'Menlo', default: 'monospace' });
-const MAX_IMAGE_WIDTH = Dimensions.get('window').width * 0.92 - 32; // bubble width minus padding
 
 // ── Auto-linkify patterns for content preprocessing ─────────────────
 const PHONE_RE =
@@ -74,7 +73,7 @@ function preprocessContent(text: string): string {
 
 /** Auto-sizing image: fetches real dimensions, renders nothing on failure. */
 function AutoImage({ uri, alt, style }: { uri: string; alt?: string; style?: any }) {
-  const [layout, setLayout] = useState<{ w: number; h: number } | null>(null);
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -82,21 +81,19 @@ function AutoImage({ uri, alt, style }: { uri: string; alt?: string; style?: any
     RNImage.getSize(
       uri,
       (w: number, h: number) => {
-        if (cancelled) return;
-        const scale = Math.min(MAX_IMAGE_WIDTH / w, 1);
-        setLayout({ w: w * scale, h: h * scale });
+        if (!cancelled) setSize({ w, h });
       },
       () => { /* load failed — stay invisible */ },
     );
     return () => { cancelled = true; };
   }, [uri]);
 
-  if (!layout) return null;
+  if (!size) return null;
 
   return (
     <Image
       source={{ uri }}
-      style={[style, { width: layout.w, height: layout.h }]}
+      style={[style, { width: size.w, maxWidth: '100%', aspectRatio: size.w / size.h }]}
       contentFit="contain"
       cachePolicy="memory-disk"
       recyclingKey={uri}

@@ -1,12 +1,14 @@
 import { View, Text, ScrollView, Pressable, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icon, type IconName } from '../../../components/ui/Icon';
-import { router } from 'expo-router';
 import { useThemeColors } from '../../../hooks/useThemeColors';
 import useTodayData from '../../../hooks/today/useTodayData';
 import { TodaySkeleton, TodayLoadError, TodayBriefingCard } from '../../../components/today';
 import { ScreenHeader } from '../../../components/ui/quiet';
-import { TAB_BAR_CLEARANCE } from '../../../components/layout/GlassTabBar';
+import { useTabBarClearance } from '../../../components/layout/GlassTabBar';
+import { openPage, useOpenPage } from '../../../components/layout/SplitView';
+import { useWide } from '../../../hooks/useWide';
+import CalendarScreen from './calendar';
 
 const LINKS: { key: string; title: string; icon: IconName; color: string; href: string }[] = [
   { key: 'calendar', title: 'Calendar', icon: 'event', color: '#059669', href: '/(tabs)/today/calendar' },
@@ -16,8 +18,17 @@ const LINKS: { key: string; title: string; icon: IconName; color: string; href: 
   { key: 'tasks', title: 'Agent Tasks', icon: 'bolt', color: '#005CFE', href: '/(tabs)/today/tasks' },
 ];
 
+/** Beside the list, the calendar is open until another page is chosen. */
 export default function TodayScreen() {
+  return useWide() ? <CalendarScreen /> : <TodayHome />;
+}
+
+export function TodayHome() {
   const colors = useThemeColors();
+  const wide = useWide();
+  const clearance = useTabBarClearance();
+  const page = useOpenPage('today');
+  const open = page === undefined || page === 'event-editor' ? 'calendar' : page;
   const { events, todos, reminders, isLoading, error, refresh, isRefreshing } = useTodayData();
 
   return (
@@ -29,7 +40,7 @@ export default function TodayScreen() {
       ) : (
         <ScrollView
           className="flex-1"
-          contentContainerStyle={{ paddingBottom: TAB_BAR_CLEARANCE }}
+          contentContainerStyle={{ paddingBottom: clearance }}
           showsVerticalScrollIndicator={false}
           refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={refresh} tintColor={colors.primary[500]} />}
         >
@@ -43,16 +54,21 @@ export default function TodayScreen() {
             {LINKS.map((link) => (
               <Pressable
                 key={link.key}
-                onPress={() => router.push(link.href as any)}
+                onPress={() => openPage(link.href as any)}
                 accessibilityRole="button"
                 accessibilityLabel={link.title}
-                className="flex-row items-center border-b border-border-subtle py-3 active:opacity-70 dark:border-dark-border-subtle"
+                accessibilityState={wide ? { selected: link.key === open } : undefined}
+                className={
+                  wide
+                    ? `-mx-3 flex-row items-center rounded-xl px-3 py-3 active:opacity-70 ${link.key === open ? 'bg-surface-sunken dark:bg-dark-surface-sunken' : ''}`
+                    : 'flex-row items-center border-b border-border-subtle py-3 active:opacity-70 dark:border-dark-border-subtle'
+                }
               >
                 <View className="mr-3 h-8 w-8 items-center justify-center rounded-lg" style={{ backgroundColor: link.color + '18' }}>
                   <Icon name={link.icon} size={16} color={link.color} />
                 </View>
                 <Text className="flex-1 text-body-medium text-ink-primary dark:text-dark-ink-primary">{link.title}</Text>
-                <Icon name="chevron_right" size={18} color={colors.ink.muted} />
+                {!wide && <Icon name="chevron_right" size={18} color={colors.ink.muted} />}
               </Pressable>
             ))}
           </View>

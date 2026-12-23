@@ -6,6 +6,7 @@ import * as Haptics from 'expo-haptics';
 import { cn } from '../../../lib/utils';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { useThemeColors } from '../../../hooks/useThemeColors';
+import { useWide } from '../../../hooks/useWide';
 import type { ColorSchemePreference } from '../../../stores/settingsStore';
 
 const THEME_OPTIONS: { value: ColorSchemePreference; label: string }[] = [
@@ -15,6 +16,7 @@ const THEME_OPTIONS: { value: ColorSchemePreference; label: string }[] = [
 ];
 
 export default function AppearanceScreen() {
+  const wide = useWide();
   const colors = useThemeColors();
   const colorSchemePref = useSettingsStore((s) => s.colorScheme);
   const setColorSchemePref = useSettingsStore((s) => s.setColorScheme);
@@ -28,14 +30,16 @@ export default function AppearanceScreen() {
     <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page">
       {/* Header */}
       <View className="flex-row items-center gap-3 px-4 py-3">
-        <Pressable
-          onPress={() => router.back()}
-          className="h-10 w-10 items-center justify-center rounded-full active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-        >
-          <Icon name="arrow_back" size={24} color={colors.ink.primary} />
-        </Pressable>
+        {!wide && (
+          <Pressable
+            onPress={() => router.back()}
+            className="h-10 w-10 items-center justify-center rounded-full active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+          >
+            <Icon name="arrow_back" size={24} color={colors.ink.primary} />
+          </Pressable>
+        )}
         <Text className="text-title font-semibold text-ink-primary dark:text-dark-ink-primary">
           Appearance
         </Text>
