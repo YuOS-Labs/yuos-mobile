@@ -1,23 +1,27 @@
-import { useEffect, useState } from 'react';
-import { Modal, View, Text, FlatList, Pressable, ActivityIndicator } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Icon } from '../ui/Icon';
-import { IconButton } from '../ui/quiet';
-import { UnderlineField } from '../ui/UnderlineField';
-import { Pane } from '../layout/SplitView';
-import { createWorkspace, type SessionSummary, type Workspace } from '../../services/api';
-import { getChatSessionId } from '../../services/tokenStorage';
-import { sessionTime, useWorkspaceStore } from '../../stores/workspaceStore';
-import { useChatStore } from '../../stores/chatStore';
+import { memo, useEffect, useState } from 'react';
+import { Text, View } from 'react-native';
+import ReAnimated, { FadeOut, LinearTransition } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { DURATION } from '../../constants/motion';
 import { useThemeColors } from '../../hooks/useThemeColors';
 import { useWide } from '../../hooks/useWide';
+import { when } from '../../lib/when';
+import { createWorkspace, type SessionSummary, type Workspace } from '../../services/api';
+import { getChatSessionId } from '../../services/tokenStorage';
+import { useChatStore } from '../../stores/chatStore';
+import { sessionTime, useWorkspaceStore } from '../../stores/workspaceStore';
+import { Pane } from '../layout/SplitView';
+import { Icon } from '../ui/Icon';
+import { UnderlineField } from '../ui/UnderlineField';
+import { Appear, Tap, Turn } from '../ui/motion';
+import { IconButton } from '../ui/quiet';
+import { Bone, Shimmer } from '../ui/skeleton';
 
 interface Props {
   visible: boolean;
   /** Opens with the name field of a new workspace ready to type in. */
   creating: boolean;
   onCreating: (creating: boolean) => void;
-  onClose: () => void;
   onSelect: (id: string) => void;
   onOpenWorkspace: (id: string) => void;
 }
@@ -29,8 +33,12 @@ type Row =
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function SessionList({ visible, creating, onCreating, onClose, onSelect, onOpenWorkspace }: Props) {
+const MOVE = LinearTransition.springify().damping(26).stiffness(260).mass(0.9);
+
+/** Workspaces and chats: beside the conversation on a tablet, under it on a phone. */
+export const SessionList = memo(function SessionList({ visible, creating, onCreating, onSelect, onOpenWorkspace }: Props) {
   const colors = useThemeColors();
+  const insets = useSafeAreaInsets();
   const wide = useWide();
   const { workspaces, sessions, refresh, save } = useWorkspaceStore();
   const firstMessage = useChatStore((s) => s.messages[0]?.id);
@@ -42,9 +50,7 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
   const [open, setOpen] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    if (!visible) return;
-    setError(null);
-    setName('');
+    if (!visible) setName('');
   }, [visible]);
 
   // A turn starts a chat, names it and moves it to the top.
@@ -53,7 +59,7 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
   }, [visible, isStreaming, refresh]);
 
   useEffect(() => {
-    if (visible) getChatSessionId().then(setCurrent);
+    getChatSessionId().then(setCurrent);
   }, [visible, firstMessage, sessions]);
 
   const create = async () => {
@@ -70,8 +76,7 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
     }
   };
 
-  const chatRows = (chats: SessionSummary[], nested: boolean): Row[] =>
-    chats.map((chat) => ({ key: chat.id, chat, nested }));
+  const chatRows = (chats: SessionSummary[], nested: boolean): Row[] => chats.map((chat) => ({ key: chat.id, chat, nested }));
   const rows: Row[] = [{ key: 'workspaces' }];
   if (creating) rows.push({ key: 'new' });
   if (!closed.workspaces) {
@@ -87,29 +92,33 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
     rows.push(...chatRows(loose, false));
   }
 
-  const renderRow = ({ item }: { item: Row }) => {
+  const renderRow = (item: Row) => {
     if ('workspace' in item) {
       const { workspace, chats } = item;
       return (
-        <View className="flex-row items-center pl-gutter pr-3">
-          <Pressable
+        <View className="flex-row items-center pr-2">
+          <Tap
             onPress={() => onOpenWorkspace(workspace.id)}
-            className="min-w-0 flex-1 flex-row items-center gap-3 py-3 active:opacity-55"
-            accessibilityRole="button"
+            haptic="none"
             accessibilityLabel={workspace.name}
+            style={{ flex: 1, minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 13, paddingLeft: 14 }}
           >
-            <Icon name="folder" size={21} color={colors.ink.secondary} />
-            <Text className="flex-1 text-body text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
+            <Icon name="folder" size={21} color={colors.ink.tertiary} />
+            <Text className="flex-1 text-row text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
               {workspace.name}
             </Text>
-          </Pressable>
+          </Tap>
           {chats.length > 0 && (
-            <IconButton
-              icon={open[workspace.id] ? 'expand_more' : 'chevron_right'}
-              tint={colors.ink.muted}
-              label={`${open[workspace.id] ? 'Hide' : 'Show'} chats in ${workspace.name}`}
+            <Tap
               onPress={() => setOpen((o) => ({ ...o, [workspace.id]: !o[workspace.id] }))}
-            />
+              scaleTo={0.86}
+              accessibilityLabel={`${open[workspace.id] ? 'Hide' : 'Show'} chats in ${workspace.name}`}
+              style={{ width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }}
+            >
+              <Turn on={!!open[workspace.id]}>
+                <Icon name="chevron_right" size={20} color={colors.ink.muted} />
+              </Turn>
+            </Tap>
           )}
         </View>
       );
@@ -117,32 +126,37 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
     if ('chat' in item) {
       const { chat, nested } = item;
       const selected = chat.id === current;
-      const inset = wide && selected
-        ? `mx-3 rounded-xl bg-surface-sunken pr-[14px] dark:bg-dark-surface-sunken ${nested ? 'pl-[47px]' : 'pl-[14px]'}`
-        : `pr-gutter ${nested ? 'pl-[59px]' : 'pl-gutter'}`;
       return (
-        <Pressable
+        <Tap
           onPress={() => onSelect(chat.id)}
-          className={`flex-row items-center py-3 active:opacity-55 ${inset}`}
-          accessibilityRole="button"
+          haptic="none"
+          scaleTo={0.98}
           accessibilityState={{ selected }}
+          style={{
+            paddingVertical: 10,
+            paddingRight: 14,
+            paddingLeft: nested ? 48 : 14,
+            borderRadius: 16,
+            borderCurve: 'continuous',
+            backgroundColor: selected ? colors.surface.muted : undefined,
+          }}
         >
-          <View className="min-w-0 flex-1">
-            <Text className="text-body text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
-              {chat.title || chat.preview || 'Untitled'}
-            </Text>
-            <Text className="text-caption text-ink-muted dark:text-dark-ink-muted mt-0.5">
-              {chat.agent_name ? `${chat.agent_name} · ` : ''}
-              {new Date(sessionTime(chat)).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
-            </Text>
-          </View>
-          {selected && !wide && <Icon name="check" size={20} color={colors.ink.secondary} />}
-        </Pressable>
+          <Text
+            className={`text-row text-ink-primary dark:text-dark-ink-primary ${selected ? 'font-semibold' : ''}`}
+            numberOfLines={1}
+          >
+            {chat.title || chat.preview || 'Untitled'}
+          </Text>
+          <Text className="mt-0.5 text-row-sub text-ink-tertiary dark:text-dark-ink-tertiary" numberOfLines={1}>
+            {chat.agent_name ? `${chat.agent_name} · ` : ''}
+            {when(new Date(sessionTime(chat)))}
+          </Text>
+        </Tap>
       );
     }
     if (item.key === 'new') {
       return (
-        <View className="px-gutter pb-3">
+        <View className="px-[14px] pb-3">
           <UnderlineField
             autoFocus
             focused
@@ -158,62 +172,63 @@ export function SessionList({ visible, creating, onCreating, onClose, onSelect, 
       );
     }
     const { key } = item;
+    const title = key === 'chats' ? 'Chats' : 'Workspaces';
     return (
-      <View className={`flex-row items-center pl-gutter pr-3 ${key === 'chats' ? 'mt-5' : ''}`}>
-        <Pressable
+      <View className={`flex-row items-center pr-2 ${key === 'chats' ? 'mt-6' : ''}`}>
+        <Tap
           onPress={() => setClosed((c) => ({ ...c, [key]: !c[key] }))}
-          className="h-11 flex-1 flex-row items-center gap-1 active:opacity-55"
-          accessibilityRole="button"
+          accessibilityLabel={title}
           accessibilityState={{ expanded: !closed[key] }}
+          style={{ flex: 1, height: 44, flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: 14 }}
         >
-          <Text className="text-screen-sm text-ink-primary dark:text-dark-ink-primary">
-            {key === 'chats' ? 'Chats' : 'Workspaces'}
+          <Text className="text-[22px] font-bold tracking-[-0.025em] text-ink-primary dark:text-dark-ink-primary">
+            {title}
           </Text>
-          <Icon name={closed[key] ? 'chevron_right' : 'expand_more'} size={20} color={colors.ink.muted} />
-        </Pressable>
-        {key === 'workspaces' && (
-          <IconButton icon="add" label="New workspace" onPress={() => onCreating(true)} />
-        )}
+          <Turn on={!closed[key]}>
+            <Icon name="chevron_right" size={20} color={colors.ink.muted} />
+          </Turn>
+        </Tap>
+        {key === 'workspaces' && <IconButton icon="add" label="New workspace" onPress={() => onCreating(true)} />}
       </View>
     );
   };
 
   const list = (
-    <>
-      {error && (
-        <Text className="px-gutter pb-3 text-body text-status-error dark:text-dark-status-error">{error}</Text>
-      )}
+    <View className="flex-1">
+      {error && <Text className="px-gutter pb-3 pt-4 text-body text-status-error dark:text-dark-status-error" style={{ marginTop: insets.top }}>{error}</Text>}
       {sessions ? (
-        <FlatList
+        <ReAnimated.FlatList
           data={rows}
           keyExtractor={(row) => row.key}
-          renderItem={renderRow}
+          renderItem={({ item, index }) => (
+            <Appear index={Math.min(index, 12)} exiting={FadeOut.duration(DURATION.fast)}>
+              {renderRow(item)}
+            </Appear>
+          )}
+          itemLayoutAnimation={MOVE}
           keyboardShouldPersistTaps="handled"
-          contentContainerClassName="pb-10"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{ paddingTop: error ? 0 : insets.top + 6, paddingBottom: insets.bottom + 40, paddingHorizontal: 12 }}
         />
       ) : (
-        !error && <ActivityIndicator className="mt-8" />
+        !error && (
+          <View style={{ paddingTop: insets.top + 20 }}>
+            <Shimmer>
+              <View className="gap-7 px-gutter">
+                {(['62%', '80%', '48%', '70%', '56%'] as const).map((width) => (
+                  <View key={width} className="gap-2.5">
+                    <Bone width={width} />
+                    <Bone width="30%" height={10} radius={5} />
+                  </View>
+                ))}
+              </View>
+            </Shimmer>
+          </View>
+        )
       )}
-    </>
+    </View>
   );
 
-  if (wide) {
-    if (!visible) return null;
-    return (
-      <Pane>
-        <SafeAreaView className="flex-1" edges={['top']}>{list}</SafeAreaView>
-      </Pane>
-    );
-  }
-
-  return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <View className="flex-1 bg-surface-page dark:bg-dark-surface-page">
-        <View className="h-14 flex-row items-center justify-end pr-3">
-          <IconButton icon="close" label="Close" onPress={onClose} />
-        </View>
-        {list}
-      </View>
-    </Modal>
-  );
-}
+  if (!wide) return list;
+  return visible ? <Pane>{list}</Pane> : null;
+});

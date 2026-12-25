@@ -148,11 +148,8 @@ export function useSpeechInput(options: UseSpeechInputOptions = {}) {
   }, [isRecording]);
 
   return {
-    isAvailable: true as const,
     isRecording,
     isStopping,
-    isModelReady: true,
-    isModelLoading: false,
     error,
     liveText,
     volume,

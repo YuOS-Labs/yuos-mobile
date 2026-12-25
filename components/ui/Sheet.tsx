@@ -1,6 +1,6 @@
 /** The bottom sheet: floats up over the page, follows the finger, and drops away. */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Modal, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import ReAnimated, {
   interpolate,
@@ -21,7 +21,13 @@ import { useThemeColors } from '../../hooks/useThemeColors';
 /** Gap between the sheet and the edges of the screen. */
 const INSET = 8;
 
-export function Sheet({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
+export function Sheet({ open, onClose, onGone, children }: {
+  open: boolean;
+  onClose: () => void;
+  /** Called once the sheet is off the screen, when the system can present something else. */
+  onGone?: () => void;
+  children: ReactNode;
+}) {
   const colors = useThemeColors();
   const insets = useSafeAreaInsets();
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
@@ -44,6 +50,7 @@ export function Sheet({ open, onClose, children }: { open: boolean; onClose: () 
   const gone = () => {
     shown.current = false;
     setUp(false);
+    if (Platform.OS !== 'ios') onGone?.();
   };
   useEffect(() => {
     if (!shown.current) return;
@@ -90,6 +97,7 @@ export function Sheet({ open, onClose, children }: { open: boolean; onClose: () 
       animationType="none"
       onRequestClose={onClose}
       onShow={rise}
+      onDismiss={onGone}
     >
       <GestureHandlerRootView style={{ flex: 1, justifyContent: 'flex-end' }}>
         <ReAnimated.View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(8, 8, 12, 0.32)' }, scrim]}>

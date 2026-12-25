@@ -1,5 +1,5 @@
 /** The moving parts every screen is built from. */
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -78,19 +78,23 @@ export const shrink = () => {
   };
 };
 
+type Exiting = ComponentProps<typeof ReAnimated.View>['exiting'];
+
 export function Appear({
   index,
   from,
+  exiting,
   style,
   children,
 }: {
   index?: number;
   from?: number;
+  exiting?: Exiting;
   style?: StyleProp<ViewStyle>;
   children: ReactNode;
 }) {
   return (
-    <ReAnimated.View entering={rise(index, from)} style={style}>
+    <ReAnimated.View entering={rise(index, from)} exiting={exiting} style={style}>
       {children}
     </ReAnimated.View>
   );
@@ -130,11 +134,15 @@ export function Tap({
 // Not on AnimatedPressable: it would flatten the animated style into the rest and lose both.
 cssInterop(Tap, { className: 'style' });
 
-/** Swaps its content whenever `id` changes: the old shrinks away as the new pops in. */
-export function Swap({ id, children }: { id: string; children: ReactNode }) {
+/** Swaps its content whenever `id` changes: the old shrinks away, or leaves by `exiting`, as the new pops in. */
+export function Swap({ id, exiting = shrink, children }: {
+  id: string;
+  exiting?: Exiting;
+  children: ReactNode;
+}) {
   return (
     <LayoutAnimationConfig skipEntering>
-      <ReAnimated.View key={id} entering={pop()} exiting={shrink}>
+      <ReAnimated.View key={id} entering={pop()} exiting={exiting}>
         {children}
       </ReAnimated.View>
     </LayoutAnimationConfig>
@@ -462,6 +470,24 @@ export function Collapse({ open, children }: { open: boolean; children: ReactNod
           {children}
         </View>
       ) : null}
+    </ReAnimated.View>
+  );
+}
+
+/** Takes the height of its content, easing to each new one while the content's foot stays put. */
+export function Grow({ initial, children }: { initial: number; children: ReactNode }) {
+  const height = useSharedValue(initial);
+  const style = useAnimatedStyle(() => ({ height: height.value }));
+  return (
+    <ReAnimated.View style={[{ overflow: 'hidden' }, style]}>
+      <View
+        style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }}
+        onLayout={(e) => {
+          height.value = withSpring(e.nativeEvent.layout.height, SPRING.default);
+        }}
+      >
+        {children}
+      </View>
     </ReAnimated.View>
   );
 }

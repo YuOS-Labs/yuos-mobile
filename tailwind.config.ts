@@ -38,9 +38,9 @@ module.exports = {
         /** Uppercase micro-label above a section. */
         label: ['10.5px', { lineHeight: '1.4', fontWeight: '600', letterSpacing: '0.12em' }],
         /** Primary text of a borderless list row. */
-        row: ['14.5px', { lineHeight: '1.35', fontWeight: '520', letterSpacing: '-0.01em' }],
+        row: ['16px', { lineHeight: '1.35', fontWeight: '400', letterSpacing: '-0.01em' }],
         /** Secondary text under a row title. */
-        'row-sub': ['11.5px', { lineHeight: '1.4', fontWeight: '400' }],
+        'row-sub': ['13px', { lineHeight: '1.4', fontWeight: '400' }],
         h1: ['1.5rem', { lineHeight: '1.3', fontWeight: '600', letterSpacing: '-0.01em' }],
         h2: ['1.25rem', { lineHeight: '1.35', fontWeight: '600', letterSpacing: '-0.01em' }],
         h3: ['1rem', { lineHeight: '1.4', fontWeight: '600', letterSpacing: '-0.01em' }],

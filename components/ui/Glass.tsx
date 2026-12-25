@@ -1,11 +1,12 @@
 import { type ReactNode } from 'react';
-import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, StyleSheet, View, type DimensionValue, type StyleProp, type ViewStyle } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { LinearGradient } from 'expo-linear-gradient';
 import MaskedView from '@react-native-masked-view/masked-view';
 import { useColorScheme } from 'nativewind';
 import { useThemeColors } from '../../hooks/useThemeColors';
+import { withAlpha } from '../../lib/color';
 
 const LIQUID = isLiquidGlassAvailable();
 
@@ -84,7 +85,7 @@ export function Glass({
 }
 
 /** Melts the page into its background at an edge, under whatever floats there. */
-export function Edge({ side, height }: { side: 'top' | 'bottom'; height: number }) {
+export function Edge({ side, height }: { side: 'top' | 'bottom'; height: DimensionValue }) {
   const colors = useThemeColors();
   const dark = useColorScheme().colorScheme === 'dark';
   const page = colors.surface.page;
@@ -109,8 +110,8 @@ export function Edge({ side, height }: { side: 'top' | 'bottom'; height: number 
         </MaskedView>
       )}
       <LinearGradient
-        colors={top ? [`${page}F2`, `${page}CC`, `${page}00`] : [`${page}00`, `${page}CC`, `${page}F2`]}
-        locations={top ? [0, 0.5, 1] : [0, 0.5, 1]}
+        colors={top ? [withAlpha(page, 1), withAlpha(page, 0.95), withAlpha(page, 0)] : [withAlpha(page, 0), withAlpha(page, 0.8), withAlpha(page, 0.95)]}
+        locations={top ? [0, 0.7, 1] : [0, 0.5, 1]}
         style={StyleSheet.absoluteFill}
       />
     </View>

@@ -1,9 +1,13 @@
 /** A workspace's chats, files, memory and instructions, above the composer that starts a chat in it. */
-import { useCallback, useEffect, useState } from 'react';
-import { View, Text, TextInput, Pressable, ScrollView } from 'react-native';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { View, Text, TextInput } from 'react-native';
 import { router } from 'expo-router';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import ReAnimated, { FadeInLeft, FadeInRight, FadeOut, LinearTransition } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button } from '../ui/button';
 import { Icon, type IconName } from '../ui/Icon';
+import { Tap, useGlide, useSpots } from '../ui/motion';
 import { Hairline, IconButton } from '../ui/quiet';
 import { UnderlineField } from '../ui/UnderlineField';
 import {
@@ -21,6 +25,9 @@ import { useNoteStore } from '../../stores/noteStore';
 import { NOTES_APP } from '../../services/notesApi';
 import { useToastStore } from '../../stores/toastStore';
 import { useThemeColors } from '../../hooks/useThemeColors';
+import { when } from '../../lib/when';
+import { DURATION } from '../../constants/motion';
+import { TOP_BAR } from '../layout/Page';
 
 const TABS = ['Chats', 'Files', 'Memory', 'Instructions'] as const;
 
@@ -34,7 +41,14 @@ function learnedFacts(note: string) {
   });
 }
 
-export function WorkspaceHome({ workspace, onOpenChat }: { workspace: Workspace; onOpenChat: (id: string) => void }) {
+/** `space` keeps the page clear of the composer. */
+export function WorkspaceHome({ workspace, onOpenChat, space }: {
+  workspace: Workspace;
+  onOpenChat: (id: string) => void;
+  space: ReactNode;
+}) {
+  const insets = useSafeAreaInsets();
+  const colors = useThemeColors();
   const { id } = workspace;
   const noteName = `WORKSPACE-${id}.md`;
   const sessions = useWorkspaceStore((s) => s.sessions);
@@ -44,6 +58,10 @@ export function WorkspaceHome({ workspace, onOpenChat }: { workspace: Workspace;
   const notes = useNoteStore((s) => s.notes);
   const refreshNotes = useNoteStore((s) => s.refresh);
   const [tab, setTab] = useState<(typeof TABS)[number]>('Chats');
+  /** The side the open tab lies on, seen from the one before it. */
+  const [forward, setForward] = useState(true);
+  const { spots, measure } = useSpots<(typeof TABS)[number]>();
+  const underline = useGlide(spots[tab]);
   const [view, setView] = useState<WorkspaceView | null>(null);
   const [learned, setLearned] = useState<MemoryNote | null>(null);
   const [busy, setBusy] = useState(false);
@@ -89,27 +107,38 @@ export function WorkspaceHome({ workspace, onOpenChat }: { workspace: Workspace;
     });
 
   return (
-    <View className="w-full max-w-column flex-1 self-center">
+    <View className="w-full max-w-column flex-1 self-center" style={{ paddingTop: insets.top + TOP_BAR + 4 }}>
       <View className="flex-row gap-6 px-gutter" accessibilityRole="tablist">
         {TABS.map((name) => (
-          <Pressable
+          <Tap
             key={name}
-            onPress={() => setTab(name)}
-            className={`h-11 justify-center border-b-2 ${tab === name ? 'border-ink-primary dark:border-dark-ink-primary' : 'border-transparent'}`}
+            onLayout={measure(name)}
+            onPress={() => {
+              setForward(TABS.indexOf(name) > TABS.indexOf(tab));
+              setTab(name);
+            }}
             accessibilityRole="tab"
             accessibilityState={{ selected: tab === name }}
+            style={{ height: 44, justifyContent: 'center' }}
           >
             <Text
-              className={`text-row ${tab === name ? 'text-ink-primary dark:text-dark-ink-primary' : 'text-ink-tertiary dark:text-dark-ink-tertiary'}`}
+              className={`text-row ${tab === name ? 'font-semibold text-ink-primary dark:text-dark-ink-primary' : 'text-ink-tertiary dark:text-dark-ink-tertiary'}`}
             >
               {name}
             </Text>
-          </Pressable>
+          </Tap>
         ))}
+        <ReAnimated.View
+          style={[{ position: 'absolute', left: 0, bottom: 0, height: 2, borderRadius: 1, backgroundColor: colors.ink.primary }, underline]}
+        />
       </View>
       <Hairline />
 
-      <ScrollView className="flex-1" keyboardShouldPersistTaps="handled" contentContainerClassName="pb-6">
+      <KeyboardAwareScrollView bottomOffset={24} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <ReAnimated.View
+          key={tab}
+          entering={(forward ? FadeInRight : FadeInLeft).duration(DURATION.slow).withInitialValues({ transform: [{ translateX: forward ? 28 : -28 }] })}
+        >
         {tab === 'Chats' &&
           sessions
             ?.filter((s) => s.workspace_id === id)
@@ -117,7 +146,7 @@ export function WorkspaceHome({ workspace, onOpenChat }: { workspace: Workspace;
               <Row
                 key={s.id}
                 title={s.title || s.preview || 'Untitled'}
-                detail={new Date(sessionTime(s)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                detail={when(new Date(sessionTime(s)))}
                 onPress={() => onOpenChat(s.id)}
               />
             ))}
@@ -196,7 +225,9 @@ export function WorkspaceHome({ workspace, onOpenChat }: { workspace: Workspace;
             }
           />
         )}
-      </ScrollView>
+        </ReAnimated.View>
+        {space}
+      </KeyboardAwareScrollView>
     </View>
   );
 }
@@ -241,12 +272,14 @@ function Row({
 }) {
   const colors = useThemeColors();
   return (
-    <>
-      <Pressable
+    <ReAnimated.View exiting={FadeOut.duration(DURATION.fast)} layout={LinearTransition.duration(DURATION.base)}>
+      <Tap
         onPress={onPress}
         disabled={!onPress}
-        className="min-h-[54px] flex-row items-center gap-3 px-gutter py-[13px] active:opacity-55"
-        accessibilityRole={onPress ? 'button' : undefined}
+        haptic="none"
+        scaleTo={0.98}
+        accessibilityRole={onPress ? 'button' : 'text'}
+        style={{ minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 26, paddingVertical: 13 }}
       >
         {icon && <Icon name={icon} size={21} color={colors.ink.secondary} />}
         <View className="min-w-0 flex-1">
@@ -264,9 +297,9 @@ function Row({
             onPress={busy ? undefined : onRemove}
           />
         )}
-      </Pressable>
+      </Tap>
       <Hairline />
-    </>
+    </ReAnimated.View>
   );
 }
 
@@ -281,8 +314,8 @@ function Instructions({ saved, busy, onSave }: { saved: string; busy: boolean; o
         multiline
         placeholder="How should Yu work in this workspace?"
         placeholderTextColor={colors.ink.muted}
-        className="text-body text-ink-primary dark:text-dark-ink-primary"
-        style={{ minHeight: 140, textAlignVertical: 'top' }}
+        className="text-ink-primary dark:text-dark-ink-primary"
+        style={{ minHeight: 140, fontSize: 16, lineHeight: 25, textAlignVertical: 'top' }}
         accessibilityLabel="Instructions"
       />
       {context !== saved && (

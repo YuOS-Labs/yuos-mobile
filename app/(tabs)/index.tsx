@@ -1,46 +1,48 @@
-import { useEffect, useRef, useCallback, useMemo, useState } from 'react';
-import {
-  View,
-  Text,
-  FlatList,
-  KeyboardAvoidingView,
-  Keyboard,
-  Platform,
-  Pressable,
-  TextInput,
-  Linking,
-  NativeSyntheticEvent,
-  NativeScrollEvent,
-  Alert,
-  TextInput as RNTextInput,
-  useWindowDimensions,
-} from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, FlatList, Linking, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { MenuView } from '@react-native-menu/menu';
-import { Icon, type IconName } from '../../components/ui/Icon';
-import { useApprovals } from '../../hooks/useApprovals';
-import { useChat } from '../../hooks/useChat';
-import { MessageBubble } from '../../components/chat/MessageBubble';
-import { MessageInput } from '../../components/chat/MessageInput';
+import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
+import ReAnimated, {
+  FadeIn,
+  FadeOut,
+  useAnimatedScrollHandler,
+  useAnimatedStyle,
+  useDerivedValue,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ApprovalCard, ComputerApprovals } from '../../components/approvals/ApprovalCard';
+import { ChatDrawer } from '../../components/chat/ChatDrawer';
+import { ChatHeader } from '../../components/chat/ChatHeader';
+import { ChatSkeleton } from '../../components/chat/ChatSkeleton';
 import { DateSeparator } from '../../components/chat/DateSeparator';
 import { EmptyState } from '../../components/chat/EmptyState';
-import { useTabBarHeight } from '../../components/layout/GlassTabBar';
 import { ErrorBanner } from '../../components/chat/ErrorBanner';
-import { ApprovalCard, ComputerApprovals } from '../../components/approvals/ApprovalCard';
-import { ChatSkeleton } from '../../components/chat/ChatSkeleton';
+import { MessageBubble } from '../../components/chat/MessageBubble';
+import { MessageInput } from '../../components/chat/MessageInput';
+import { SearchResults } from '../../components/chat/SearchResults';
 import { SessionList } from '../../components/chat/SessionList';
 import { WorkspaceHome } from '../../components/chat/WorkspaceHome';
+import { useTabBarHeight } from '../../components/layout/GlassTabBar';
+import { TOP_BAR } from '../../components/layout/Page';
+import { Edge, Glass } from '../../components/ui/Glass';
+import { Icon, type IconName } from '../../components/ui/Icon';
+import { Roll, Tap } from '../../components/ui/motion';
 import { IconButton } from '../../components/ui/quiet';
-import { changeWorkspace } from '../../services/api';
-import type { Message, ImageAttachment } from '../../types';
-import { useChatStore } from '../../stores/chatStore';
-import { useAgentStore } from '../../stores/agentStore';
-import { useAuthStore } from '../../stores/authStore';
-import { useToastStore } from '../../stores/toastStore';
-import { useWorkspaceStore } from '../../stores/workspaceStore';
+import { DURATION, SPRING } from '../../constants/motion';
+import { useApprovals } from '../../hooks/useApprovals';
+import { useChat } from '../../hooks/useChat';
 import { useThemeColors } from '../../hooks/useThemeColors';
 import { useWide } from '../../hooks/useWide';
 import { withAlpha } from '../../lib/color';
+import { changeWorkspace } from '../../services/api';
+import { useAgentStore } from '../../stores/agentStore';
+import { useAuthStore } from '../../stores/authStore';
+import { useChatStore } from '../../stores/chatStore';
+import { useToastStore } from '../../stores/toastStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
+import type { ImageAttachment, Message } from '../../types';
 
 function isSameGroup(a: Message, b: Message): boolean {
   if (a.role !== b.role) return false;
@@ -63,15 +65,18 @@ type ListItem =
   | { type: 'message'; message: Message; isGroupEnd: boolean; isGroupStart: boolean }
   | { type: 'date'; date: string };
 
+/** What a new chat starts with, above the composer; opens a menu. */
 function Choice({ icon, label }: { icon: IconName; label: string }) {
   const colors = useThemeColors();
   return (
     <View
-      className="h-9 flex-row items-center gap-1.5 rounded-full bg-surface-sunken dark:bg-dark-surface-sunken px-3"
+      style={{ height: 36, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, borderRadius: 18, backgroundColor: withAlpha(colors.ink.primary, 0.06) }}
       accessibilityRole="button"
     >
-      <Icon name={icon} size={17} color={colors.ink.tertiary} />
-      <Text className="text-small text-ink-secondary dark:text-dark-ink-secondary">{label}</Text>
+      <Icon name={icon} size={17} color={colors.ink.secondary} />
+      <Roll id={label}>
+        <Text className="text-small font-medium text-ink-secondary dark:text-dark-ink-secondary">{label}</Text>
+      </Roll>
       <Icon name="expand_more" size={17} color={colors.ink.tertiary} />
     </View>
   );
@@ -80,32 +85,22 @@ function Choice({ icon, label }: { icon: IconName; label: string }) {
 export default function ChatScreen() {
   const insets = useSafeAreaInsets();
   const colors = useThemeColors();
-  const {
-    messages,
-    isStreaming,
-    error,
-    sendMessage,
-    stopStreaming,
-    dismissError,
-    loadHistory,
-    loadMore,
-    loadUntilMessage,
-    hasMore,
-    isLoadingMore,
-    clearHistory,
-    openSession,
-  } = useChat();
+  const { messages, isStreaming, error, sendMessage, stopStreaming, dismissError, loadHistory, clearHistory, openSession } = useChat();
   const { reviews, computerOnly } = useApprovals(isStreaming ? 3000 : 15000);
   const wide = useWide();
   const { width } = useWindowDimensions();
   const tabBarHeight = useTabBarHeight();
-  const [sheetOpen, setSheetOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   /** Null until the user shows or hides the list beside the conversation. */
   const [sidebar, setSidebar] = useState<boolean | null>(null);
-  const sidebarOpen = sidebar ?? width >= SIDEBAR_WIDTH;
-  const showSessions = () => (wide ? setSidebar(true) : setSheetOpen(true));
+  const listOpen = wide ? sidebar ?? width >= SIDEBAR_WIDTH : drawerOpen;
+  const showList = wide ? setSidebar : setDrawerOpen;
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  /** Null while not searching. */
+  const [query, setQuery] = useState<string | null>(null);
+  const [highlighted, setHighlighted] = useState<string | null>(null);
+  const [lastFailedText, setLastFailedText] = useState<string | null>(null);
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const workspaceId = useWorkspaceStore((s) => s.workspaceId);
   const workspace = workspaces.find((w) => w.id === workspaceId);
@@ -113,47 +108,7 @@ export default function ChatScreen() {
   const hostname = useAuthStore((s) => s.computer?.hostname);
   const place = workspace?.name ?? agentSession?.agent_name;
   const requests = [...permissions, ...reviews];
-  const flatListRef = useRef<FlatList>(null);
-  const isLoadingOlderRef = useRef(false);
-  const [lastFailedText, setLastFailedText] = useState<string | null>(null);
-  const inputRef = useRef<RNTextInput>(null);
-  const [keyboardVisible, setKeyboardVisible] = useState(false);
-
-  // ─── Search state ───
-  const [searchActive, setSearchActive] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
-  const searchInputRef = useRef<TextInput>(null);
-
-  const searchResults = useMemo(() => {
-    if (!searchQuery.trim()) return [];
-    const q = searchQuery.toLowerCase();
-    return messages.filter(
-      (m) => m.content && m.content.toLowerCase().includes(q),
-    );
-  }, [searchQuery, messages]);
-
-  const openSearch = useCallback(() => {
-    setSearchActive(true);
-    setSearchQuery('');
-    setHighlightedMessageId(null);
-    setTimeout(() => searchInputRef.current?.focus(), 100);
-  }, []);
-
-  const closeSearch = useCallback(() => {
-    setSearchActive(false);
-    setSearchQuery('');
-    setHighlightedMessageId(null);
-  }, []);
-
-  // Track keyboard visibility for conditional bottom safe area
-  useEffect(() => {
-    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const showSub = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
-    const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
-    return () => { showSub.remove(); hideSub.remove(); };
-  }, []);
+  const listRef = useRef<FlatList<ListItem>>(null);
 
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const computerId = useAuthStore((s) => s.computer?.id ?? null);
@@ -193,10 +148,8 @@ export default function ChatScreen() {
     return () => sub.remove();
   }, [loadHistory]);
 
-  // With inverted FlatList, newest messages are at the top (index 0).
-  // No scroll-to-bottom needed — it starts at the bottom automatically.
-
   const handleSend = useCallback(async (text: string, attachments?: ImageAttachment[]) => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: true });
     setLastFailedText(text);
     const ok = await sendMessage(text, attachments);
     if (ok) setLastFailedText(null);
@@ -210,12 +163,14 @@ export default function ChatScreen() {
   }, [lastFailedText, dismissError, sendMessage]);
 
   const openWorkspace = useCallback((id: string) => {
-    setSheetOpen(false);
+    setDrawerOpen(false);
+    setQuery(null);
     void clearHistory(id);
   }, [clearHistory]);
 
   const openChat = useCallback((id: string) => {
-    setSheetOpen(false);
+    setDrawerOpen(false);
+    setQuery(null);
     void openSession(id);
   }, [openSession]);
 
@@ -253,7 +208,6 @@ export default function ChatScreen() {
     );
   };
 
-  // Voice Chat toggle — inline orb mode for regular voice conversation
   // For inverted FlatList: reverse items so newest are at index 0.
   const listItems = useMemo((): ListItem[] => {
     const items: ListItem[] = [];
@@ -278,145 +232,39 @@ export default function ChatScreen() {
     return items.reverse();
   }, [messages]);
 
-  const listItemsRef = useRef(listItems);
-  listItemsRef.current = listItems;
-
-  // Pending scroll target — used by onScrollToIndexFailed to retry
-  const pendingScrollRef = useRef<{ index: number; retries: number } | null>(null);
-
-  const handleScrollToIndexFailed = useCallback((info: { index: number; highestMeasuredFrameIndex: number }) => {
-    const pending = pendingScrollRef.current;
-    if (!pending || pending.retries >= 10) {
-      pendingScrollRef.current = null;
-      return;
-    }
-    pending.retries++;
-
-    // Scroll to the highest measured frame first to trigger rendering
-    flatListRef.current?.scrollToIndex({
-      index: Math.max(0, info.highestMeasuredFrameIndex),
-      animated: false,
-    });
-
-    // Retry the target index after layout settles
-    setTimeout(() => {
-      if (pending.index < listItemsRef.current.length) {
-        flatListRef.current?.scrollToIndex({
-          index: pending.index,
-          animated: true,
-          viewPosition: pending.index === listItemsRef.current.length - 1 ? 1 : 0.5,
-        });
-      }
-    }, 200);
+  /** Where a found message is, and how often the list was asked to go there: it can't until it has measured the way. */
+  const goal = useRef({ index: 0, tries: 0 });
+  const showMessage = (id: string) => {
+    const index = listItems.findIndex((item) => item.type === 'message' && item.message.id === id);
+    goal.current = { index, tries: 0 };
+    setQuery(null);
+    setHighlighted(id);
+    setTimeout(() => setHighlighted(null), 2500);
+    listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
+  };
+  const retryScroll = useCallback((info: { highestMeasuredFrameIndex: number }) => {
+    if (goal.current.tries++ >= 10) return;
+    listRef.current?.scrollToIndex({ index: Math.max(0, info.highestMeasuredFrameIndex), animated: false });
+    setTimeout(() => listRef.current?.scrollToIndex({ index: goal.current.index, animated: true, viewPosition: 0.5 }), 200);
   }, []);
-
-  const scrollToMessage = useCallback(
-    async (messageId: string) => {
-      const doScroll = () => {
-        setTimeout(() => {
-          const items = listItemsRef.current;
-          const idx = items.findIndex(
-            (item) => item.type === 'message' && item.message.id === messageId,
-          );
-          if (idx >= 0 && flatListRef.current) {
-            pendingScrollRef.current = { index: idx, retries: 0 };
-            flatListRef.current.scrollToIndex({ index: idx, animated: true, viewPosition: 0.5 });
-            setHighlightedMessageId(messageId);
-            setSearchActive(false);
-            setSearchQuery('');
-            setTimeout(() => setHighlightedMessageId(null), 2500);
-          }
-        }, 300);
-      };
-
-      const idx = listItems.findIndex(
-        (item) => item.type === 'message' && item.message.id === messageId,
-      );
-      if (idx >= 0) {
-        pendingScrollRef.current = { index: idx, retries: 0 };
-        flatListRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.5 });
-        setHighlightedMessageId(messageId);
-        setSearchActive(false);
-        setSearchQuery('');
-        setTimeout(() => setHighlightedMessageId(null), 2500);
-        return;
-      }
-
-      const found = await loadUntilMessage(messageId);
-      if (found) {
-        doScroll();
-      }
-    },
-    [listItems, loadUntilMessage],
-  );
-
-  // Shared logic: trigger loadMore when near the top of the list
-  const tryLoadMore = useCallback(() => {
-    if (hasMore && !isLoadingMore && !isLoadingOlderRef.current) {
-      isLoadingOlderRef.current = true;
-      loadMore().finally(() => {
-        isLoadingOlderRef.current = false;
-      });
-    }
-  }, [hasMore, isLoadingMore, loadMore]);
-
-  const lastScrollYRef = useRef(0);
-
-  const handleScroll = useCallback(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-      lastScrollYRef.current = contentOffset.y;
-
-      // With inverted list, scrolling "up" (to older messages) means
-      // contentOffset.y increases toward contentSize.height.
-      const distanceFromEnd =
-        contentSize.height - contentOffset.y - layoutMeasurement.height;
-      if (distanceFromEnd < 200) {
-        tryLoadMore();
-      }
-    },
-    [tryLoadMore],
-  );
-
-  const handleMomentumEnd = useCallback(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-      const distanceFromEnd =
-        contentSize.height - contentOffset.y - layoutMeasurement.height;
-      if (distanceFromEnd < 200) {
-        tryLoadMore();
-      }
-    },
-    [tryLoadMore],
-  );
-
-  const ListHeader = useMemo(() => {
-    if (isLoadingMore) {
-      return <ChatSkeleton />;
-    }
-    return null;
-  }, [isLoadingMore]);
 
   const renderItem = useCallback(
     ({ item }: { item: ListItem }) => {
-      if (item.type === 'date') {
-        return <DateSeparator date={item.date} />;
-      }
-      const isHighlighted = item.message.id === highlightedMessageId;
+      if (item.type === 'date') return <DateSeparator date={item.date} />;
       return (
-        <View
-          className={isHighlighted ? 'rounded-xl' : ''}
-          style={isHighlighted ? { backgroundColor: withAlpha(colors.primary[500], 0.12) } : undefined}
-        >
-          <MessageBubble
-            message={item.message}
-            isGroupEnd={item.isGroupEnd}
-            isGroupStart={item.isGroupStart}
-          />
+        <View>
+          {item.message.id === highlighted && (
+            <ReAnimated.View
+              entering={FadeIn}
+              exiting={FadeOut.duration(600)}
+              style={[StyleSheet.absoluteFill, { left: -8, right: -8, borderRadius: 18, borderCurve: 'continuous', backgroundColor: withAlpha(colors.primary[500], 0.1) }]}
+            />
+          )}
+          <MessageBubble message={item.message} isGroupEnd={item.isGroupEnd} isGroupStart={item.isGroupStart} />
         </View>
       );
     },
-    [highlightedMessageId, colors.primary],
+    [highlighted, colors.primary],
   );
 
   const keyExtractor = useCallback(
@@ -436,281 +284,220 @@ export default function ChatScreen() {
   const home = empty ? workspace : undefined;
   const chatAgent = agentSession?.agent_name ?? (empty ? agent?.name : undefined);
 
-  return (
-    <View className="flex-1 flex-row bg-surface-page dark:bg-dark-surface-page">
-      <SessionList
-        visible={wide ? sidebarOpen : sheetOpen}
-        creating={creating}
-        onCreating={setCreating}
-        onClose={() => setSheetOpen(false)}
-        onSelect={openChat}
-        onOpenWorkspace={openWorkspace}
-      />
-      <SafeAreaView className="flex-1" edges={['top', 'left', 'right']}>
-        {/* Header — 48px */}
-        {searchActive ? (
-          <View className="h-12 flex-row items-center px-4 gap-3">
-            <View className="flex-1 flex-row items-center rounded-xl bg-surface-muted dark:bg-dark-surface-muted px-3 py-1.5">
-              <Icon name="search" size={18} color={colors.ink.muted} />
-              <TextInput
-                ref={searchInputRef}
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                placeholder="Search messages…"
-                placeholderTextColor={colors.ink.muted}
-                className="flex-1 ml-2 text-body text-ink-primary dark:text-dark-ink-primary"
-                autoCapitalize="none"
-                autoCorrect={false}
-                returnKeyType="search"
-                clearButtonMode="while-editing"
-              />
-            </View>
-            <Pressable onPress={closeSearch} hitSlop={8}>
-              <Text className="text-body font-medium text-primary-500 dark:text-dark-primary-500">Cancel</Text>
-            </Pressable>
-          </View>
-        ) : (
-          <View className="h-12 flex-row items-center justify-between px-gutter">
-            <View className="min-w-0 flex-1 flex-row items-center">
-              <Pressable
-                onPress={() => {
-                  setCreating(false);
-                  if (wide) setSidebar(!sidebarOpen);
-                  else setSheetOpen(true);
-                }}
-                className="h-9 w-9 -ml-2 items-center justify-center active:opacity-50"
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel="Chats"
-              >
-                <Icon name="menu" size={22} color={colors.ink.secondary} />
-              </Pressable>
-              {home && renaming ? (
-                <TextInput
-                  autoFocus
-                  defaultValue={home.name}
-                  maxLength={80}
-                  returnKeyType="done"
-                  onBlur={() => setRenaming(false)}
-                  onSubmitEditing={(e) => void rename(e.nativeEvent.text)}
-                  className="flex-1 text-screen-sm text-ink-primary dark:text-dark-ink-primary"
-                  accessibilityLabel="Workspace name"
-                />
-              ) : (
-                <Pressable
-                  onPress={() => workspace && openWorkspace(workspace.id)}
-                  disabled={!workspace || !!home}
-                  className="min-w-0 flex-1 active:opacity-50"
-                  accessibilityRole={workspace && !home ? 'button' : 'header'}
-                >
-                  <Text className="text-screen-sm text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
-                    {hostname ?? 'Yu'}
-                    {place && (
-                      <Text className="text-ink-tertiary dark:text-dark-ink-tertiary">{` · ${place}`}</Text>
-                    )}
-                  </Text>
-                </Pressable>
-              )}
-            </View>
-            <View className="flex-row items-center">
-              {home ? (
-                <MenuView
-                  actions={[
-                    { id: 'rename', title: 'Rename' },
-                    { id: 'delete', title: 'Delete', attributes: { destructive: true } },
-                  ]}
-                  onPressAction={({ nativeEvent }) => {
-                    if (nativeEvent.event === 'rename') setRenaming(true);
-                    else confirmDelete();
-                  }}
-                >
-                  <IconButton icon="more_horiz" label="Workspace options" />
-                </MenuView>
-              ) : (
-                <Pressable
-                  onPress={openSearch}
-                  className="h-9 w-9 items-center justify-center active:opacity-50"
-                  hitSlop={6}
-                  accessibilityRole="button"
-                  accessibilityLabel="Search messages"
-                >
-                  <Icon name="search" size={22} color={colors.ink.secondary} />
-                </Pressable>
-              )}
-              <Pressable
-                onPress={() => {
-                  if (empty) {
-                    void clearHistory();
-                    return;
-                  }
-                  Alert.alert('Start a new chat?', 'This conversation stays on your computer.', [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'New Chat', onPress: () => { void clearHistory(); } },
-                  ]);
-                }}
-                className="h-9 w-9 items-center justify-center active:opacity-50"
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel="New chat"
-              >
-                <Icon name="add_comment" size={22} color={colors.ink.secondary} />
-              </Pressable>
-            </View>
-          </View>
-        )}
+  const state = loading ? 'loading' : home ? home.id : empty ? 'empty' : 'messages';
 
-        {/* Search results overlay */}
-        {searchActive && searchQuery.trim().length > 0 && (
-          <View className="absolute top-12 left-0 right-0 z-20 bg-surface-page dark:bg-dark-surface-page border-b border-border-subtle dark:border-dark-border-subtle" style={{ top: insets.top + 48, maxHeight: 360 }}>
-            {searchResults.length === 0 ? (
-              <View className="items-center py-8">
-                <Icon name="search_off" size={32} color={colors.ink.muted} />
-                <Text className="text-caption text-ink-tertiary dark:text-dark-ink-tertiary mt-2">No messages found</Text>
-              </View>
-            ) : (
-              <FlatList
-                data={searchResults}
-                keyExtractor={(item) => item.id}
-                keyboardShouldPersistTaps="handled"
-                renderItem={({ item }) => (
-                  <Pressable
-                    onPress={() => scrollToMessage(item.id)}
-                    className="px-4 py-3 border-b border-border-subtle dark:border-dark-border-subtle active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
-                  >
-                    <View className="flex-row items-center gap-2 mb-1">
-                      <Icon
-                        name={item.role === 'user' ? 'person' : 'smart_toy'}
-                        size={14}
-                        color={colors.ink.muted}
-                      />
-                      <Text className="text-caption text-ink-muted dark:text-dark-ink-muted">
-                        {item.role === 'user' ? 'You' : agentSession?.agent_name ?? 'Yu'} · {new Date(item.timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
-                      </Text>
-                    </View>
-                    <Text className="text-body text-ink-primary dark:text-dark-ink-primary" numberOfLines={2}>
-                      {item.content}
-                    </Text>
-                  </Pressable>
-                )}
-                ListHeaderComponent={
-                  <Text className="px-4 pt-3 pb-2 text-caption font-semibold text-ink-tertiary dark:text-dark-ink-tertiary">
-                    {searchResults.length} result{searchResults.length !== 1 ? 's' : ''}
-                  </Text>
-                }
-              />
-            )}
-          </View>
-        )}
+  const keyboard = useReanimatedKeyboardAnimation();
+  /** Height of the composer and what stands on it. */
+  const dock = useSharedValue(0);
+  const scroll = useSharedValue(0);
+  const lift = useDerivedValue(() => Math.max(tabBarHeight, -keyboard.height.value));
+  const far = useDerivedValue(() => scroll.value > 320);
+  const onScroll = useAnimatedScrollHandler((e) => {
+    scroll.value = e.contentOffset.y;
+  });
+  useEffect(() => {
+    scroll.value = 0;
+  }, [state, scroll]);
+  const raised = useAnimatedStyle(() => ({ transform: [{ translateY: -lift.value }] }));
+  const moved = useAnimatedStyle(() => ({ transform: [{ translateY: tabBarHeight - lift.value }] }));
+  const below = useAnimatedStyle(() => ({ height: dock.value + tabBarHeight + 12 }));
+  // The keyboard pushes the top of the list off the screen; this lets the first messages scroll back in.
+  const above = useAnimatedStyle(() => ({
+    height: insets.top + TOP_BAR + 8 + (keyboard.progress.value === 1 ? lift.value - tabBarHeight : 0),
+  }));
+  const jump = useAnimatedStyle(() => ({ transform: [{ scale: withSpring(far.value ? 1 : 0, SPRING.pop) }] }));
+  const space = <ReAnimated.View style={below} />;
 
-        <KeyboardAvoidingView
-          className="flex-1"
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          keyboardVerticalOffset={0}
+  const page = (
+    <View className="flex-1 bg-surface-page dark:bg-dark-surface-page">
+      <ReAnimated.View style={[StyleSheet.absoluteFill, !home && moved]}>
+        <ReAnimated.View
+          key={state}
+          entering={FadeIn.duration(DURATION.base)}
+          exiting={FadeOut.duration(DURATION.fast)}
+          style={StyleSheet.absoluteFill}
         >
           {loading ? (
-            <ChatSkeleton />
+            <View style={{ paddingTop: insets.top + TOP_BAR }}>
+              <ChatSkeleton />
+            </View>
           ) : home ? (
-            <WorkspaceHome key={home.id} workspace={home} onOpenChat={openChat} />
+            <WorkspaceHome workspace={home} onOpenChat={openChat} space={space} />
           ) : empty ? (
-            <EmptyState onSuggestionPress={handleSend} agentName={agent?.name} />
+            <EmptyState onSuggestionPress={handleSend} agentName={agent?.name} space={space} />
           ) : (
-            <FlatList
-              ref={flatListRef}
-              className="flex-1"
+            <ReAnimated.FlatList
+              ref={listRef}
               inverted
               data={listItems}
               renderItem={renderItem}
               keyExtractor={keyExtractor}
-              contentContainerClassName="w-full max-w-column self-center px-4 pb-2 pt-1"
-              onScroll={handleScroll}
+              contentContainerStyle={{ width: '100%', maxWidth: 768, alignSelf: 'center', paddingHorizontal: 16 }}
+              ListHeaderComponent={space}
+              ListFooterComponent={<ReAnimated.View style={above} />}
+              onScroll={onScroll}
               scrollEventThrottle={16}
-              onMomentumScrollEnd={handleMomentumEnd}
-              ListFooterComponent={ListHeader}
               maxToRenderPerBatch={15}
               windowSize={11}
               removeClippedSubviews
-              keyboardDismissMode="on-drag"
-              onScrollToIndexFailed={handleScrollToIndexFailed}
+              showsVerticalScrollIndicator={false}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+              onScrollToIndexFailed={retryScroll}
             />
           )}
+        </ReAnimated.View>
+      </ReAnimated.View>
 
-          <View className="w-full max-w-column self-center">
-            {error && (
-              <ErrorBanner
-                message={error}
-                onDismiss={dismissError}
-                onRetry={lastFailedText ? handleRetry : undefined}
-              />
-            )}
+      <ReAnimated.View pointerEvents="box-none" style={[{ position: 'absolute', left: 0, right: 0, bottom: 0 }, raised]}>
+        <View pointerEvents="none" style={{ position: 'absolute', top: -24, bottom: -tabBarHeight, left: 0, right: 0 }}>
+          <Edge side="bottom" height="100%" />
+        </View>
+        <View
+          pointerEvents="box-none"
+          className="w-full max-w-column self-center pb-2"
+          onLayout={(e) => {
+            dock.value = e.nativeEvent.layout.height;
+          }}
+        >
+          {state === 'messages' && (
+            <ReAnimated.View style={[{ position: 'absolute', top: -52, alignSelf: 'center' }, jump]}>
+              <Tap onPress={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })} scaleTo={0.9} accessibilityLabel="Latest messages">
+                <Glass radius={19} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+                  <Icon name="arrow_downward" size={20} color={colors.ink.primary} />
+                </Glass>
+              </Tap>
+            </ReAnimated.View>
+          )}
 
-            {activity && !permissions.length && (
-              <Text
-                className="px-4 pb-2 text-caption text-ink-muted dark:text-dark-ink-muted"
-                numberOfLines={1}
+          {error && <ErrorBanner message={error} onDismiss={dismissError} onRetry={lastFailedText ? handleRetry : undefined} />}
+
+          {activity && !permissions.length && (
+            <Text className="px-4 pb-2 text-caption text-ink-muted dark:text-dark-ink-muted" numberOfLines={1}>
+              {activity}
+            </Text>
+          )}
+
+          {requests.length > 0 ? (
+            <ApprovalCard key={requests[0].id} review={requests[0]} more={requests.length - 1} />
+          ) : (
+            <ComputerApprovals labels={computerOnly} />
+          )}
+
+          {empty && !home && (
+            <View className="flex-row gap-2 px-4 pb-2">
+            {agents.length > 0 && (
+              <MenuView
+                actions={[{ id: 'yu', title: 'Yu' }, ...agents.map((a) => ({ id: a.id, title: a.name }))].map((a) => ({
+                  ...a,
+                  state: a.id === (agent?.id ?? 'yu') ? 'on' as const : 'off' as const,
+                }))}
+                onPressAction={({ nativeEvent }) =>
+                  useAgentStore.setState({ agent: agents.find((a) => a.id === nativeEvent.event) ?? null })
+                }
               >
-                {activity}
-              </Text>
+                <Choice icon="smart_toy" label={agent?.name ?? 'Yu'} />
+              </MenuView>
             )}
-
-            {requests.length > 0 ? (
-              <ApprovalCard key={requests[0].id} review={requests[0]} more={requests.length - 1} />
-            ) : (
-              <ComputerApprovals labels={computerOnly} />
+            {!agent && (
+              <MenuView
+                actions={[
+                  ...workspaces.map((w) => ({ id: w.id, title: w.name })),
+                  { id: 'new', title: 'New workspace' },
+                ]}
+                onPressAction={({ nativeEvent }) => {
+                  if (nativeEvent.event === 'new') {
+                    setCreating(true);
+                    showList(true);
+                  } else {
+                    openWorkspace(nativeEvent.event);
+                  }
+                }}
+              >
+                <Choice icon="folder" label="No workspace" />
+              </MenuView>
             )}
+            </View>
+          )}
 
-            {empty && !home && (
-              <View className="flex-row gap-2 px-4 pb-1.5">
-                {agents.length > 0 && (
-                  <MenuView
-                    actions={[{ id: 'yu', title: 'Yu' }, ...agents.map((a) => ({ id: a.id, title: a.name }))].map((a) => ({
-                      ...a,
-                      state: a.id === (agent?.id ?? 'yu') ? 'on' as const : 'off' as const,
-                    }))}
-                    onPressAction={({ nativeEvent }) =>
-                      useAgentStore.setState({ agent: agents.find((a) => a.id === nativeEvent.event) ?? null })
-                    }
-                  >
-                    <Choice icon="smart_toy" label={agent?.name ?? 'Yu'} />
-                  </MenuView>
-                )}
-                {!agent && (
-                  <MenuView
-                    actions={[
-                      ...workspaces.map((w) => ({ id: w.id, title: w.name })),
-                      { id: 'new', title: 'New workspace' },
-                    ]}
-                    onPressAction={({ nativeEvent }) => {
-                      if (nativeEvent.event === 'new') {
-                        setCreating(true);
-                        showSessions();
-                      } else {
-                        openWorkspace(nativeEvent.event);
-                      }
-                    }}
-                  >
-                    <Choice icon="folder" label="No workspace" />
-                  </MenuView>
-                )}
-              </View>
-            )}
+          <MessageInput
+            onSend={handleSend}
+            isStreaming={isStreaming}
+            onStopStreaming={stopStreaming}
+            placeholder={home ? `New chat in ${home.name}` : `Message ${chatAgent ?? 'Yu'}`}
+          />
+        </View>
+      </ReAnimated.View>
 
-            <MessageInput
-              ref={inputRef}
-              onSend={handleSend}
-              disabled={false}
-              isStreaming={isStreaming}
-              onStopStreaming={stopStreaming}
-              placeholder={home ? `New chat in ${home.name}` : chatAgent && `Message ${chatAgent}`}
+      {query !== null && (
+        <SearchResults query={query} messages={messages} author={agentSession?.agent_name ?? 'Yu'} onOpen={showMessage} />
+      )}
+
+      <ChatHeader
+        query={query}
+        onQuery={setQuery}
+        onMenu={() => {
+          setCreating(false);
+          showList(!listOpen);
+        }}
+        onNewChat={() => void clearHistory()}
+        options={
+          home && (
+            <MenuView
+              actions={[
+                { id: 'rename', title: 'Rename' },
+                { id: 'delete', title: 'Delete', attributes: { destructive: true } },
+              ]}
+              onPressAction={({ nativeEvent }) => {
+                if (nativeEvent.event === 'rename') setRenaming(true);
+                else confirmDelete();
+              }}
+            >
+              <IconButton icon="more_horiz" label="Workspace options" />
+            </MenuView>
+          )
+        }
+        title={
+          home && renaming ? (
+            <TextInput
+              autoFocus
+              defaultValue={home.name}
+              maxLength={80}
+              returnKeyType="done"
+              onBlur={() => setRenaming(false)}
+              onSubmitEditing={(e) => void rename(e.nativeEvent.text)}
+              className="text-[17px] font-semibold text-ink-primary dark:text-dark-ink-primary"
+              accessibilityLabel="Workspace name"
             />
-          </View>
-          {/*
-            Sit the composer on top of the floating tab pill. When the keyboard
-            is up the pill is hidden behind it, so the gap collapses and the
-            composer rides directly on the keyboard.
-          */}
-          <View style={{ height: keyboardVisible ? 6 : tabBarHeight }} />
-        </KeyboardAvoidingView>
-      </SafeAreaView>
+          ) : (
+            <Tap
+              onPress={() => workspace && openWorkspace(workspace.id)}
+              disabled={!workspace || !!home}
+              accessibilityRole={workspace && !home ? 'button' : 'header'}
+            >
+              <Roll id={`${hostname} ${place}`}>
+                <Text className="text-[17px] font-semibold tracking-[-0.015em] text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
+                  {hostname ?? 'Yu'}
+                  {place && <Text className="text-ink-tertiary dark:text-dark-ink-tertiary">{` · ${place}`}</Text>}
+                </Text>
+              </Roll>
+            </Tap>
+          )
+        }
+      />
     </View>
+  );
+
+  return (
+    <ChatDrawer
+      wide={wide}
+      open={!wide && drawerOpen}
+      onMove={setDrawerOpen}
+      list={
+        <SessionList visible={listOpen} creating={creating} onCreating={setCreating} onSelect={openChat} onOpenWorkspace={openWorkspace} />
+      }
+    >
+      {page}
+    </ChatDrawer>
   );
 }

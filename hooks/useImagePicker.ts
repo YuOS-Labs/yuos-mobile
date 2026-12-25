@@ -1,7 +1,7 @@
 import { useState, useCallback } from 'react';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import { Alert, Platform } from 'react-native';
+import { Alert } from 'react-native';
 import { useToastStore } from '../stores/toastStore';
 
 export interface ImageAttachment {
@@ -56,12 +56,10 @@ export function useImagePicker() {
   }, []);
 
   const pickFromLibrary = useCallback(async () => {
-    if (Platform.OS !== 'web') {
-      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Permission needed', 'Please allow access to your photo library to attach images.');
-        return;
-      }
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permission needed', 'Please allow access to your photo library to attach images.');
+      return;
     }
 
     const remaining = MAX_ATTACHMENTS - attachments.length;
@@ -78,12 +76,6 @@ export function useImagePicker() {
   }, [attachments.length, addAttachments]);
 
   const takePhoto = useCallback(async () => {
-    if (Platform.OS === 'web') {
-      // Web doesn't support camera capture, fall back to library
-      await pickFromLibrary();
-      return;
-    }
-
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
       Alert.alert('Permission needed', 'Please allow camera access to take photos.');
@@ -98,19 +90,7 @@ export function useImagePicker() {
 
     if (result.canceled || result.assets.length === 0) return;
     addAttachments(assetsToAttachments(result.assets));
-  }, [pickFromLibrary, addAttachments]);
-
-  const pickImages = useCallback(async () => {
-    if (attachments.length >= MAX_ATTACHMENTS) {
-      Alert.alert('Limit reached', `You can attach up to ${MAX_ATTACHMENTS} images.`);
-      return;
-    }
-
-    if (Platform.OS === 'web') {
-      await pickFromLibrary();
-    }
-    // On native, the AttachmentSheet handles the UI — no ActionSheet needed
-  }, [attachments.length, pickFromLibrary]);
+  }, [addAttachments]);
 
   /** Adds a library photo as a JPEG, or removes it when it is already attached. */
   const toggleAsset = useCallback(async (asset: LibraryAsset) => {
@@ -141,7 +121,6 @@ export function useImagePicker() {
 
   return {
     attachments,
-    pickImages,
     takePhoto,
     pickFromLibrary,
     toggleAsset,
@@ -149,7 +128,6 @@ export function useImagePicker() {
     clearAttachments,
     hasAttachments: attachments.length > 0,
     converting: attachments.some((a) => a.uri.startsWith('ph://')),
-    canAddMore: attachments.length < MAX_ATTACHMENTS,
     remaining: MAX_ATTACHMENTS - attachments.length,
   };
 }
