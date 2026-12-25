@@ -166,17 +166,20 @@ export function Page<Row>({
         progressViewOffset={dragged ? insets.top + under - 14 : 0}
       />
     ),
-    contentContainerStyle: { paddingTop: insets.top + under, paddingBottom: clearance + (footer ? 78 : 16) },
+    // The column of `max-w-column`.
+    contentContainerStyle: {
+      width: '100%', maxWidth: 768, alignSelf: 'center', paddingTop: insets.top + under, paddingBottom: clearance + (footer ? 78 : 16),
+    },
   } as const;
   const content = (
-    <View className="w-full max-w-column self-center">
+    <>
       <ReAnimated.View style={[{ transformOrigin: 'left bottom', paddingHorizontal: 26, paddingBottom: 10 }, bigTitle]}>
         <Text className="text-[34px] font-extrabold tracking-[-0.035em] text-ink-primary dark:text-dark-ink-primary" accessibilityRole="header">
           {heading}
         </Text>
       </ReAnimated.View>
       {children}
-    </View>
+    </>
   );
 
   return (
