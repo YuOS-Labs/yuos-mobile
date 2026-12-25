@@ -1,7 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { Text, View } from 'react-native';
 import { useApprovalsStore } from '../../stores/approvalsStore';
-import { Sheet, SheetTitle } from '../ui/Sheet';
+import { Sheet, SheetTitle, useKept } from '../ui/Sheet';
 import { Button } from '../ui/button';
 import { Appear } from '../ui/motion';
 
@@ -17,11 +17,9 @@ export function EnrollmentSheet() {
     return () => clearInterval(timer);
   }, [waiting, pollEnrollment]);
 
-  // Still there while the sheet leaves.
-  const shown = useRef(enrollment);
-  if (enrollment) shown.current = enrollment;
-  if (!shown.current) return null;
-  const { code, ended } = shown.current;
+  const shown = useKept(enrollment);
+  if (!shown) return null;
+  const { code, ended } = shown;
 
   return (
     <Sheet open={!!enrollment} onClose={cancelEnrollment}>
