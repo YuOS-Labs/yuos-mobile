@@ -22,6 +22,8 @@ export const NoteWebView = forwardRef<EditorHandle, { onEvent: (event: EditorEve
         hideKeyboardAccessoryView
         automaticallyAdjustContentInsets={false}
         overScrollMode="never"
+        // Otherwise every keyboard brings back the status bar of the theme the first note was opened in.
+        autoManageStatusBarEnabled={false}
         style={{ backgroundColor: 'transparent' }}
       />
     );
