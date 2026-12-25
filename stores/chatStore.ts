@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Message, ToolCallStatus, PlanInfo, ExecutionMeta, WaitingState } from '../types';
+import type { Message, ToolCallStatus } from '../types';
 
 interface ChatState {
   messages: Message[];
@@ -45,11 +45,6 @@ interface ChatState {
     matcher: (tc: ToolCallStatus) => boolean,
     updates: Partial<ToolCallStatus>,
   ) => void;
-
-  // Plan / execution / waiting
-  setPlan: (messageId: string, plan: PlanInfo) => void;
-  setExecutionMeta: (messageId: string, meta: ExecutionMeta) => void;
-  setWaitingState: (messageId: string, state: WaitingState | undefined) => void;
 }
 
 export const useChatStore = create<ChatState>((set) => ({
@@ -162,27 +157,6 @@ export const useChatStore = create<ChatState>((set) => ({
               ),
             }
           : m,
-      ),
-    })),
-
-  setPlan: (messageId, plan) =>
-    set((s) => ({
-      messages: s.messages.map((m) =>
-        m.id === messageId ? { ...m, plan } : m,
-      ),
-    })),
-
-  setExecutionMeta: (messageId, meta) =>
-    set((s) => ({
-      messages: s.messages.map((m) =>
-        m.id === messageId ? { ...m, executionMeta: meta } : m,
-      ),
-    })),
-
-  setWaitingState: (messageId, state) =>
-    set((s) => ({
-      messages: s.messages.map((m) =>
-        m.id === messageId ? { ...m, waitingState: state } : m,
       ),
     })),
 }));

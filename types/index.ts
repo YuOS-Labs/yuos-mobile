@@ -14,19 +14,6 @@ export interface ToolCallStatus {
   durationMs?: number;
 }
 
-export interface PlanInfo {
-  goal: string;
-  steps: Array<Record<string, unknown>>;
-  planText: string;
-}
-
-export interface ExecutionMeta {
-  durationMs?: number;
-  turns?: number;
-  toolCallsCount?: number;
-  tokenUsage?: { input_tokens: number; output_tokens: number };
-}
-
 export interface WaitingState {
   type: 'approval' | 'input';
   agentName?: string;
@@ -44,8 +31,6 @@ export interface Message {
   agentType?: string;
   status: 'sending' | 'streaming' | 'complete' | 'error';
   toolCalls?: ToolCallStatus[];
-  plan?: PlanInfo;
-  executionMeta?: ExecutionMeta;
   waitingState?: WaitingState;
   attachments?: ImageAttachment[];
   metadata?: Record<string, unknown>;

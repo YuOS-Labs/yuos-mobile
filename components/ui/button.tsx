@@ -1,136 +1,46 @@
-import { forwardRef, useCallback } from 'react';
-import { Pressable, Text, ActivityIndicator, type PressableProps, type GestureResponderEvent } from 'react-native';
-import ReAnimated from 'react-native-reanimated';
-import { cn } from '../../lib/utils';
+import { ActivityIndicator, StyleSheet, Text } from 'react-native';
+import ReAnimated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
+import { DURATION } from '../../constants/motion';
 import { useThemeColors } from '../../hooks/useThemeColors';
-import { usePressAnimation, type HapticStyle } from '../../hooks/usePressAnimation';
+import { cn } from '../../lib/utils';
+import { Tap, pop, shrink } from './motion';
 
-type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger';
-type ButtonSize = 'sm' | 'md' | 'lg';
-
-interface ButtonProps extends PressableProps {
-  variant?: ButtonVariant;
-  size?: ButtonSize;
+export function Button({ variant = 'primary', size = 'md', loading = false, disabled, onPress, className, children }: {
+  variant?: 'primary' | 'secondary' | 'ghost';
+  size?: 'sm' | 'md';
   loading?: boolean;
-  children: React.ReactNode;
+  disabled?: boolean;
+  onPress: () => void;
   className?: string;
-  textClassName?: string;
-  /** Haptic fired on press-in. Pass `'none'` to opt out. */
-  haptic?: HapticStyle;
-}
-
-const variantClasses: Record<ButtonVariant, string> = {
-  primary: 'bg-primary-500 active:bg-primary-700',
-  secondary: 'bg-surface-sunken dark:bg-dark-surface-sunken border border-border dark:border-dark-border active:bg-surface-active dark:active:bg-dark-surface-active',
-  outline: 'border border-border dark:border-dark-border bg-transparent active:bg-surface-muted dark:active:bg-dark-surface-muted',
-  ghost: 'bg-transparent active:bg-surface-sunken dark:active:bg-dark-surface-sunken',
-  danger: 'bg-status-error active:bg-status-error/90 dark:bg-dark-status-error dark:active:bg-dark-status-error/90',
-};
-
-const variantTextClasses: Record<ButtonVariant, string> = {
-  primary: 'text-white active:text-white',
-  secondary: 'text-ink-secondary dark:text-dark-ink-secondary',
-  outline: 'text-ink-secondary dark:text-dark-ink-secondary',
-  ghost: 'text-ink-secondary dark:text-dark-ink-secondary',
-  danger: 'text-ink-inverse',
-};
-
-// `min-h-[44px]` used to be on every size, which silently collapsed all three
-// variants to the same 44pt height. Sizes are now distinct; `sm` keeps an
-// accessible target via hitSlop instead of inflating its visual height.
-const sizeClasses: Record<ButtonSize, string> = {
-  sm: 'h-9 px-3 rounded-md',
-  md: 'h-11 px-4 rounded-lg',
-  lg: 'h-[52px] px-5 rounded-lg',
-};
-
-const sizeHitSlop: Record<ButtonSize, number> = { sm: 4, md: 0, lg: 0 };
-
-const sizeTextClasses: Record<ButtonSize, string> = {
-  sm: 'text-small-medium',
-  md: 'text-sm font-medium',
-  lg: 'text-body-medium',
-};
-
-export const Button = forwardRef<any, ButtonProps>(
-  (
-    {
-      variant = 'primary',
-      size = 'md',
-      loading = false,
-      disabled,
-      children,
-      className,
-      textClassName,
-      haptic = 'light',
-      onPressIn,
-      onPressOut,
-      ...props
-    },
-    ref,
-  ) => {
-    const isDisabled = disabled || loading;
-    const colors = useThemeColors();
-
-    const press = usePressAnimation({ haptic, disabled: isDisabled });
-
-    const handlePressIn = useCallback(
-      (e: GestureResponderEvent) => {
-        press.onPressIn(e);
-        onPressIn?.(e);
-      },
-      [onPressIn, press],
-    );
-
-    const handlePressOut = useCallback(
-      (e: GestureResponderEvent) => {
-        press.onPressOut(e);
-        onPressOut?.(e);
-      },
-      [onPressOut, press],
-    );
-
-    return (
-      <ReAnimated.View style={press.animatedStyle} className={className}>
-        <Pressable
-          ref={ref}
-          disabled={isDisabled}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: isDisabled, busy: loading }}
-          hitSlop={sizeHitSlop[size]}
-          onPressIn={handlePressIn}
-          onPressOut={handlePressOut}
-          className={cn(
-            'flex-row items-center justify-center',
-            variantClasses[variant],
-            sizeClasses[size],
-            isDisabled && 'opacity-50',
-          )}
-          {...props}
-        >
-        {loading ? (
-          <ActivityIndicator
-            size="small"
-            color={variant === 'danger' ? colors.ink.inverse : variant === 'primary' ? colors.ink.inverse : colors.ink.secondary}
-          />
-        ) : typeof children === 'string' ? (
-          <Text
-            className={cn(
-              'font-medium',
-              variantTextClasses[variant],
-              sizeTextClasses[size],
-              textClassName,
-            )}
-          >
-            {children}
-          </Text>
-        ) : (
-          children
-        )}
-        </Pressable>
+  children: string;
+}) {
+  const { ink, glass, surface } = useThemeColors();
+  const [fill, color] = {
+    primary: [glass.solid, ink.inverse],
+    secondary: [surface.muted, ink.primary],
+    ghost: ['transparent', ink.tertiary],
+  }[variant];
+  const label = useAnimatedStyle(() => ({ opacity: withTiming(loading ? 0 : 1, { duration: DURATION.fast }) }));
+  return (
+    <Tap
+      onPress={onPress}
+      disabled={disabled || loading}
+      scaleTo={0.96}
+      hitSlop={size === 'sm' ? 6 : 0}
+      accessibilityState={{ disabled: disabled || loading, busy: loading }}
+      className={cn('items-center justify-center rounded-full', size === 'sm' ? 'h-9 px-4' : 'h-12 px-5', className)}
+      style={{ backgroundColor: fill, opacity: disabled && !loading ? 0.4 : 1 }}
+    >
+      <ReAnimated.View style={label}>
+        <Text style={{ fontSize: size === 'sm' ? 14 : 16, fontWeight: '600', letterSpacing: -0.2, color }} numberOfLines={1}>
+          {children}
+        </Text>
       </ReAnimated.View>
-    );
-  },
-);
-
-Button.displayName = 'Button';
+      {loading && (
+        <ReAnimated.View entering={pop()} exiting={shrink} style={[StyleSheet.absoluteFill, { justifyContent: 'center' }]}>
+          <ActivityIndicator color={color} />
+        </ReAnimated.View>
+      )}
+    </Tap>
+  );
+}

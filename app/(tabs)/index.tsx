@@ -5,6 +5,7 @@ import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller
 import ReAnimated, {
   FadeIn,
   FadeOut,
+  LinearTransition,
   useAnimatedScrollHandler,
   useAnimatedStyle,
   useDerivedValue,
@@ -23,6 +24,7 @@ import { MessageBubble } from '../../components/chat/MessageBubble';
 import { MessageInput } from '../../components/chat/MessageInput';
 import { SearchResults } from '../../components/chat/SearchResults';
 import { SessionList } from '../../components/chat/SessionList';
+import { Working } from '../../components/chat/Working';
 import { WorkspaceHome } from '../../components/chat/WorkspaceHome';
 import { useTabBarHeight } from '../../components/layout/GlassTabBar';
 import { TOP_BAR } from '../../components/layout/Page';
@@ -30,7 +32,7 @@ import { Edge, Glass } from '../../components/ui/Glass';
 import { Icon, type IconName } from '../../components/ui/Icon';
 import { Roll, Tap } from '../../components/ui/motion';
 import { IconButton } from '../../components/ui/quiet';
-import { DURATION, SPRING } from '../../constants/motion';
+import { DURATION, EASING, SPRING } from '../../constants/motion';
 import { useApprovals } from '../../hooks/useApprovals';
 import { useChat } from '../../hooks/useChat';
 import { useThemeColors } from '../../hooks/useThemeColors';
@@ -58,11 +60,14 @@ function isDifferentDay(a: string, b: string): boolean {
   return dateA !== dateB;
 }
 
+/** What is new at the bottom pushes the rest up. */
+const PUSH = LinearTransition.duration(DURATION.base).easing(EASING.out);
+
 /** The narrowest window where the chat list opens beside the conversation by itself. */
 const SIDEBAR_WIDTH = 1000;
 
 type ListItem =
-  | { type: 'message'; message: Message; isGroupEnd: boolean; isGroupStart: boolean }
+  | { type: 'message'; message: Message; isGroupEnd: boolean }
   | { type: 'date'; date: string };
 
 /** What a new chat starts with, above the composer; opens a menu. */
@@ -105,6 +110,7 @@ export default function ChatScreen() {
   const workspaceId = useWorkspaceStore((s) => s.workspaceId);
   const workspace = workspaces.find((w) => w.id === workspaceId);
   const { agents, agent, session: agentSession, activity, permissions } = useAgentStore();
+  const tool = messages.flatMap((m) => m.toolCalls ?? []).filter((t) => t.status === 'running').pop();
   const hostname = useAuthStore((s) => s.computer?.hostname);
   const place = workspace?.name ?? agentSession?.agent_name;
   const requests = [...permissions, ...reviews];
@@ -217,7 +223,6 @@ export default function ChatScreen() {
       const next = messages[i + 1];
 
       const isGroupEnd = !next || !isSameGroup(msg, next);
-      const isGroupStart = !prev || isDifferentDay(prev.timestamp, msg.timestamp) || !isSameGroup(prev, msg);
 
       // Date separator goes BEFORE the first message of a new day in the
       // chronological array. After reverse() and rendering through an inverted
@@ -227,7 +232,7 @@ export default function ChatScreen() {
         items.push({ type: 'date', date: msg.timestamp });
       }
 
-      items.push({ type: 'message', message: msg, isGroupEnd, isGroupStart });
+      items.push({ type: 'message', message: msg, isGroupEnd });
     }
     return items.reverse();
   }, [messages]);
@@ -260,7 +265,7 @@ export default function ChatScreen() {
               style={[StyleSheet.absoluteFill, { left: -8, right: -8, borderRadius: 18, borderCurve: 'continuous', backgroundColor: withAlpha(colors.primary[500], 0.1) }]}
             />
           )}
-          <MessageBubble message={item.message} isGroupEnd={item.isGroupEnd} isGroupStart={item.isGroupStart} />
+          <MessageBubble message={item.message} isGroupEnd={item.isGroupEnd} />
         </View>
       );
     },
@@ -333,13 +338,18 @@ export default function ChatScreen() {
               renderItem={renderItem}
               keyExtractor={keyExtractor}
               contentContainerStyle={{ width: '100%', maxWidth: 768, alignSelf: 'center', paddingHorizontal: 16 }}
-              ListHeaderComponent={space}
+              ListHeaderComponent={
+                <>
+                  {isStreaming && <Working label={tool?.displayName ?? activity} />}
+                  {space}
+                </>
+              }
               ListFooterComponent={<ReAnimated.View style={above} />}
               onScroll={onScroll}
               scrollEventThrottle={16}
               maxToRenderPerBatch={15}
               windowSize={11}
-              removeClippedSubviews
+              itemLayoutAnimation={PUSH}
               showsVerticalScrollIndicator={false}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
@@ -370,13 +380,7 @@ export default function ChatScreen() {
             </ReAnimated.View>
           )}
 
-          {error && <ErrorBanner message={error} onDismiss={dismissError} onRetry={lastFailedText ? handleRetry : undefined} />}
-
-          {activity && !permissions.length && (
-            <Text className="px-4 pb-2 text-caption text-ink-muted dark:text-dark-ink-muted" numberOfLines={1}>
-              {activity}
-            </Text>
-          )}
+          {error && <ErrorBanner message={error} onDismiss={dismissError} onRetry={lastFailedText && !isStreaming ? handleRetry : undefined} />}
 
           {requests.length > 0 ? (
             <ApprovalCard key={requests[0].id} review={requests[0]} more={requests.length - 1} />

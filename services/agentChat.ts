@@ -39,7 +39,7 @@ function summarize(input: any): string {
 
 /** Builds the messages of one connection from its events. */
 function transcript(session: AgentSession, publish: (messages: Message[]) => void) {
-  const timestamp = new Date(session.created_ms).toISOString();
+  let timestamp = new Date(session.created_ms).toISOString();
   let messages: Message[] = [];
   let running = false;
   let closed = true;
@@ -82,7 +82,9 @@ function transcript(session: AgentSession, publish: (messages: Message[]) => voi
         const index = waiting.findIndex((m) => m.content === e.text);
         const [sent] = index < 0 ? [] : waiting.splice(index, 1);
         const images = e.images > 0 && !sent?.attachments ? `${e.images} image${e.images > 1 ? 's' : ''}` : '';
+        if (sent) timestamp = sent.timestamp;
         add({
+          ...(sent && { id: sent.id }),
           role: 'user',
           content: [e.text, images].filter(Boolean).join('\n\n'),
           attachments: sent?.attachments,

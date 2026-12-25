@@ -78,6 +78,30 @@ export const shrink = () => {
   };
 };
 
+/** Entering animation of a card: comes forward from just below its place. */
+export const arrive = () => {
+  'worklet';
+  return {
+    initialValues: { opacity: 0, transform: [{ translateY: 20 }, { scale: 0.94 }] },
+    animations: {
+      opacity: withTiming(1, { duration: DURATION.base }),
+      transform: [{ translateY: withSpring(0, SPRING.default) }, { scale: withSpring(1, SPRING.default) }],
+    },
+  };
+};
+
+/** Exiting animation of a card. */
+export const depart = () => {
+  'worklet';
+  return {
+    initialValues: { opacity: 1, transform: [{ scale: 1 }] },
+    animations: {
+      opacity: withTiming(0, { duration: DURATION.fast }),
+      transform: [{ scale: withTiming(0.94, { duration: DURATION.base, easing: EASING.standard }) }],
+    },
+  };
+};
+
 type Exiting = ComponentProps<typeof ReAnimated.View>['exiting'];
 
 export function Appear({
@@ -460,7 +484,8 @@ export function Collapse({ open, children }: { open: boolean; children: ReactNod
     height: startedOpen && !height.value ? undefined : height.value * shown.value,
   }));
   return (
-    <ReAnimated.View style={[{ overflow: 'hidden' }, style]} pointerEvents={open ? 'auto' : 'none'}>
+    // 'scroll' clips like 'hidden' but lets the content be taller than the box while it is measured.
+    <ReAnimated.View style={[{ overflow: 'scroll' }, style]} pointerEvents={open ? 'auto' : 'none'}>
       {used ? (
         <View
           onLayout={(e) => {

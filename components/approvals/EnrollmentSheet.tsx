@@ -1,13 +1,12 @@
-import { useEffect } from 'react';
-import { ActivityIndicator, Text, View } from 'react-native';
-import { Dialog, DialogDescription, DialogTitle } from '../ui/dialog';
-import { Button } from '../ui/button';
-import { useThemeColors } from '../../hooks/useThemeColors';
+import { useEffect, useRef } from 'react';
+import { Text, View } from 'react-native';
 import { useApprovalsStore } from '../../stores/approvalsStore';
+import { Sheet, SheetTitle } from '../ui/Sheet';
+import { Button } from '../ui/button';
+import { Appear } from '../ui/motion';
 
 /** Shows the code the computer must also show before it trusts this phone. */
 export function EnrollmentSheet() {
-  const colors = useThemeColors();
   const enrollment = useApprovalsStore((s) => s.enrollment);
   const { enroll, pollEnrollment, cancelEnrollment } = useApprovalsStore.getState();
   const waiting = !!enrollment && !enrollment.ended;
@@ -18,40 +17,37 @@ export function EnrollmentSheet() {
     return () => clearInterval(timer);
   }, [waiting, pollEnrollment]);
 
-  if (!enrollment) return null;
+  // Still there while the sheet leaves.
+  const shown = useRef(enrollment);
+  if (enrollment) shown.current = enrollment;
+  if (!shown.current) return null;
+  const { code, ended } = shown.current;
 
   return (
-    <Dialog open onClose={cancelEnrollment}>
-      <View className="items-center">
-        <DialogTitle>{waiting ? 'Confirm on your computer' : 'Not confirmed'}</DialogTitle>
-        {waiting ? (
-          <>
-            <Text
-              className="my-6 text-[34px] font-semibold text-ink-primary dark:text-dark-ink-primary"
-              style={{ letterSpacing: 3, fontVariant: ['tabular-nums'] }}
-              adjustsFontSizeToFit
-              numberOfLines={1}
-              accessibilityLabel={enrollment.code.split('').join(' ')}
-            >
-              {enrollment.code}
-            </Text>
-            <DialogDescription className="text-center">
-              Allow this phone if your computer shows the same code.
-            </DialogDescription>
-            <ActivityIndicator className="mt-5" color={colors.ink.tertiary} />
-          </>
-        ) : null}
-      </View>
-      <View className="mt-6 flex-row gap-3">
+    <Sheet open={!!enrollment} onClose={cancelEnrollment}>
+      <SheetTitle>{ended ? 'Not confirmed' : 'Confirm on your computer'}</SheetTitle>
+      {!ended && (
+        <>
+          <Text className="px-6 text-[15px] leading-[21px] text-ink-tertiary dark:text-dark-ink-tertiary">
+            Allow this phone if your computer shows the same code.
+          </Text>
+          <View className="flex-row justify-center py-9" accessible accessibilityLabel={code.split('').join(' ')}>
+            {code.split('').map((letter, i) => (
+              <Appear key={i} index={i} from={18}>
+                <Text className="text-[36px] font-semibold text-ink-primary dark:text-dark-ink-primary" style={{ width: letter === '-' ? 22 : 34, textAlign: 'center' }}>
+                  {letter}
+                </Text>
+              </Appear>
+            ))}
+          </View>
+        </>
+      )}
+      <View className="flex-row gap-2.5 px-5 pt-3">
         <Button variant="secondary" className="flex-1" onPress={cancelEnrollment}>
-          {waiting ? 'Cancel' : 'Close'}
+          {ended ? 'Close' : 'Cancel'}
         </Button>
-        {waiting ? null : (
-          <Button className="flex-1" onPress={enroll}>
-            Try again
-          </Button>
-        )}
+        {ended && <Button className="flex-1" onPress={enroll}>Try again</Button>}
       </View>
-    </Dialog>
+    </Sheet>
   );
 }

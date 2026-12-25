@@ -4,8 +4,10 @@ import ReAnimated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-
 import { Icon, type IconName } from './Icon';
 import { Appear, Tap } from './motion';
 import * as Haptics from 'expo-haptics';
+import { useColorScheme } from 'nativewind';
 import { DURATION } from '../../constants/motion';
 import { useThemeColors } from '../../hooks/useThemeColors';
+import { withAlpha } from '../../lib/color';
 
 /**
  * primitives.
@@ -255,31 +257,20 @@ export function RowGroup({ children, ...rest }: ViewProps) {
 }
 
 /** Small status pill. `tone` picks the semantic color, not a shape. */
-export function Pill({
-  children,
-  tone = 'neutral',
-  icon,
-}: {
+export function Pill({ children, tone = 'neutral' }: {
   children: React.ReactNode;
-  tone?: 'neutral' | 'brand' | 'success' | 'warning';
-  icon?: IconName;
+  tone?: 'neutral' | 'success' | 'warning';
 }) {
-  const colors = useThemeColors();
-  const map = {
-    neutral: { bg: colors.glass.fill, fg: colors.ink.secondary },
-    brand: { bg: colors.glass.brandSoft, fg: colors.glass.brandInk },
-    success: { bg: 'rgba(5,150,105,0.12)', fg: '#047857' },
-    warning: { bg: 'rgba(217,119,6,0.14)', fg: '#B45309' },
-  } as const;
-  const { bg, fg } = map[tone];
-
+  const { ink, status } = useThemeColors();
+  const dark = useColorScheme().colorScheme === 'dark';
+  const color = {
+    neutral: ink.secondary,
+    success: dark ? status.success : '#047857',
+    warning: dark ? status.warning : '#B45309',
+  }[tone];
   return (
-    <View
-      className="flex-row items-center gap-1 rounded-full px-2 py-[3px]"
-      style={{ backgroundColor: bg }}
-    >
-      {icon ? <Icon name={icon} size={12} color={fg} /> : null}
-      <Text className="text-[10.5px] font-semibold" style={{ color: fg }}>
+    <View className="rounded-full px-2.5 py-1" style={{ backgroundColor: withAlpha(color, 0.12) }}>
+      <Text className="text-[12px] font-semibold" style={{ color }}>
         {children}
       </Text>
     </View>

@@ -1,55 +1,28 @@
-import { View, Text, Pressable } from 'react-native';
-import { Icon, type IconName } from '../ui/Icon';
-import { cn } from '../../lib/utils';
+import { Text } from 'react-native';
+import ReAnimated from 'react-native-reanimated';
 import { useThemeColors } from '../../hooks/useThemeColors';
+import { Icon } from '../ui/Icon';
+import { Button } from '../ui/button';
+import { Raised } from '../ui/Glass';
+import { arrive, depart } from '../ui/motion';
+import { IconButton } from '../ui/quiet';
 
-interface Props {
+export function ErrorBanner({ message, onDismiss, onRetry }: {
   message: string;
-  onDismiss?: () => void;
+  onDismiss: () => void;
   onRetry?: () => void;
-  className?: string;
-}
-
-export function ErrorBanner({ message, onDismiss, onRetry, className }: Props) {
+}) {
   const colors = useThemeColors();
   return (
-    <View
-      className={cn(
-        'mx-4 mb-2 flex-row items-center gap-2 rounded-xl bg-status-error-bg border border-status-error-border px-4 py-3 dark:bg-dark-status-error-bg dark:border-dark-status-error-border',
-        className,
-      )}
-    >
-      <Icon
-        name="error"
-        size={18}
-        color={colors.status.error}
-        accessible={false}
-      />
-      <Text className="flex-1 text-body text-status-error dark:text-dark-status-error" numberOfLines={2}>
-        {message}
-      </Text>
-      {onRetry && (
-        <Pressable
-          onPress={onRetry}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel="Retry"
-          className="rounded-lg border border-status-error-border dark:border-dark-status-error-border px-2.5 py-1"
-        >
-          <Text className="text-body-medium text-primary-600 dark:text-dark-primary-600">Retry</Text>
-        </Pressable>
-      )}
-      {onDismiss && (
-        <Pressable
-          onPress={onDismiss}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel="Dismiss error"
-          className="min-w-[44px] min-h-[44px] items-center justify-center"
-        >
-          <Icon name="close" size={18} color={colors.status.error} accessible={false} />
-        </Pressable>
-      )}
-    </View>
+    <ReAnimated.View entering={arrive} exiting={depart} style={{ marginHorizontal: 16, marginBottom: 10 }} accessibilityRole="alert">
+      <Raised radius={24} style={{ minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, paddingLeft: 16, paddingRight: 8 }}>
+        <Icon name="error" size={20} color={colors.status.error} />
+        <Text className="flex-1 text-[15px] leading-5 text-ink-primary dark:text-dark-ink-primary" numberOfLines={3}>
+          {message}
+        </Text>
+        {onRetry && <Button variant="secondary" size="sm" onPress={onRetry}>Retry</Button>}
+        <IconButton icon="close" size={18} onPress={onDismiss} label="Dismiss" />
+      </Raised>
+    </ReAnimated.View>
   );
 }

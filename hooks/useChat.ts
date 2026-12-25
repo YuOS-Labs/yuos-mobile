@@ -76,7 +76,7 @@ export function useChat() {
   const setMessages = useChatStore((s) => s.loadMessages);
   const addToolCall = useChatStore((s) => s.addToolCall);
   const updateToolCall = useChatStore((s) => s.updateToolCall);
-  const setExecutionMeta = useChatStore((s) => s.setExecutionMeta);
+  const removeMessages = useChatStore((s) => s.removeMessages);
   const clear = useChatStore((s) => s.clear);
   const hasMore = useChatStore((s) => s.hasMore);
   const isLoadingMore = useChatStore((s) => s.isLoadingMore);
@@ -153,10 +153,10 @@ export function useChat() {
 
     const controller = new AbortController();
     abortRef.current = controller;
-    const startedAt = Date.now();
     const toolNames = new Set<string>();
     let accepted = false;
     let finished = false;
+    let failed = false;
 
     const onEvent = (event: ChatEvent) => {
       const d = event.data;
@@ -220,8 +220,8 @@ export function useChat() {
           // Only the task's own final status ends the turn; other errors are the connection's.
           if (d.task_status) {
             finished = true;
+            failed = true;
             setError(d.error || 'An error occurred');
-            updateMessage(assistantId, { status: 'error' });
           }
           break;
 
@@ -233,11 +233,6 @@ export function useChat() {
           if (!msg?.content && d.answer) updateMessage(assistantId, { content: d.answer });
           if (d.session_id) saveChatSessionId(d.session_id);
           updateToolCall(assistantId, (tc) => tc.status === 'running', { status: 'completed' });
-          setExecutionMeta(assistantId, {
-            durationMs: Date.now() - startedAt,
-            turns: d.turns,
-            toolCallsCount: toolNames.size,
-          });
           break;
         }
       }
@@ -281,24 +276,20 @@ export function useChat() {
       if (useChatStore.getState().error?.startsWith('Connection lost')) setError(null);
       await savePendingTask(null);
 
-      const finalMsg = useChatStore.getState().messages.find((m) => m.id === assistantId);
-      if (finalMsg?.status === 'streaming') updateMessage(assistantId, { status: 'complete' });
       refreshAppData(toolNames);
-      return true;
+      return !failed;
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') return false;
       await savePendingTask(null);
       setError(err instanceof Error ? err.message : 'Failed to get response');
-      updateMessage(assistantId, {
-        status: 'error',
-        content:
-          useChatStore.getState().messages.find((m) => m.id === assistantId)?.content
-          || 'Sorry, something went wrong. Please try again.',
-      });
       return false;
     } finally {
       if (chunkFlushRef.current) clearTimeout(chunkFlushRef.current);
       flushChunks();
+      // What was written stays; the banner tells what went wrong.
+      const written = useChatStore.getState().messages.find((m) => m.id === assistantId)?.content;
+      if (written) updateMessage(assistantId, { status: 'complete' });
+      else removeMessages([assistantId]);
       setStreaming(false);
       setActiveAgent(null);
       if (abortRef.current === controller) abortRef.current = null;

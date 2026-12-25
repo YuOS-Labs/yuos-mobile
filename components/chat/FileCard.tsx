@@ -1,46 +1,40 @@
-import { View, Text, Pressable } from 'react-native';
-import { Icon } from '../ui/Icon';
+import { Text, View } from 'react-native';
 import { useThemeColors } from '../../hooks/useThemeColors';
 import { useTransferStore } from '../../services/transfers';
+import { Icon } from '../ui/Icon';
+import { Ring, Swap, Tap, Tick } from '../ui/motion';
 
 /** A file on the computer; tapping it downloads it and opens the share sheet. */
 export function FileCard({ name, path }: { name: string; path: string }) {
   const colors = useThemeColors();
   const download = useTransferStore((s) => s.downloads[path]);
   const open = useTransferStore((s) => s.open);
-  const busy = !!download && !download.done && !download.error;
+  const state = !download ? 'new' : download.error ? 'failed' : download.done ? 'done' : 'busy';
 
   return (
-    <Pressable
+    <Tap
       onPress={() => open(path)}
-      disabled={busy}
-      className="flex-row items-center rounded border border-border-subtle dark:border-dark-border px-3 py-2.5 active:opacity-60"
-      style={{ gap: 10 }}
-      accessibilityRole="button"
+      disabled={state === 'busy'}
+      scaleTo={0.97}
+      className="h-12 max-w-full flex-row self-start items-center gap-2.5 rounded-2xl bg-surface-sunken px-3.5 dark:bg-dark-surface-muted"
       accessibilityLabel={name}
+      accessibilityState={{ busy: state === 'busy' }}
     >
       <Icon name="description" size={20} color={colors.ink.tertiary} />
-      <Text
-        numberOfLines={1}
-        ellipsizeMode="middle"
-        className="text-body text-ink-primary dark:text-dark-ink-primary"
-        style={{ flexShrink: 1 }}
-      >
+      <Text numberOfLines={1} ellipsizeMode="middle" className="shrink text-[15px] text-ink-primary dark:text-dark-ink-primary">
         {name}
       </Text>
-      <View style={{ minWidth: 20, alignItems: 'flex-end' }}>
-        {busy ? (
-          <Text className="text-caption tabular-nums text-ink-tertiary dark:text-dark-ink-tertiary">
-            {Math.round(download.progress * 100)}%
-          </Text>
-        ) : (
-          <Icon
-            name={download?.error ? 'refresh' : download?.done ? 'check' : 'download'}
-            size={20}
-            color={download?.error ? colors.status.error : colors.ink.tertiary}
-          />
-        )}
+      <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}>
+        <Swap id={state}>
+          {state === 'busy' ? (
+            <Ring progress={download.progress} size={18} width={2.2} color={colors.primary[500]} />
+          ) : state === 'done' ? (
+            <Tick size={20} color={colors.primary[500]} />
+          ) : (
+            <Icon name={state === 'failed' ? 'refresh' : 'download'} size={20} color={state === 'failed' ? colors.status.error : colors.ink.tertiary} />
+          )}
+        </Swap>
       </View>
-    </Pressable>
+    </Tap>
   );
 }

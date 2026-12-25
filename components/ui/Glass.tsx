@@ -84,6 +84,33 @@ export function Glass({
   );
 }
 
+/** A solid card that lies over the page. */
+export function Raised({ radius, style, children }: { radius: number; style?: StyleProp<ViewStyle>; children?: ReactNode }) {
+  const colors = useThemeColors();
+  const dark = useColorScheme().colorScheme === 'dark';
+  return (
+    <View
+      style={[
+        {
+          borderRadius: radius,
+          borderCurve: 'continuous',
+          backgroundColor: colors.surface.raised,
+          borderWidth: dark ? StyleSheet.hairlineWidth : 0,
+          borderColor: colors.border.strong,
+          shadowColor: '#14141E',
+          shadowOpacity: 0.13,
+          shadowRadius: 18,
+          shadowOffset: { width: 0, height: 6 },
+          elevation: 6,
+        },
+        style,
+      ]}
+    >
+      {children}
+    </View>
+  );
+}
+
 /** Melts the page into its background at an edge, under whatever floats there. */
 export function Edge({ side, height }: { side: 'top' | 'bottom'; height: DimensionValue }) {
   const colors = useThemeColors();

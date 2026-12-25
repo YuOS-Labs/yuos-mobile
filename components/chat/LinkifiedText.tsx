@@ -84,13 +84,7 @@ interface Props {
 export function LinkifiedText({ children: text, style, className }: Props) {
   const colors = useThemeColors();
 
-  const linkStyle: TextStyle = useMemo(
-    () => ({
-      color: colors.primary[600],
-      textDecorationLine: 'underline',
-    }),
-    [colors],
-  );
+  const linkStyle: TextStyle = { color: colors.primary[600] };
 
   const handlePress = useCallback((uri: string) => {
     Linking.openURL(uri).catch(() => {});
