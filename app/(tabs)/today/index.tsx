@@ -93,7 +93,7 @@ function TodayHome() {
           </View>
         </Shimmer>
       ) : error ? (
-        <LoadError subject="your calendar" onRetry={refresh} retrying={isRefreshing} />
+        <LoadError subject="your calendar" message={error} onRetry={refresh} retrying={isRefreshing} />
       ) : (
         <View style={{ paddingHorizontal: 26, paddingTop: 10 }}>
           <Tap
