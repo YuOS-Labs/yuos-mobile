@@ -34,12 +34,14 @@ function rowsOf(items: Item[], isToday: boolean): Row[] {
 
 export function Agenda({
   items,
+  height,
   bottom,
   refreshing,
   onRefresh,
   onNew,
 }: {
   items: Item[];
+  height: number;
   /** Room for what floats over the end of the list. */
   bottom: number;
   refreshing: boolean;
@@ -72,9 +74,13 @@ export function Agenda({
     });
   }, [items, read, day]);
 
+  const start = (group: Group) => group.top + (group.opens ? MONTH : 0);
   const place = groups.findIndex((group) => group.day === day);
+  const last = groups[groups.length - 1];
+  /** What lets even the last day come to the top. */
+  const end = height - (last.top + last.height - start(last));
   useEffect(() => {
-    if (reached.current !== day) list.current?.scrollToOffset({ offset: groups[place].top + (groups[place].opens ? MONTH : 0), animated: reached.current !== null });
+    if (reached.current !== day) list.current?.scrollToOffset({ offset: start(groups[place]), animated: reached.current !== null });
     reached.current = day;
   }, [day]);
 
@@ -89,7 +95,7 @@ export function Agenda({
       showsVerticalScrollIndicator={false}
       keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ paddingTop: 10, paddingBottom: bottom }}
+      contentContainerStyle={{ paddingBottom: Math.max(bottom, end) }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.ink.tertiary} />}
       scrollEventThrottle={32}
       onScrollBeginDrag={() => { dragging.current = true; }}
@@ -106,7 +112,9 @@ export function Agenda({
         const isToday = on === today();
         const color = isToday ? NOW : on < today() ? colors.ink.muted : colors.ink.primary;
         return (
-          <View style={{ height }}>
+          // Room above each day, not above the list: what stands in for the days not drawn yet must end where
+          // the first day on screen begins, or the list holds on to it and jumps once they are drawn.
+          <View style={{ height, paddingTop: 10 }}>
             {opens && (
               <Text className="px-5 pt-4 text-[22px] font-bold tracking-[-0.03em] text-ink-primary dark:text-dark-ink-primary" style={{ height: MONTH }}>
                 {formatDay(monthStart(monthOf(on)), { month: 'long', ...(yearOf(on) !== yearOf(today()) && { year: 'numeric' }) })}

@@ -63,8 +63,11 @@ const EMPTY = {
   error: null,
 };
 
-/** The days worth having around one: its month, the one before and the two after. */
-const around = (day: Day): [Day, Day] => [monthStart(monthOf(day) - 1) - 7, monthStart(monthOf(day) + 3) + 7];
+/** The days worth having around one: its month, the one before and the two after, and all from there to today. */
+const around = (day: Day): [Day, Day] => {
+  const [month, now] = [monthOf(day), monthOf(today())];
+  return [monthStart(Math.min(month, now) - 1) - 7, monthStart(Math.max(month, now) + 3) + 7];
+};
 
 export const useCalendarStore = create<CalendarState>((set, get) => {
   let turn = 0;
