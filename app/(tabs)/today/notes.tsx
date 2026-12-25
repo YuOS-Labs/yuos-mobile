@@ -1,17 +1,20 @@
 /** The computer's notes, by folder and Workspace. */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, SectionList, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Text, TextInput, View } from 'react-native';
+import ReAnimated, { FadeOut } from 'react-native-reanimated';
 import { Image } from 'expo-image';
 import { router, useGlobalSearchParams } from 'expo-router';
-import { Icon, type IconName } from '../../../components/ui/Icon';
-import { Hairline, IconButton } from '../../../components/ui/quiet';
-import { useTabBarClearance } from '../../../components/layout/GlassTabBar';
+import { Icon } from '../../../components/ui/Icon';
+import { type Choice, Chips, Collapse, MOVE, Swap, Tap, rise } from '../../../components/ui/motion';
+import { Empty, Hairline, IconButton } from '../../../components/ui/quiet';
+import { BoneRows } from '../../../components/ui/skeleton';
+import { BarGroup, Page } from '../../../components/layout/Page';
 import { useOpenPage } from '../../../components/layout/SplitView';
-import TodayLoadError from '../../../components/today/TodayLoadError';
+import { TodayLoadError } from '../../../components/today';
 import { NoteSheet } from '../../../components/notes/NoteSheet';
-import { Sheet, SheetField, SheetRow } from '../../../components/ui/Sheet';
+import { Sheet, SheetField, SheetRow, useKept } from '../../../components/ui/Sheet';
 import { useGold } from '../../../components/notes/gold';
+import { DURATION } from '../../../constants/motion';
 import { useNotesSync } from '../../../hooks/useNotesSync';
 import { useThemeColors } from '../../../hooks/useThemeColors';
 import { useWide } from '../../../hooks/useWide';
@@ -24,35 +27,25 @@ import {
   type NoteFolder,
   type NoteSummary,
 } from '../../../services/notesApi';
+import { dayOffset, when } from '../../../lib/when';
 import { useNoteStore } from '../../../stores/noteStore';
 import { useToastStore } from '../../../stores/toastStore';
 
 type Place = { kind: 'all' | 'folder' | 'workspace' | 'deleted'; id: string };
 
-const DAY = 864e5;
-const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-const daysAgo = (iso: string) => Math.round((startOfDay(new Date()) - startOfDay(new Date(iso))) / DAY);
+type Row = NoteSummary | { id: string; heading: string };
 
 function groupOf(note: NoteSummary): string {
   if (note.pinned) return 'Pinned';
-  const days = daysAgo(note.updated);
-  if (days <= 0) return 'Today';
-  if (days === 1) return 'Yesterday';
-  if (days <= 7) return 'Previous 7 Days';
-  if (days <= 30) return 'Previous 30 Days';
   const date = new Date(note.updated);
+  const offset = dayOffset(date);
+  if (offset >= 0) return 'Today';
+  if (offset === -1) return 'Yesterday';
+  if (offset >= -7) return 'Previous 7 Days';
+  if (offset >= -30) return 'Previous 30 Days';
   return date.getFullYear() === new Date().getFullYear()
     ? date.toLocaleDateString(undefined, { month: 'long' })
     : String(date.getFullYear());
-}
-
-function when(iso: string): string {
-  const date = new Date(iso);
-  const days = daysAgo(iso);
-  if (days <= 0) return date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  if (days === 1) return 'Yesterday';
-  if (days <= 7) return date.toLocaleDateString(undefined, { weekday: 'long' });
-  return date.toLocaleDateString(undefined, { year: '2-digit', month: 'numeric', day: 'numeric' });
 }
 
 function Thumb({ id }: { id: string }) {
@@ -60,7 +53,7 @@ function Thumb({ id }: { id: string }) {
   useEffect(() => {
     noteImage(id, true).then(setUri, () => {});
   }, [id]);
-  return uri ? <Image source={{ uri }} style={{ width: 46, height: 46, borderRadius: 8 }} contentFit="cover" /> : null;
+  return uri ? <Image source={{ uri }} style={{ width: 46, height: 46, borderRadius: 11 }} contentFit="cover" transition={DURATION.base} /> : null;
 }
 
 /** The note last open beside the list, to come back to after another page. */
@@ -80,7 +73,6 @@ export default function NotesScreen() {
 export function NotesHome() {
   const colors = useThemeColors();
   const wide = useWide();
-  const clearance = useTabBarClearance();
   const noteOpen = useOpenPage('today') === 'note';
   const { id: openId } = useGlobalSearchParams<{ id?: string }>();
   const gold = useGold();
@@ -90,10 +82,10 @@ export function NotesHome() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<NoteSummary[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [chosen, setChosen] = useState<NoteSummary | null>(null);
   const [folder, setFolder] = useState<NoteFolder | null>(null);
+  const named = useKept(folder);
 
   const fail = useCallback(
     (e: unknown) => showToast(e instanceof Error ? e.message : String(e), 'error'),
@@ -103,14 +95,11 @@ export function NotesHome() {
   useNotesSync(onLoadError);
 
   const pull = async () => {
-    setRefreshing(true);
     try {
       await Promise.all([refresh(), refreshWorkspaces().catch(() => {})]);
       setFailed(false);
     } catch {
       setFailed(true);
-    } finally {
-      setRefreshing(false);
     }
   };
 
@@ -130,7 +119,7 @@ export function NotesHome() {
     };
   }, [query, fail]);
 
-  const sections = useMemo(() => {
+  const rows = useMemo(() => {
     const members = workspaces.find((w) => w.id === place.id)?.notes ?? [];
     const shown = results ?? notes.filter((note) => {
       if (place.kind === 'deleted') return note.deleted;
@@ -138,13 +127,15 @@ export function NotesHome() {
       if (place.kind === 'folder') return note.folder === place.id;
       return place.kind === 'all' || members.includes(note.id);
     });
-    const groups: { title: string; data: NoteSummary[] }[] = [];
+    const all: Row[] = [];
+    let last = '';
     for (const note of shown) {
-      const title = results || place.kind === 'deleted' ? '' : groupOf(note);
-      if (groups[groups.length - 1]?.title !== title) groups.push({ title, data: [] });
-      groups[groups.length - 1].data.push(note);
+      const heading = results || place.kind === 'deleted' ? '' : groupOf(note);
+      if (heading !== last) all.push({ id: heading, heading });
+      last = heading;
+      all.push(note);
     }
-    return groups;
+    return all;
   }, [notes, workspaces, place, results]);
 
   const open = (params: { id: string; fresh?: string }) => {
@@ -199,115 +190,118 @@ export function NotesHome() {
     }
   };
 
-  const chip = (kind: Place['kind'], id: string, label: string, icon?: IconName, onLongPress?: () => void) => {
-    const on = place.kind === kind && place.id === id;
-    return (
-      <Pressable
-        key={kind + id}
-        onPress={() => setPlace({ kind, id })}
-        onLongPress={onLongPress}
-        className="h-8 flex-row items-center gap-1.5 rounded-full bg-surface-sunken px-3 active:opacity-60 dark:bg-dark-surface-muted"
-        style={on ? { backgroundColor: gold.soft } : undefined}
-        accessibilityRole="tab"
-        accessibilityState={{ selected: on }}
-      >
-        {icon && <Icon name={icon} size={16} color={on ? gold.ink : colors.ink.tertiary} />}
-        <Text className="text-[13px] font-medium" style={{ color: on ? gold.ink : colors.ink.secondary }}>{label}</Text>
-      </Pressable>
-    );
-  };
+  const places: Choice[] = [
+    { key: 'all:', label: 'All' },
+    { key: 'folder:', label: 'Notes', icon: 'folder' },
+    ...folders.map((f): Choice => ({ key: `folder:${f.id}`, label: f.name, icon: 'folder', onHold: () => setFolder(f) })),
+    ...workspaces.map((w): Choice => ({ key: `workspace:${w.id}`, label: w.name, icon: 'stacks' })),
+  ];
+  if (notes.some((n) => n.deleted)) places.push({ key: 'deleted:', label: 'Recently Deleted', icon: 'delete' });
+
+  const note = (item: NoteSummary) => (
+    <Tap
+      onPress={() => open({ id: item.id })}
+      onLongPress={() => setChosen(item)}
+      haptic="none"
+      scaleTo={0.98}
+      className="min-h-[64px] flex-row items-center gap-3 rounded-[18px] py-2.5"
+      style={{
+        marginHorizontal: 10,
+        paddingHorizontal: 16,
+        backgroundColor: wide && noteOpen && item.id === openId ? gold.soft : undefined,
+      }}
+    >
+      <View className="min-w-0 flex-1">
+        <Text className="text-[16px] font-semibold tracking-[-0.01em] text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
+          {item.title || 'New Note'}
+        </Text>
+        <Text className="mt-0.5 text-[14px] text-ink-tertiary dark:text-dark-ink-tertiary" numberOfLines={1}>
+          <Text className="text-ink-secondary dark:text-dark-ink-secondary">{when(new Date(item.deleted ?? item.updated))}</Text>
+          {`  ${item.snippet}`}
+        </Text>
+      </View>
+      {item.image && <Thumb id={item.image} />}
+    </Tap>
+  );
 
   return (
-    <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top', 'left', 'right']}>
-      <View className="flex-row items-center gap-1 px-gutter pt-0.5">
-        {!wide && <IconButton icon="arrow_back" onPress={() => router.back()} label="Go back" />}
-        <View className="flex-1" />
-        <IconButton icon="create_new_folder" label="New Folder" onPress={() => setFolder({ id: '', name: '' })} />
-        <IconButton icon="edit_square" label="New Note" tint={gold.solid} onPress={compose} />
-      </View>
-      <Text className="px-gutter pb-3 pt-1 text-screen text-ink-primary dark:text-dark-ink-primary">Notes</Text>
-      <View className="mx-gutter mb-3 h-10 flex-row items-center gap-2 rounded-xl bg-surface-sunken px-3 dark:bg-dark-surface-muted">
-        <Icon name="search" size={19} color={colors.ink.tertiary} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Search"
-          placeholderTextColor={colors.ink.tertiary}
-          className="flex-1 text-[15px] text-ink-primary dark:text-dark-ink-primary"
-          autoCorrect={false}
-          accessibilityLabel="Search"
-        />
-        {!!query && <IconButton icon="cancel" size={18} label="Clear" tint={colors.ink.muted} onPress={() => setQuery('')} />}
-      </View>
-
-      {failed && !version ? (
-        <TodayLoadError subject="your notes" onRetry={pull} retrying={refreshing} />
-      ) : (
-        <SectionList
-          sections={sections}
-          keyExtractor={(note) => note.id}
-          stickySectionHeadersEnabled={false}
-          keyboardDismissMode="on-drag"
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: clearance }}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pull} tintColor={gold.solid} />}
-          ListHeaderComponent={results ? null : (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2 px-gutter pb-1">
-              {chip('all', '', 'All')}
-              {chip('folder', '', 'Notes', 'folder')}
-              {folders.map((f) => chip('folder', f.id, f.name, 'folder', () => setFolder(f)))}
-              {workspaces.map((w) => chip('workspace', w.id, w.name, 'stacks'))}
-              {notes.some((n) => n.deleted) && chip('deleted', '', 'Recently Deleted', 'delete')}
-            </ScrollView>
-          )}
-          ListEmptyComponent={version ? (
-            <Text className="pt-24 text-center text-body text-ink-tertiary dark:text-dark-ink-tertiary">
-              {results ? 'No Results' : 'No Notes'}
-            </Text>
-          ) : null}
-          renderSectionHeader={({ section }) => (section.title ? (
-            <Text className="px-gutter pb-1 pt-6 text-[17px] font-bold tracking-[-0.02em] text-ink-primary dark:text-dark-ink-primary">
-              {section.title}
-            </Text>
-          ) : null)}
-          ItemSeparatorComponent={Hairline}
-          renderItem={({ item }) => (
-            <Pressable
-              onPress={() => open({ id: item.id })}
-              onLongPress={() => setChosen(item)}
-              className="min-h-[62px] flex-row items-center gap-3 px-gutter py-2.5 active:opacity-55"
-              style={wide && noteOpen && item.id === openId ? { backgroundColor: gold.soft } : undefined}
-              accessibilityRole="button"
-            >
-              <View className="min-w-0 flex-1">
-                <Text className="text-[15.5px] font-semibold tracking-[-0.01em] text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
-                  {item.title || 'New Note'}
+    <>
+      <Page
+        title="Notes"
+        back="/(tabs)/today"
+        actions={
+          <BarGroup>
+            <IconButton icon="create_new_folder" label="New Folder" onPress={() => setFolder({ id: '', name: '' })} />
+            <IconButton icon="edit_square" label="New Note" tint={gold.solid} onPress={compose} />
+          </BarGroup>
+        }
+        onRefresh={pull}
+        list={{
+          data: rows,
+          keyExtractor: (item) => item.id,
+          itemLayoutAnimation: MOVE,
+          renderItem: ({ item, index }) => (
+            <ReAnimated.View entering={rise(index)} exiting={FadeOut.duration(DURATION.instant)}>
+              {'heading' in item ? (
+                <Text className="px-gutter pb-1 pt-6 text-[20px] font-bold tracking-[-0.025em] text-ink-primary dark:text-dark-ink-primary">
+                  {item.heading}
                 </Text>
-                <Text className="mt-0.5 text-[13px] text-ink-tertiary dark:text-dark-ink-tertiary" numberOfLines={1}>
-                  <Text className="text-ink-secondary dark:text-dark-ink-secondary">{when(item.deleted ?? item.updated)}</Text>
-                  {`  ${item.snippet}`}
-                </Text>
-              </View>
-              {item.image && <Thumb id={item.image} />}
-            </Pressable>
-          )}
-        />
-      )}
+              ) : (
+                <>
+                  {index > 0 && !('heading' in rows[index - 1]) && <Hairline />}
+                  {note(item)}
+                </>
+              )}
+            </ReAnimated.View>
+          ),
+        }}
+      >
+        <View className="mx-gutter mb-3 h-[42px] flex-row items-center gap-2 rounded-full bg-surface-sunken px-3.5 dark:bg-dark-surface-muted">
+          <Icon name="search" size={19} color={colors.ink.tertiary} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search"
+            placeholderTextColor={colors.ink.tertiary}
+            className="flex-1 text-[16px] text-ink-primary dark:text-dark-ink-primary"
+            autoCorrect={false}
+            accessibilityLabel="Search"
+          />
+          <Swap id={query ? 'clear' : ''}>
+            {!!query && <IconButton icon="cancel" size={18} label="Clear" tint={colors.ink.muted} onPress={() => setQuery('')} />}
+          </Swap>
+        </View>
+        <Collapse open={!results}>
+          <Chips
+            options={places}
+            value={`${place.kind}:${place.id}`}
+            onChange={(key) => {
+              const [kind, id] = key.split(/:(.*)/s);
+              setPlace({ kind: kind as Place['kind'], id });
+            }}
+            fill={gold.soft}
+            ink={gold.ink}
+          />
+        </Collapse>
+        {!version
+          ? failed ? <TodayLoadError subject="your notes" onRetry={pull} /> : <BoneRows />
+          : !rows.length && <Empty icon={results ? 'search' : 'sticky_note_2'}>{results ? 'No results' : 'No notes'}</Empty>}
+      </Page>
 
       <NoteSheet note={chosen} onClose={() => setChosen(null)} />
       <Sheet open={!!folder} onClose={() => setFolder(null)}>
         <SheetField
-          key={folder?.id}
+          key={named?.id}
           icon="folder"
           placeholder="Folder name"
-          initial={folder?.name}
+          initial={named?.name}
           autoFocus
           onSubmit={nameFolder}
         />
-        {!!folder?.id && (
-          <SheetRow icon="delete" label="Delete" destructive onPress={() => removeFolder(folder.id)} />
+        {!!named?.id && (
+          <SheetRow icon="delete" label="Delete" destructive onPress={() => removeFolder(named.id)} />
         )}
       </Sheet>
-    </SafeAreaView>
+    </>
   );
 }

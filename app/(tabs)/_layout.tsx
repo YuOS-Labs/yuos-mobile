@@ -2,9 +2,7 @@ import { useEffect } from 'react';
 import { Animated, Easing, Platform, View, useWindowDimensions } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { Tabs } from 'expo-router';
-import { useItems } from '../../components/calendar/look';
 import { DURATION } from '../../constants/motion';
-import { today } from '../../lib/calendar/dates';
 import { useCalendarStore } from '../../stores/calendarStore';
 import { ToastContainer } from '../../components/ui/Toast';
 import { GlassTabBar } from '../../components/layout/GlassTabBar';
@@ -20,7 +18,6 @@ export default function AppLayout() {
   const { width } = useWindowDimensions();
   const still = useReducedMotion() || wide;
   const computerId = useAuthStore((s) => s.computer?.id);
-  const todayBadgeCount = useItems().filter(({ event, first, last }) => event && first <= today() && last >= today()).length;
 
   // Prefetch Today data shortly after launch or a computer switch so the chat history request goes first.
   useEffect(() => {
@@ -48,7 +45,7 @@ export default function AppLayout() {
           tabBarPosition: wide ? 'left' : 'bottom',
           tabBarStyle: { position: 'absolute', borderTopWidth: 0 },
         }}
-        tabBar={(props) => (wide ? <Rail {...props} badge={todayBadgeCount} /> : <GlassTabBar {...props} badge={todayBadgeCount} />)}
+        tabBar={(props) => (wide ? <Rail {...props} /> : <GlassTabBar {...props} />)}
       >
         <Tabs.Screen name="index" options={{ title: 'Chat' }} />
         <Tabs.Screen name="today" options={{ title: 'Today' }} />

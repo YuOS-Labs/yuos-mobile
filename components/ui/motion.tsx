@@ -2,6 +2,7 @@
 import { memo, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import {
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -15,6 +16,7 @@ import {
 import ReAnimated, {
   Easing,
   LayoutAnimationConfig,
+  LinearTransition,
   cancelAnimation,
   interpolate,
   useAnimatedProps,
@@ -32,10 +34,14 @@ import { cssInterop } from 'nativewind';
 import { DURATION, EASING, SPRING } from '../../constants/motion';
 import { usePressAnimation, type HapticStyle } from '../../hooks/usePressAnimation';
 import { useThemeColors } from '../../hooks/useThemeColors';
+import { Icon, type IconName } from './Icon';
 
 const AnimatedPressable = ReAnimated.createAnimatedComponent(Pressable);
 const AnimatedPath = ReAnimated.createAnimatedComponent(Path);
 const AnimatedCircle = ReAnimated.createAnimatedComponent(Circle);
+
+/** How what stays makes room for what comes and goes. */
+export const MOVE = LinearTransition.duration(DURATION.slow).easing(EASING.out);
 
 /** Entering animation: rises into place, each `index` a beat after the one before. */
 export function rise(index = 0, from = 12) {
@@ -301,6 +307,61 @@ export function Segmented<K extends string>({
         );
       })}
     </View>
+  );
+}
+
+export interface Choice<K extends string = string> {
+  key: K;
+  label: string;
+  icon?: IconName;
+  dot?: string;
+  onHold?: () => void;
+}
+
+/** Choices in a row that scrolls sideways, with a pill that slides to the chosen one. */
+export function Chips<K extends string>({
+  options,
+  value,
+  onChange,
+  fill,
+  ink,
+}: {
+  options: Choice<K>[];
+  value: K;
+  onChange: (key: K) => void;
+  /** The pill, and what is written on it. */
+  fill?: string;
+  ink?: string;
+}) {
+  const colors = useThemeColors();
+  const { spots, measure } = useSpots<K>();
+  const pill = useGlide(spots[value]);
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 14 }}>
+      <ReAnimated.View
+        style={[{ position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 17, backgroundColor: fill ?? colors.surface.muted }, pill]}
+      />
+      {options.map((option) => {
+        const selected = option.key === value;
+        const color = selected ? ink ?? colors.ink.primary : colors.ink.tertiary;
+        return (
+          <Tap
+            key={option.key}
+            onLayout={measure(option.key)}
+            onPress={() => onChange(option.key)}
+            onLongPress={option.onHold}
+            accessibilityRole="tab"
+            accessibilityState={{ selected }}
+            className="h-[34px] flex-row items-center gap-1.5"
+            style={{ paddingHorizontal: 12 }}
+          >
+            {option.icon && <Icon name={option.icon} size={16} color={color} />}
+            {option.dot && <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: option.dot }} />}
+            <Text style={{ fontSize: 14, fontWeight: '600', letterSpacing: -0.1, color }}>{option.label}</Text>
+          </Tap>
+        );
+      })}
+    </ScrollView>
   );
 }
 

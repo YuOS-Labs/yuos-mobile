@@ -21,6 +21,13 @@ import { useThemeColors } from '../../hooks/useThemeColors';
 /** Gap between the sheet and the edges of the screen. */
 const INSET = 8;
 
+/** What a sheet is about, for as long as the sheet takes to leave. */
+export function useKept<T>(value: T | null): T | null {
+  const [kept, setKept] = useState(value);
+  if (value && value !== kept) setKept(value);
+  return value ?? kept;
+}
+
 export function Sheet({ open, onClose, onGone, children }: {
   open: boolean;
   onClose: () => void;

@@ -5,7 +5,7 @@ import { Hairline } from '../ui/quiet';
 import { createNoteWorkspace, deleteNote, restoreNote, type NoteSummary } from '../../services/notesApi';
 import { useNoteStore } from '../../stores/noteStore';
 import { useToastStore } from '../../stores/toastStore';
-import { Sheet, SheetField, SheetRow } from '../ui/Sheet';
+import { Sheet, SheetField, SheetRow, useKept } from '../ui/Sheet';
 
 export type NotePanel = 'actions' | 'folder' | 'workspace';
 
@@ -22,7 +22,7 @@ function confirmDelete(run: () => void) {
 }
 
 export function NoteSheet({
-  note,
+  note: current,
   initial = 'actions',
   onClose,
   onDeleted,
@@ -40,18 +40,16 @@ export function NoteSheet({
   const link = useNoteStore((s) => s.link);
   const refresh = useNoteStore((s) => s.refresh);
   const showToast = useToastStore((s) => s.show);
+  const note = useKept(current);
+  const first = useKept(current && initial);
   if (!note) return null;
 
-  const panel = chosen ?? initial;
-  const close = () => {
-    setChosen(null);
-    onClose();
-  };
+  const panel = chosen ?? first;
   const run = (work: Promise<unknown>) => {
     work.catch((e) => showToast(e instanceof Error ? e.message : String(e), 'error'));
   };
   const finish = (work: Promise<unknown>) => {
-    close();
+    onClose();
     run(work);
   };
   const remove = () => finish(deleteNote(note.id, !!note.deleted).then(() => {
@@ -60,7 +58,7 @@ export function NoteSheet({
   }));
 
   return (
-    <Sheet open onClose={close}>
+    <Sheet open={!!current} onClose={onClose} onGone={() => setChosen(null)}>
       {panel === 'actions' && !!note.deleted && (
         <>
           <SheetRow icon="undo" label="Recover" onPress={() => finish(restoreNote(note.id).then(refresh))} />

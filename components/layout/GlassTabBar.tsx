@@ -13,6 +13,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DURATION, SPRING } from '../../constants/motion';
 import { useThemeColors } from '../../hooks/useThemeColors';
 import { useWide } from '../../hooks/useWide';
+import { today } from '../../lib/calendar/dates';
+import { useItems } from '../calendar/look';
 import { Edge, Glass } from '../ui/Glass';
 import { Icon, type IconName } from '../ui/Icon';
 import { Tap, pop, shrink, useGlide } from '../ui/motion';
@@ -52,6 +54,11 @@ const TABS = [
   { name: 'today', label: 'Today', icon: 'today', activeIcon: 'today.fill' },
   { name: 'settings', label: 'Settings', icon: 'settings', activeIcon: 'settings.fill' },
 ] as const;
+
+/** How many events today has. The bars read it themselves: rendering the navigator would cut its slide short. */
+export function useTodayCount(): number {
+  return useItems().filter(({ event, first, last }) => event && first <= today() && last >= today()).length;
+}
 
 export type TabItem = { name: string; label: string; icon: IconName; activeIcon: IconName };
 
@@ -166,7 +173,8 @@ function PillTab({ item, index, active, badge, onPress }: {
   );
 }
 
-function GlassTabBarBase({ state, navigation, badge = 0 }: BottomTabBarProps & { badge?: number }) {
+function GlassTabBarBase({ state, navigation }: BottomTabBarProps) {
+  const badge = useTodayCount();
   const colors = useThemeColors();
   const { width } = useWindowDimensions();
   const active = TABS.findIndex((tab) => tab.name === state.routes[state.index].name);

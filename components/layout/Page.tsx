@@ -1,11 +1,12 @@
-import { createContext, useContext, type ReactNode } from 'react';
-import { Text, View, type LayoutChangeEvent, type ScrollViewProps } from 'react-native';
+import { createContext, useContext, useState, type ReactNode } from 'react';
+import { RefreshControl, Text, View, type LayoutChangeEvent } from 'react-native';
 import ReAnimated, {
   Extrapolation,
   interpolate,
   useAnimatedScrollHandler,
   useAnimatedStyle,
   useSharedValue,
+  type FlatListPropsWithLayout,
   type SharedValue,
 } from 'react-native-reanimated';
 import { useRouter, type Href } from 'expo-router';
@@ -26,12 +27,18 @@ const Scroll = createContext<SharedValue<number> | null>(null);
 export const usePageScroll = () => useContext(Scroll)!;
 
 /** Round glass button for the top bar. */
-export function BarButton({ icon, label, onPress, tint }: { icon: IconName; label: string; onPress: () => void; tint?: string }) {
+export function BarButton({ icon, label, onPress, tint, size = 22 }: {
+  icon: IconName;
+  label: string;
+  onPress: () => void;
+  tint?: string;
+  size?: number;
+}) {
   const colors = useThemeColors();
   return (
     <Tap onPress={onPress} scaleTo={0.9} hitSlop={6} accessibilityLabel={label}>
       <Glass radius={21} interactive style={{ width: 42, height: 42, alignItems: 'center', justifyContent: 'center' }}>
-        <Icon name={icon} size={22} color={tint ?? colors.ink.primary} />
+        <Icon name={icon} size={size} color={tint ?? colors.ink.primary} />
       </Glass>
     </Tap>
   );
@@ -47,8 +54,8 @@ export function BarGroup({ children }: { children: ReactNode }) {
 }
 
 /**
- * The bar floating at the top of a page. The page melts away beneath it, and
- * its title arrives once `scroll` has carried the big one off.
+ * The bar floating at the top of a page, which melts away beneath it. Over a
+ * page with a big title it comes in as `scroll` carries that one off.
  */
 export function TopBar({
   title,
@@ -62,14 +69,20 @@ export function TopBar({
   actions?: ReactNode;
 }) {
   const insets = useSafeAreaInsets();
+  const height = insets.top + TOP_BAR + 14;
   const heading = useAnimatedStyle(() => {
     if (!scroll) return { opacity: 1 };
     const shown = interpolate(scroll.value, [26, 52], [0, 1], Extrapolation.CLAMP);
     return { opacity: shown, transform: [{ translateY: (1 - shown) * 10 }] };
   });
+  const edge = useAnimatedStyle(() => ({
+    transform: [{ translateY: scroll ? interpolate(scroll.value, [0, 44], [-height, 0], Extrapolation.CLAMP) : 0 }],
+  }));
   return (
     <View pointerEvents="box-none" style={{ position: 'absolute', top: 0, left: 0, right: 0 }}>
-      <Edge side="top" height={insets.top + TOP_BAR + 14} />
+      <ReAnimated.View pointerEvents="none" style={[{ position: 'absolute', top: 0, left: 0, right: 0, height }, edge]}>
+        <Edge side="top" height={height} />
+      </ReAnimated.View>
       <View pointerEvents="box-none" style={{ marginTop: insets.top, height: TOP_BAR, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16 }}>
         <View pointerEvents="none" style={{ position: 'absolute', left: 84, right: 84, alignItems: 'center' }}>
           <ReAnimated.View style={heading}>
@@ -87,82 +100,94 @@ export function TopBar({
 }
 
 /**
- * Every page other than the chat. A `large` title belongs to a tab's own page
- * and scrolls away into the bar; the others carry theirs in the bar with a way
- * back beside it.
+ * Every page other than the chat. Its big title scrolls away into the bar,
+ * where the way back is.
  */
-export function Page({
+export function Page<Row>({
   title,
-  large,
+  heading = title,
   back,
   actions,
+  onRefresh,
+  list,
   footer,
-  column = true,
   children,
-  ...scrollProps
-}: ScrollViewProps & {
+}: {
   title: string;
-  large?: boolean;
-  /** Where back leads when nothing is beneath this page. */
+  /** The big title, where it is more than plain words. */
+  heading?: ReactNode;
+  /** The page behind this one. */
   back?: Href;
   actions?: ReactNode;
+  /** Pulling the page down does this. */
+  onRefresh?: () => Promise<unknown>;
+  /** Rows after `children`, where there may be too many to draw them all. */
+  list?: Pick<FlatListPropsWithLayout<Row>, 'data' | 'renderItem' | 'keyExtractor' | 'itemLayoutAnimation'>;
   /** Floats over the bottom of the page. */
   footer?: ReactNode;
-  column?: boolean;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const wide = useWide();
   const clearance = useTabBarClearance();
+  const colors = useThemeColors();
+  const [refreshing, setRefreshing] = useState(false);
+  const pull = async () => {
+    setRefreshing(true);
+    await onRefresh!();
+    setRefreshing(false);
+  };
   const scroll = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler((e) => {
     scroll.value = e.contentOffset.y;
   });
   const bigTitle = useAnimatedStyle(() => ({
     opacity: interpolate(scroll.value, [8, 44], [1, 0], Extrapolation.CLAMP),
-    transform: [
-      { scale: interpolate(scroll.value, [-120, 0], [1.08, 1], Extrapolation.CLAMP) },
-    ],
+    transform: [{ scale: interpolate(scroll.value, [-120, 0], [1.08, 1], Extrapolation.CLAMP) }],
   }));
+
+  const under = back && !wide ? TOP_BAR : 14;
+  const props = {
+    showsVerticalScrollIndicator: false,
+    keyboardShouldPersistTaps: 'handled',
+    keyboardDismissMode: 'on-drag',
+    automaticallyAdjustKeyboardInsets: true,
+    onScroll,
+    scrollEventThrottle: 16,
+    refreshControl: onRefresh && (
+      <RefreshControl refreshing={refreshing} onRefresh={pull} tintColor={colors.ink.tertiary} progressViewOffset={insets.top + under - 14} />
+    ),
+    contentContainerStyle: { paddingTop: insets.top + under, paddingBottom: clearance + 16 },
+  } as const;
+  const content = (
+    <View className="w-full max-w-column self-center">
+      <ReAnimated.View style={[{ transformOrigin: 'left bottom', paddingHorizontal: 26, paddingBottom: 10 }, bigTitle]}>
+        <Text className="text-[34px] font-extrabold tracking-[-0.035em] text-ink-primary dark:text-dark-ink-primary" accessibilityRole="header">
+          {heading}
+        </Text>
+      </ReAnimated.View>
+      {children}
+    </View>
+  );
 
   return (
     <Scroll.Provider value={scroll}>
       <View className="flex-1 bg-surface-page dark:bg-dark-surface-page">
-        <ReAnimated.ScrollView
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          {...scrollProps}
-          onScroll={onScroll}
-          scrollEventThrottle={16}
-          contentContainerStyle={[
-            { paddingTop: insets.top + (large ? 14 : TOP_BAR + 8), paddingBottom: clearance + 16 },
-            scrollProps.contentContainerStyle,
-          ]}
-        >
-          <View className={`w-full self-center ${column ? 'max-w-column' : ''}`}>
-            {large && (
-              <ReAnimated.View style={[{ transformOrigin: 'left bottom', paddingHorizontal: 26, paddingBottom: 10, minHeight: 50, justifyContent: 'center' }, bigTitle]}>
-                <Text className="text-[34px] font-extrabold tracking-[-0.035em] text-ink-primary dark:text-dark-ink-primary" accessibilityRole="header">
-                  {title}
-                </Text>
-              </ReAnimated.View>
-            )}
-            {children}
-          </View>
-        </ReAnimated.ScrollView>
+        {list
+          ? <ReAnimated.FlatList {...props} {...list} ListHeaderComponent={content} />
+          : <ReAnimated.ScrollView {...props}>{content}</ReAnimated.ScrollView>}
         <TopBar
           title={title}
-          scroll={large ? scroll : undefined}
-          leading={
-            !large && !wide ? (
-              <BarButton
-                icon="chevron_left"
-                label="Back"
-                onPress={() => (router.canGoBack() ? router.back() : router.replace(back ?? '/'))}
-              />
-            ) : undefined
-          }
+          scroll={scroll}
+          leading={back && !wide && (
+            <BarButton
+              icon="chevron_left"
+              label="Back"
+              size={28}
+              onPress={() => (router.canGoBack() ? router.back() : router.replace(back))}
+            />
+          )}
           actions={actions}
         />
         {footer}

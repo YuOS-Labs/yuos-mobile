@@ -1,22 +1,42 @@
-import { View, Text, ScrollView, Pressable, RefreshControl } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Icon, type IconName } from '../../../components/ui/Icon';
-import { router } from 'expo-router';
-import { useThemeColors } from '../../../hooks/useThemeColors';
+import { useCallback, useState, type ReactNode } from 'react';
+import { Text, View } from 'react-native';
+import ReAnimated from 'react-native-reanimated';
+import { router, useFocusEffect, type Href } from 'expo-router';
+import { EventBlock, TodoLine } from '../../../components/calendar/Blocks';
+import { NOW, useItems } from '../../../components/calendar/look';
+import { useNow } from '../../../components/calendar/TimeGrid';
+import { Page } from '../../../components/layout/Page';
+import { DayLine, TodayLoadError } from '../../../components/today';
+import type { IconName } from '../../../components/ui/Icon';
+import { Appear, MOVE, Tap, Ticker, rise, shrink } from '../../../components/ui/motion';
+import { ListRow, RowGroup } from '../../../components/ui/quiet';
+import { Bone, Shimmer } from '../../../components/ui/skeleton';
 import useTodayData from '../../../hooks/today/useTodayData';
-import { TodaySkeleton, TodayLoadError, TodayBriefingCard } from '../../../components/today';
-import { ScreenHeader } from '../../../components/ui/quiet';
-import { useTabBarClearance } from '../../../components/layout/GlassTabBar';
+import { useThemeColors } from '../../../hooks/useThemeColors';
 import { useWide } from '../../../hooks/useWide';
+import { dayInMonth, formatDay, formatTime, isoDay, nearDay, today } from '../../../lib/calendar/dates';
+import { type Item, inOrder, todoItem } from '../../../lib/calendar/items';
+import { listTasks, type AgentTask } from '../../../services/api';
+import type { Todo } from '../../../services/calendarApi';
+import { useCalendarStore } from '../../../stores/calendarStore';
+import { useNoteStore } from '../../../stores/noteStore';
 import CalendarScreen from './calendar';
 
-const LINKS: { key: string; title: string; icon: IconName; color: string; href: string }[] = [
-  { key: 'calendar', title: 'Calendar', icon: 'event', color: '#FF5A3C', href: '/(tabs)/today/calendar' },
-  { key: 'todos', title: 'To-Do', icon: 'check_circle', color: '#3B82F6', href: '/(tabs)/today/todos' },
-  { key: 'notes', title: 'Notes', icon: 'sticky_note_2', color: '#E3A900', href: '/(tabs)/today/notes' },
-  { key: 'reminders', title: 'Reminders', icon: 'alarm', color: '#8B5CF6', href: '/(tabs)/today/reminders' },
-  { key: 'tasks', title: 'Agent Tasks', icon: 'bolt', color: '#005CFE', href: '/(tabs)/today/tasks' },
-];
+const open = (page: string) => router.push(`/(tabs)/today/${page}` as Href);
+
+/** The way to a page, with the one thing worth knowing about it. */
+function Link({ icon, title, page, value }: { icon: IconName; title: string; page: string; value?: ReactNode }) {
+  return (
+    <ListRow
+      icon={icon}
+      title={title}
+      onPress={() => open(page)}
+      right={typeof value === 'string'
+        ? <Text className="ml-4 max-w-[60%] text-[15px] text-ink-tertiary dark:text-dark-ink-tertiary" numberOfLines={1}>{value}</Text>
+        : value || null}
+    />
+  );
+}
 
 /** A tablet lists these pages in its rail and starts on the calendar. */
 export default function TodayScreen() {
@@ -25,47 +45,100 @@ export default function TodayScreen() {
 
 function TodayHome() {
   const colors = useThemeColors();
-  const clearance = useTabBarClearance();
+  const now = useNow();
   const { events, todos, reminders, isLoading, error, refresh, isRefreshing } = useTodayData();
+  const items = useItems();
+  const { todos: all, lists, show } = useCalendarStore();
+  const note = useNoteStore((s) => s.notes[0]);
+  const [tasks, setTasks] = useState<AgentTask[]>([]);
+  /** What is ticked off from then on stays in the list, crossed out. */
+  const [opened] = useState(() => Date.now());
+
+  useFocusEffect(useCallback(() => {
+    useNoteStore.getState().refresh().catch(() => {});
+    listTasks().then((answer) => setTasks(answer.tasks)).catch(() => {});
+  }, []));
+
+  const planned = (todo: Todo): Item | null => {
+    const item = todoItem(todo, lists);
+    return todo.today && (item?.first ?? Infinity) > today() ? todoItem({ ...todo, due: isoDay(today()) }, lists) : item;
+  };
+  const left = [
+    ...events.filter((event) => event.first <= today() && event.end > now),
+    ...all
+      .filter((todo) => !todo.parent && (!todo.completed || Date.parse(todo.completed_at!) > opened))
+      .map(planned)
+      .filter((item) => item !== null && item.first <= today()) as Item[],
+  ].sort(inOrder);
+  const next = events.find((event) => event.first > today());
+  const weekday = formatDay(today(), { weekday: 'long' });
+  const count = (status: string) => tasks.filter((task) => task.status === status).length;
+  const agents = count('waiting_approval')
+    ? `${count('waiting_approval')} waiting for you`
+    : count('running') ? `${count('running')} running` : '';
 
   return (
-    <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top', 'left', 'right']}>
-      <ScreenHeader title="Today" />
-
+    <Page
+      title={`${weekday} ${dayInMonth(today())}`}
+      heading={<>{weekday} <Text style={{ color: NOW }}>{dayInMonth(today())}</Text></>}
+      onRefresh={refresh}
+    >
       {isLoading ? (
-        <TodaySkeleton />
-      ) : (
-        <ScrollView
-          className="flex-1"
-          contentContainerStyle={{ paddingBottom: clearance }}
-          showsVerticalScrollIndicator={false}
-          refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={refresh} tintColor={colors.primary[500]} />}
-        >
-          {error ? (
-            <TodayLoadError subject="your calendar" onRetry={refresh} retrying={isRefreshing} />
-          ) : (
-            <TodayBriefingCard events={events} todos={todos} reminders={reminders} />
-          )}
-
-          <View className="mx-gutter mt-4">
-            {LINKS.map((link) => (
-              <Pressable
-                key={link.key}
-                onPress={() => router.push(link.href as any)}
-                accessibilityRole="button"
-                accessibilityLabel={link.title}
-                className="flex-row items-center border-b border-border-subtle py-3 active:opacity-70 dark:border-dark-border-subtle"
-              >
-                <View className="mr-3 h-8 w-8 items-center justify-center rounded-lg" style={{ backgroundColor: link.color + '18' }}>
-                  <Icon name={link.icon} size={16} color={link.color} />
-                </View>
-                <Text className="flex-1 text-body-medium text-ink-primary dark:text-dark-ink-primary">{link.title}</Text>
-                <Icon name="chevron_right" size={18} color={colors.ink.muted} />
-              </Pressable>
-            ))}
+        <Shimmer>
+          <View style={{ paddingHorizontal: 26, paddingTop: 10, gap: 6 }}>
+            <View style={{ marginBottom: 36 }}><Bone width="100%" height={40} radius={12} /></View>
+            <Bone width="100%" height={54} radius={12} />
+            <Bone width="100%" height={54} radius={12} />
           </View>
-        </ScrollView>
+        </Shimmer>
+      ) : error ? (
+        <TodayLoadError subject="your calendar" onRetry={refresh} retrying={isRefreshing} />
+      ) : (
+        <View style={{ paddingHorizontal: 26, paddingTop: 10 }}>
+          <Tap
+            onPress={() => { show(today(), 'day'); open('calendar'); }}
+            scaleTo={0.985}
+            accessibilityLabel="Today by the hour"
+          >
+            <DayLine items={items} now={now} />
+          </Tap>
+          <View style={{ gap: 6, marginTop: 14 }}>
+            {left.map((item, index) => (
+              <ReAnimated.View
+                key={item.key}
+                entering={rise(index + 2)}
+                exiting={shrink}
+                layout={MOVE}
+                style={{ height: item.todo ? 38 : item.allDay ? 36 : 54, flexDirection: 'row', alignItems: 'center' }}
+              >
+                {item.todo
+                  ? <TodoLine item={item} />
+                  : <EventBlock item={item} lines={item.allDay ? 1 : 2} style={{ flex: 1, alignSelf: 'stretch' }} />}
+              </ReAnimated.View>
+            ))}
+            {!left.length && (
+              <Appear index={2}>
+                <Text className="py-2 text-[17px] text-ink-tertiary dark:text-dark-ink-tertiary">Nothing left today</Text>
+              </Appear>
+            )}
+          </View>
+        </View>
       )}
-    </SafeAreaView>
+
+      <ReAnimated.View layout={MOVE}>
+        <RowGroup className="mt-5">
+          <Link icon="event" title="Calendar" page="calendar" value={next && `${next.title}, ${nearDay(next.first)}`} />
+          <Link
+            icon="check_circle"
+            title="To-Do"
+            page="todos"
+            value={todos.length > 0 && <Ticker value={todos.length} size={15} color={colors.ink.tertiary} weight="500" />}
+          />
+          <Link icon="sticky_note_2" title="Notes" page="notes" value={note?.title} />
+          <Link icon="alarm" title="Reminders" page="reminders" value={reminders[0] && formatTime(reminders[0].at)} />
+          <Link icon="bolt" title="Agent Tasks" page="tasks" value={agents} />
+        </RowGroup>
+      </ReAnimated.View>
+    </Page>
   );
 }

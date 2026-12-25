@@ -7,7 +7,7 @@ import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useThemeColors } from '../../hooks/useThemeColors';
 import { Tap, useGlide, useSpots } from '../ui/motion';
-import { TabIcon, type TabItem } from './GlassTabBar';
+import { TabIcon, useTodayCount, type TabItem } from './GlassTabBar';
 import { useOpenPage } from './SplitView';
 
 const CHAT: TabItem = { name: 'index', label: 'Chat', icon: 'chat_bubble', activeIcon: 'chat_bubble.fill' };
@@ -65,7 +65,8 @@ function RailTab({ item, focused, badge, onLayout, onPress }: {
  * The tabs of a tablet, down its left edge. The pages a phone gathers under
  * Today each have their own place here.
  */
-export function Rail({ state, navigation, badge }: BottomTabBarProps & { badge: number }) {
+export function Rail({ state, navigation }: BottomTabBarProps) {
+  const badge = useTodayCount();
   const colors = useThemeColors();
   const insets = useSafeAreaInsets();
   const { spots, measure } = useSpots<string>('y');

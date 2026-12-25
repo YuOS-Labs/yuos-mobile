@@ -138,6 +138,17 @@ export function SectionLabel({
   );
 }
 
+/** What a list says when there is nothing in it. */
+export function Empty({ icon, children }: { icon: IconName; children: string }) {
+  const colors = useThemeColors();
+  return (
+    <Appear style={{ alignItems: 'center', paddingTop: 96 }}>
+      <Icon name={icon} size={44} color={colors.ink.faint} />
+      <Text className="mt-3 text-[16px] text-ink-tertiary dark:text-dark-ink-tertiary">{children}</Text>
+    </Appear>
+  );
+}
+
 /** Full-bleed hairline between two rows, inset to the page gutter. */
 export function Hairline() {
   return (

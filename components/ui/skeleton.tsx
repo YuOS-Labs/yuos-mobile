@@ -55,3 +55,19 @@ export function Shimmer({ children }: { children: ReactNode }) {
 export function Bone({ width, height = 14, radius = 7 }: { width: number | `${number}%`; height?: number; radius?: number }) {
   return <View style={{ width, height, borderRadius: radius, backgroundColor: '#000' }} />;
 }
+
+/** A list on its way. */
+export function BoneRows() {
+  return (
+    <Shimmer>
+      <View style={{ paddingHorizontal: 26, paddingTop: 14, gap: 30 }}>
+        {(['62%', '78%', '46%', '70%', '54%'] as const).map((width) => (
+          <View key={width} style={{ gap: 9 }}>
+            <Bone width={width} height={15} />
+            <Bone width="34%" height={11} />
+          </View>
+        ))}
+      </View>
+    </Shimmer>
+  );
+}
