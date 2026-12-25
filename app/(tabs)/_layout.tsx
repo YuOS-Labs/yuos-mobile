@@ -36,6 +36,7 @@ export default function AppLayout() {
         screenOptions={{
           headerShown: false,
           lazy: true,
+          animation: 'shift',
           tabBarPosition: wide ? 'left' : 'bottom',
           tabBarStyle: { position: 'absolute', borderTopWidth: 0 },
         }}

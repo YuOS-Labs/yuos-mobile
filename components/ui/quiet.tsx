@@ -1,7 +1,10 @@
 import { memo } from 'react';
-import { View, Text, Pressable, type ViewProps } from 'react-native';
+import { View, Text, type ViewProps } from 'react-native';
+import ReAnimated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { Icon, type IconName } from './Icon';
+import { Appear, Tap } from './motion';
 import * as Haptics from 'expo-haptics';
+import { DURATION } from '../../constants/motion';
 import { useThemeColors } from '../../hooks/useThemeColors';
 
 /**
@@ -100,15 +103,15 @@ export const IconButton = memo(function IconButton({
 }) {
   const colors = useThemeColors();
   return (
-    <Pressable
+    <Tap
       onPress={onPress}
-      hitSlop={8}
-      accessibilityRole="button"
+      hitSlop={6}
+      scaleTo={0.84}
       accessibilityLabel={label}
-      className="h-9 w-9 items-center justify-center active:opacity-50"
+      className="h-9 w-9 items-center justify-center"
     >
       <Icon name={icon} size={size} color={tint ?? colors.ink.secondary} />
-    </Pressable>
+    </Tap>
   );
 });
 
@@ -176,20 +179,35 @@ export function ListRow({
 }) {
   const colors = useThemeColors();
   const tint = destructive ? colors.status.error : (iconColor ?? colors.ink.secondary);
+  const held = useSharedValue(0);
+  const highlight = useAnimatedStyle(() => ({ opacity: selected ? 1 : held.value }));
 
   return (
-    <Pressable
+    <Tap
       onPress={() => {
-        if (!onPress) return;
         Haptics.selectionAsync();
-        onPress();
+        onPress?.();
       }}
       disabled={!onPress}
+      haptic="none"
+      scaleTo={0.985}
+      onPressIn={() => {
+        held.value = withTiming(1, { duration: DURATION.instant });
+      }}
+      onPressOut={() => {
+        held.value = withTiming(0, { duration: DURATION.slow });
+      }}
       accessibilityRole={onPress ? 'button' : undefined}
       accessibilityLabel={title}
       accessibilityState={selected === undefined ? undefined : { selected }}
-      className={`min-h-[54px] flex-row items-center gap-3 py-[13px] active:opacity-55 ${selected ? 'mx-3 rounded-xl bg-surface-sunken px-[14px] dark:bg-dark-surface-sunken' : 'px-gutter'}`}
+      className="min-h-[56px] flex-row items-center gap-3 px-gutter py-[13px]"
     >
+      <ReAnimated.View
+        style={[
+          { position: 'absolute', top: 2, bottom: 2, left: 12, right: 12, borderRadius: 14, backgroundColor: colors.surface.sunken },
+          highlight,
+        ]}
+      />
       <View className="h-[26px] w-[26px] items-center justify-center">
         {strokeIcon ?? (icon ? <Icon name={icon} size={21} color={tint} /> : null)}
       </View>
@@ -214,7 +232,7 @@ export function ListRow({
       ) : onPress && selected === undefined ? (
         <Icon name="chevron_right" size={18} color={colors.ink.muted} />
       ) : null}
-    </Pressable>
+    </Tap>
   );
 }
 
@@ -227,10 +245,10 @@ export function RowGroup({ children, ...rest }: ViewProps) {
   return (
     <View {...rest}>
       {rows.map((row, i) => (
-        <View key={i}>
+        <Appear key={i} index={i}>
           {i > 0 ? <Hairline /> : null}
           {row}
-        </View>
+        </Appear>
       ))}
     </View>
   );

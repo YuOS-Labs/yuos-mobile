@@ -5,7 +5,7 @@ import { Hairline } from '../ui/quiet';
 import { createNoteWorkspace, deleteNote, restoreNote, type NoteSummary } from '../../services/notesApi';
 import { useNoteStore } from '../../stores/noteStore';
 import { useToastStore } from '../../stores/toastStore';
-import { Sheet, SheetField, SheetRow } from './Sheet';
+import { Sheet, SheetField, SheetRow } from '../ui/Sheet';
 
 export type NotePanel = 'actions' | 'folder' | 'workspace';
 

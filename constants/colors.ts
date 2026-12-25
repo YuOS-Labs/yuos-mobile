@@ -68,7 +68,9 @@ export const colors = {
     /** Secondary button fill — replaces outlined buttons on a white page. */
     fill: '#F5F6F8',
     /** Progress + meter track. */
-    track: '#F0F0F3',
+    track: '#EBEBEF',
+    /** The raised thumb that slides along a track. */
+    thumb: '#FFFFFF',
     /** Translucent body of the floating tab pill and composer. */
     pane: 'rgba(255, 255, 255, 0.58)',
     /** 1px highlight along the edge of a frosted pane. */
@@ -202,7 +204,8 @@ export const darkGlass = {
   label: '#6A6A74',
   solid: '#F4F4F5',
   fill: '#1C1C20',
-  track: '#232327',
+  track: '#2A2A30',
+  thumb: '#3A3A42',
   pane: 'rgba(24, 24, 27, 0.62)',
   paneEdge: 'rgba(255, 255, 255, 0.08)',
   composer: 'rgba(18, 18, 21, 0.78)',
@@ -213,6 +216,7 @@ export const darkGlass = {
 // Pre-computed to avoid allocating a new object on every render
 const darkThemeColors = {
   ...colors,
+  primary: darkModeColors.primary,
   ink: darkModeColors.ink,
   surface: darkModeColors.surface,
   border: darkModeColors.border,

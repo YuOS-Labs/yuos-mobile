@@ -8,6 +8,7 @@
  *   sources of "cheap" looking motion. Prefer the spring presets, or the
  *   `standard` bezier which approximates the iOS/Material system curve.
  * - Spring presets are deliberately over-damped: system UI rarely bounces.
+ *   `pop` is the exception, and only ever moves something small.
  */
 import { Easing, withSpring, withTiming, type WithSpringConfig } from 'react-native-reanimated';
 
@@ -33,6 +34,8 @@ export const EASING = {
   decelerate: Easing.bezier(0.215, 0.61, 0.355, 1),
   /** ease-in-cubic */
   accelerate: Easing.bezier(0.55, 0.055, 0.675, 0.19),
+  /** ease-out-quint: a fast start and a long, soft landing. Fades, rises, drawn lines. */
+  out: Easing.bezier(0.22, 1, 0.36, 1),
 } as const;
 
 export const SPRING = {
@@ -42,8 +45,11 @@ export const SPRING = {
   default: { damping: 24, stiffness: 280, mass: 1 } as WithSpringConfig,
   /** Large surfaces: sheets, modals. */
   gentle: { damping: 30, stiffness: 220, mass: 1 } as WithSpringConfig,
-  /** Slight overshoot for affirmative moments (check marks, badges). */
-  bouncy: { dampingRatio: 0.68, duration: 350 } as WithSpringConfig,
+  /** Markers and thumbs that follow a tap: the leading edge, then the trailing one. */
+  lead: { damping: 38, stiffness: 620, mass: 1 } as WithSpringConfig,
+  trail: { damping: 31, stiffness: 320, mass: 1 } as WithSpringConfig,
+  /** Things that appear under the finger and overshoot a little: icons, badges, checks. */
+  pop: { damping: 18, stiffness: 420, mass: 0.8 } as WithSpringConfig,
 } as const;
 
 /** Scale applied to pressable elements while held. */

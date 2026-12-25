@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { StatusBar } from 'react-native';
 import { Slot, useRouter, useSegments } from 'expo-router';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { useColorScheme } from 'nativewind';
 import * as SplashScreen from 'expo-splash-screen';
 import { useAuthStore } from '../stores/authStore';
@@ -153,11 +154,13 @@ export default function RootLayout() {
         backgroundColor="transparent"
         translucent
       />
-      <ErrorBoundary>
-        <ColorSchemeSyncer />
-        <OfflineBanner />
-        <AuthGate />
-      </ErrorBoundary>
+      <KeyboardProvider>
+        <ErrorBoundary>
+          <ColorSchemeSyncer />
+          <AuthGate />
+          <OfflineBanner />
+        </ErrorBoundary>
+      </KeyboardProvider>
     </GestureHandlerRootView>
   );
 }

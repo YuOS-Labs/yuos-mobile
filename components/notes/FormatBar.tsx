@@ -6,7 +6,7 @@ import { Icon, type IconName } from '../ui/Icon';
 import { Hairline } from '../ui/quiet';
 import { useThemeColors } from '../../hooks/useThemeColors';
 import { useGold } from './gold';
-import { Sheet, SheetRow } from './Sheet';
+import { Sheet, SheetRow } from '../ui/Sheet';
 import type { EditorCommand, EditorMessage, EditorState } from './editorMessages';
 
 const STYLES: { name: EditorCommand; label: string; style?: object }[] = [

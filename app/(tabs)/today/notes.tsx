@@ -10,7 +10,7 @@ import { useTabBarClearance } from '../../../components/layout/GlassTabBar';
 import { useOpenPage } from '../../../components/layout/SplitView';
 import TodayLoadError from '../../../components/today/TodayLoadError';
 import { NoteSheet } from '../../../components/notes/NoteSheet';
-import { Sheet, SheetField, SheetRow } from '../../../components/notes/Sheet';
+import { Sheet, SheetField, SheetRow } from '../../../components/ui/Sheet';
 import { useGold } from '../../../components/notes/gold';
 import { useNotesSync } from '../../../hooks/useNotesSync';
 import { useThemeColors } from '../../../hooks/useThemeColors';
