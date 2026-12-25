@@ -138,6 +138,8 @@ export function Page<Row>({
     await onRefresh!();
     setRefreshing(false);
   };
+  // iOS skips the spinner's place and colour while it is mounted, so they come with the first drag.
+  const [dragged, setDragged] = useState(false);
   const scroll = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler((e) => {
     scroll.value = e.contentOffset.y;
@@ -154,9 +156,15 @@ export function Page<Row>({
     keyboardDismissMode: 'on-drag',
     automaticallyAdjustKeyboardInsets: true,
     onScroll,
+    onScrollBeginDrag: () => setDragged(true),
     scrollEventThrottle: 16,
     refreshControl: onRefresh && (
-      <RefreshControl refreshing={refreshing} onRefresh={pull} tintColor={colors.ink.tertiary} progressViewOffset={insets.top + under - 14} />
+      <RefreshControl
+        refreshing={refreshing}
+        onRefresh={pull}
+        tintColor={dragged ? colors.ink.tertiary : undefined}
+        progressViewOffset={dragged ? insets.top + under - 14 : 0}
+      />
     ),
     contentContainerStyle: { paddingTop: insets.top + under, paddingBottom: clearance + (footer ? 78 : 16) },
   } as const;
