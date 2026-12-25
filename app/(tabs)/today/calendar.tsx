@@ -1,15 +1,17 @@
 /** The computer's calendar: what is coming up, by the day, the week or the month. */
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeOut, useAnimatedStyle, withTiming, ZoomIn, ZoomOut } from 'react-native-reanimated';
 import { router } from 'expo-router';
 import { useTabBarHeight } from '../../../components/layout/GlassTabBar';
+import { BarButton, BarGroup, TOP_BAR } from '../../../components/layout/Page';
 import { Icon, type IconName } from '../../../components/ui/Icon';
-import { Tap } from '../../../components/ui/motion';
+import { LoadError } from '../../../components/ui/LoadError';
+import { Tap, useGlide, useSpots } from '../../../components/ui/motion';
 import { IconButton } from '../../../components/ui/quiet';
 import { Sheet } from '../../../components/ui/Sheet';
-import { TodayLoadError } from '../../../components/today';
+import { BoneRows } from '../../../components/ui/skeleton';
 import { Agenda } from '../../../components/calendar/Agenda';
 import { Composer } from '../../../components/calendar/Composer';
 import { NOW, useItems } from '../../../components/calendar/look';
@@ -46,17 +48,28 @@ function Views({ onPick }: { onPick: (view: CalendarView) => void }) {
   const colors = useThemeColors();
   const wide = useWide();
   const chosen = useCalendarStore((s) => s.view);
+  const { spots, measure } = useSpots<CalendarView>();
+  const marker = useGlide(spots[chosen]);
   return (
-    <View className={`flex-row rounded-2xl bg-surface-sunken p-1 dark:bg-dark-surface-muted ${wide ? '' : 'mx-gutter mb-2 mt-1'}`}>
+    <View className={`flex-row rounded-2xl bg-surface-muted dark:bg-dark-surface-muted ${wide ? '' : 'mx-gutter mb-2 mt-1'}`} style={{ padding: 4 }}>
+      <Animated.View
+        style={[
+          {
+            position: 'absolute', left: 0, top: 4, bottom: 4, borderRadius: 12, backgroundColor: colors.glass.thumb,
+            shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 2,
+          },
+          marker,
+        ]}
+      />
       {VIEWS.map(({ view, label, icon }) => {
         const on = view === chosen;
         const name = view === 'week' && !wide ? '3 Days' : label;
         return (
           <Tap
             key={view}
+            onLayout={measure(view)}
             onPress={() => onPick(view)}
-            className={`items-center justify-center rounded-xl ${wide ? 'h-8 px-3.5' : 'flex-1 gap-1 py-2.5'}`}
-            style={on ? { backgroundColor: colors.surface.raised, shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 2 } : undefined}
+            className={`items-center justify-center ${wide ? 'h-8 px-3.5' : 'flex-1 gap-1 py-2.5'}`}
             accessibilityRole="tab"
             accessibilityLabel={name}
             accessibilityState={{ selected: on }}
@@ -72,6 +85,7 @@ function Views({ onPick }: { onPick: (view: CalendarView) => void }) {
 
 export default function CalendarScreen() {
   useCalendarSync();
+  const insets = useSafeAreaInsets();
   const wide = useWide();
   const colors = useThemeColors();
   const tabs = useTabBarHeight();
@@ -100,7 +114,7 @@ export default function CalendarScreen() {
   const { width, height } = size;
 
   return (
-    <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top', 'left', 'right']}>
+    <View className="flex-1 bg-surface-page dark:bg-dark-surface-page" style={{ paddingTop: insets.top }}>
       <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View className="flex-1 flex-row">
           {wide && (
@@ -110,8 +124,8 @@ export default function CalendarScreen() {
             </View>
           )}
           <View className="flex-1">
-            <View className="h-14 flex-row items-center gap-1 pl-5 pr-4">
-              {!wide && <View className="-ml-2"><IconButton icon="arrow_back" onPress={() => router.back()} label="Go back" /></View>}
+            <View className="flex-row items-center" style={{ height: TOP_BAR, paddingHorizontal: 16, gap: 10 }}>
+              {!wide && <BarButton icon="chevron_left" size={28} label="Back" onPress={() => router.back()} />}
               <Tap
                 onPress={() => setMonth(!month)}
                 disabled={wide || !dated}
@@ -129,21 +143,22 @@ export default function CalendarScreen() {
               <View className="flex-1" />
               {day !== today() && (
                 <Animated.View entering={ZoomIn.springify().damping(16)} exiting={ZoomOut.duration(120)}>
-                  <Tap onPress={() => show(today())} hitSlop={8} className="mr-1.5 h-[27px] w-[27px] items-center justify-center rounded-lg" style={{ borderWidth: 1.6, borderColor: NOW }} accessibilityLabel="Today">
+                  <Tap onPress={() => show(today())} hitSlop={8} className="h-[27px] w-[27px] items-center justify-center rounded-lg" style={{ borderWidth: 1.6, borderColor: NOW }} accessibilityLabel="Today">
                     <Text className="text-[13px] font-bold tracking-[-0.03em]" style={{ color: NOW }}>{dayInMonth(today())}</Text>
                   </Tap>
                 </Animated.View>
               )}
-              {wide
-                ? <Views onPick={(next) => show(day, next)} />
-                : <IconButton icon={VIEWS.find((one) => one.view === view)!.icon} label="View" size={23} onPress={() => setChoosing(true)} />}
-              <IconButton icon="add" label="New event" size={27} tint={NOW} onPress={() => create(soon(day))} />
+              {wide && <Views onPick={(next) => show(day, next)} />}
+              <BarGroup>
+                {!wide && <IconButton icon={VIEWS.find((one) => one.view === view)!.icon} label="View" size={23} onPress={() => setChoosing(true)} />}
+                <IconButton icon="add" label="New event" size={26} tint={NOW} onPress={() => create(soon(day))} />
+              </BarGroup>
             </View>
 
             {!version ? (
               error
-                ? <TodayLoadError subject="your calendar" message={error} onRetry={pull} retrying={refreshing} />
-                : <ActivityIndicator className="mt-24" size="large" color={colors.ink.tertiary} />
+                ? <LoadError subject="your calendar" message={error} onRetry={pull} retrying={refreshing} />
+                : <BoneRows />
             ) : (
               <>
                 {!wide && dated && <Strip items={items} open={month} onOpen={setMonth} />}
@@ -168,6 +183,6 @@ export default function CalendarScreen() {
         <Views onPick={(next) => { show(day, next); setChoosing(false); }} />
         <Places workspace={workspace} onWorkspace={setWorkspace} />
       </Sheet>
-    </SafeAreaView>
+    </View>
   );
 }

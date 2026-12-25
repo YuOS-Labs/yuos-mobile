@@ -4,7 +4,7 @@ import { Text, TextInput, View } from 'react-native';
 import { Icon, type IconName } from '../ui/Icon';
 import { Tap } from '../ui/motion';
 import { Hairline, IconButton } from '../ui/quiet';
-import { Sheet, SheetField, SheetRow } from '../ui/Sheet';
+import { Sheet, SheetField, SheetRow, useKept } from '../ui/Sheet';
 import { at, dayOf, formatTime, isoDay, minutesOf, nearDay, parseDay, today } from '../../lib/calendar/dates';
 import { COLORS } from '../../lib/calendar/items';
 import { createWorkspace, type Todo } from '../../services/calendarApi';
@@ -41,14 +41,16 @@ export function TodoSheet({ id, onClose }: { id: string | null; onClose: () => v
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
   const [panel, setPanel] = useState<'' | 'list' | 'reminder' | 'workspace'>('');
-  const todo = todos.find((one) => one.id === id);
+  const found = todos.find((one) => one.id === id);
+  const todo = useKept(found ?? null);
 
   useEffect(() => {
-    setTitle(todo?.title ?? '');
-    setNotes(todo?.notes ?? '');
+    if (!found) return;
+    setTitle(found.title);
+    setNotes(found.notes ?? '');
     setPanel('');
     closePicker();
-  }, [id]);
+  }, [found?.id]);
 
   if (!todo) return null;
 
@@ -71,7 +73,7 @@ export function TodoSheet({ id, onClose }: { id: string | null; onClose: () => v
   const steps = todos.filter((one) => one.parent === todo.id);
 
   return (
-    <Sheet open onClose={close}>
+    <Sheet open={!!found} onClose={close}>
       {panel === '' && (
         <>
           <View className="flex-row gap-3.5 px-gutter pb-1 pt-3">

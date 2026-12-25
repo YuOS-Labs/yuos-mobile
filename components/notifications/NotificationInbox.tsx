@@ -1,94 +1,66 @@
 import { useCallback, useEffect, useState } from 'react';
-import { View, Text, Pressable, ActivityIndicator } from 'react-native';
-import { Icon, type IconName } from '../ui/Icon';
-import { getNotifications, markAllNotificationsRead, type YuNotification } from '../../services/api';
+import { Text, View } from 'react-native';
+import ReAnimated from 'react-native-reanimated';
+import { Icon } from '../ui/Icon';
+import { LoadError } from '../ui/LoadError';
+import { rise, shrink } from '../ui/motion';
+import { Empty, Hairline } from '../ui/quiet';
+import { BoneRows } from '../ui/skeleton';
 import { useThemeColors } from '../../hooks/useThemeColors';
+import { when } from '../../lib/when';
+import { getNotifications, markAllNotificationsRead, type YuNotification } from '../../services/api';
 
-/** Notifications the paired computer has posted (task results, reminders, alerts). */
-export function NotificationInbox() {
-  const colors = useThemeColors();
-  const [items, setItems] = useState<YuNotification[]>([]);
-  const [loading, setLoading] = useState(true);
+/** What the paired computer has posted: task results, reminders, alerts. */
+export function useInbox() {
+  const [items, setItems] = useState<YuNotification[] | null>(null);
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
     try {
-      const resp = await getNotifications();
-      setItems(resp.notifications);
+      setItems((await getNotifications()).notifications);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load notifications.');
-    } finally {
-      setLoading(false);
     }
   }, []);
-
   useEffect(() => {
     load();
   }, [load]);
 
   const markAllRead = async () => {
     await markAllNotificationsRead();
-    setItems((prev) => prev.map((n) => ({ ...n, state: 'read' })));
+    setItems((all) => all!.map((n) => ({ ...n, state: 'read' })));
   };
 
-  if (loading) {
-    return <ActivityIndicator className="mt-8" size="small" color={colors.primary[600]} />;
-  }
+  return { items, error, load, markAllRead, unread: !!items?.some((n) => n.state === 'unread') };
+}
 
-  if (error) {
-    return (
-      <Pressable onPress={load} className="mt-8 items-center">
-        <Text className="text-sm text-ink-tertiary dark:text-dark-ink-tertiary">{error}</Text>
-        <Text className="mt-2 text-sm font-semibold text-primary-600">Retry</Text>
-      </Pressable>
-    );
-  }
+export function NotificationInbox({ inbox: { items, error, load } }: { inbox: ReturnType<typeof useInbox> }) {
+  const colors = useThemeColors();
+  if (!items) return error ? <LoadError subject="notifications" message={error} onRetry={load} /> : <BoneRows />;
+  if (!items.length) return <Empty icon="notifications">No notifications</Empty>;
 
-  const unread = items.filter((n) => n.state === 'unread').length;
-
-  return (
-    <View>
-      <View className="mb-2.5 ml-1 flex-row items-center justify-between">
-        <Text className="text-xs font-semibold uppercase tracking-widest text-ink-tertiary dark:text-dark-ink-tertiary">
-          From your computer
-        </Text>
-        {unread > 0 ? (
-          <Pressable onPress={markAllRead} hitSlop={8} accessibilityRole="button">
-            <Text className="text-xs font-semibold text-primary-600">Mark all read</Text>
-          </Pressable>
-        ) : null}
-      </View>
-      <View className="overflow-hidden rounded-2xl border border-border-subtle dark:border-dark-border-subtle bg-surface-raised dark:bg-dark-surface-raised">
-        {items.length === 0 ? (
-          <Text className="p-4 text-sm text-ink-tertiary dark:text-dark-ink-tertiary">
-            No notifications yet.
+  return items.map((n, index) => (
+    <ReAnimated.View key={n.id} entering={rise(index)}>
+      {index > 0 && <Hairline />}
+      <View className="px-gutter py-3.5">
+        {n.state === 'unread' && (
+          <ReAnimated.View
+            exiting={shrink}
+            style={{ position: 'absolute', left: 10, top: 20, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.primary[500] }}
+          />
+        )}
+        <View className="flex-row items-center gap-1.5">
+          {n.severity === 'error' && <Icon name="error" size={18} color={colors.status.error} />}
+          {n.severity === 'warning' && <Icon name="warning" size={18} color={colors.status.warning} />}
+          <Text className="min-w-0 flex-1 text-[16px] font-semibold tracking-[-0.01em] text-ink-primary dark:text-dark-ink-primary" numberOfLines={2}>
+            {n.title || n.body}
           </Text>
-        ) : (
-          items.map((n, i) => (
-            <View
-              key={n.id}
-              className={`flex-row gap-3 p-4 ${i > 0 ? 'border-t border-border-subtle dark:border-dark-border-subtle' : ''}`}
-            >
-              <Icon
-                name={n.severity === 'error' ? 'error' : n.severity === 'warning' ? 'warning' : 'notifications'}
-                size={20}
-                color={n.state === 'unread' ? colors.primary[600] : colors.ink.muted}
-              />
-              <View className="flex-1">
-                {n.title ? (
-                  <Text className="text-sm font-semibold text-ink-primary dark:text-dark-ink-primary">{n.title}</Text>
-                ) : null}
-                <Text className="text-sm text-ink-secondary dark:text-dark-ink-secondary">{n.body}</Text>
-                <Text className="mt-1 text-xs text-ink-muted dark:text-dark-ink-muted">
-                  {new Date(n.created_at_ms).toLocaleString()}
-                </Text>
-              </View>
-            </View>
-          ))
+          <Text className="ml-2 text-[13px] text-ink-tertiary dark:text-dark-ink-tertiary">{when(new Date(n.created_at_ms))}</Text>
+        </View>
+        {!!n.title && (
+          <Text className="mt-0.5 text-[14.5px] leading-[20px] text-ink-secondary dark:text-dark-ink-secondary">{n.body}</Text>
         )}
       </View>
-    </View>
-  );
+    </ReAnimated.View>
+  ));
 }

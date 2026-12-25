@@ -123,7 +123,7 @@ export function Agenda({
                 {rows.map((row) => (
                   <View key={'item' in row ? row.item.key : row.kind} style={{ height: HEIGHT[row.kind], flexDirection: 'row', alignItems: 'center' }}>
                     {(row.kind === 'event' || row.kind === 'allDay') && (
-                      <EventBlock item={row.item} lines={row.kind === 'event' ? 2 : 1} style={{ flex: 1, alignSelf: 'stretch' }} />
+                      <EventBlock item={row.item} lines={row.kind === 'event' ? 2 : 1} style={{ flex: 1, alignSelf: 'stretch', minHeight: 34 }} />
                     )}
                     {row.kind === 'todo' && <TodoLine item={row.item} />}
                     {row.kind === 'now' && (

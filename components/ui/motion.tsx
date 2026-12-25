@@ -475,32 +475,6 @@ export function Tick({ on = true, size, color, delay = 0 }: { on?: boolean; size
   );
 }
 
-/** The round box of a to-do: fills with colour and draws its tick. */
-export function CheckCircle({ checked, size = 22, tint }: { checked: boolean; size?: number; tint: string }) {
-  const colors = useThemeColors();
-  const fill = useSharedValue(checked ? 1 : 0);
-  useEffect(() => {
-    fill.value = checked ? withSpring(1, SPRING.pop) : withTiming(0, { duration: DURATION.fast });
-  }, [checked, fill]);
-  const disc = useAnimatedStyle(() => ({ opacity: Math.min(1, fill.value * 2), transform: [{ scale: fill.value }] }));
-  return (
-    <View
-      style={{
-        width: size,
-        height: size,
-        borderRadius: size / 2,
-        borderWidth: 1.6,
-        borderColor: checked ? tint : colors.ink.muted,
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
-    >
-      <ReAnimated.View style={[StyleSheet.absoluteFill, { margin: -1.6, borderRadius: size, backgroundColor: tint }, disc]} />
-      <Tick on={checked} size={size * 0.78} color={colors.ink.inverse} delay={60} />
-    </View>
-  );
-}
-
 /** Progress from 0 to 1 as a ring. */
 export function Ring({ progress, size, color, width = 2.5 }: { progress: number; size: number; color: string; width?: number }) {
   const colors = useThemeColors();

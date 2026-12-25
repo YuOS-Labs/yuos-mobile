@@ -100,7 +100,7 @@ export const EventBlock = memo(function EventBlock({
       {!item.allDay && (
         <View style={{ width: 3, borderRadius: 3, marginVertical: small ? 3 : 7, marginLeft: small ? 3 : 7, backgroundColor: item.color }} />
       )}
-      <View style={{ flex: 1, justifyContent: lines === 1 ? 'center' : 'flex-start', paddingHorizontal: small ? 4 : 10, paddingVertical: small ? 2 : 7 }}>
+      <View style={{ flex: 1, justifyContent: lines === 1 ? 'center' : 'flex-start', paddingHorizontal: small ? 4 : 10, paddingVertical: lines === 1 ? 0 : small ? 2 : 7 }}>
         <Text
           numberOfLines={small && lines > 2 ? 2 : 1}
           style={{

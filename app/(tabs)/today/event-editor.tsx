@@ -1,13 +1,14 @@
 /** One event. Everything about it can be changed where it stands. */
 import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Linking, Platform, ScrollView, Switch, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 import { router, useLocalSearchParams } from 'expo-router';
+import { BarButton, TOP_BAR } from '../../../components/layout/Page';
 import { Icon, type IconName } from '../../../components/ui/Icon';
 import { Tap } from '../../../components/ui/motion';
 import { Hairline, IconButton } from '../../../components/ui/quiet';
-import { Sheet, SheetField, SheetRow } from '../../../components/ui/Sheet';
+import { Sheet, SheetField, SheetRow, useKept } from '../../../components/ui/Sheet';
 import { Dot, showError } from '../../../components/calendar/Blocks';
 import { NOW } from '../../../components/calendar/look';
 import { Reminders, sayReminders } from '../../../components/calendar/Reminders';
@@ -70,12 +71,14 @@ function Said({ children, empty }: { children: string; empty?: boolean }) {
 
 export default function EventScreen() {
   const colors = useThemeColors();
+  const insets = useSafeAreaInsets();
   const { id, occurrence = '', start } = useLocalSearchParams<{ id?: string; occurrence?: string; start?: string }>();
   const { lists, workspaces, saveEvent, deleteEvent, link } = useCalendarStore();
   const [before, setBefore] = useState(() =>
     useCalendarStore.getState().events.find((event) => event.id === id && (event.occurrence ?? '') === occurrence));
   const [event, setEvent] = useState<CalendarEvent | undefined>(() => before ?? (id ? undefined : draft(start ?? new Date().toISOString())));
   const [panel, setPanel] = useState<Panel | null>(null);
+  const shown = useKept(panel);
   const [guests, setGuests] = useState('');
   const [mail, setMail] = useState(true);
   const [reply, setReply] = useState<Reply>('accepted');
@@ -93,7 +96,7 @@ export default function EventScreen() {
     });
   }, []);
 
-  if (!event) return <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" />;
+  if (!event) return <View className="flex-1 bg-surface-page dark:bg-dark-surface-page" />;
 
   const list = lists.find((one) => one.id === event.calendar);
   const item = eventItem(event, lists);
@@ -167,16 +170,16 @@ export default function EventScreen() {
     .map((scope) => <SheetRow key={scope} label={SCOPES[scope]} onPress={() => pick(scope)} />);
 
   return (
-    <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top', 'left', 'right']}>
+    <View className="flex-1 bg-surface-page dark:bg-dark-surface-page" style={{ paddingTop: insets.top }}>
       <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View className="h-12 w-full max-w-column flex-row items-center gap-1 self-center px-gutter">
-          <IconButton icon="close" label="Close" onPress={() => router.back()} />
+        <View className="w-full max-w-column flex-row items-center self-center" style={{ height: TOP_BAR, paddingHorizontal: 16 }}>
+          <BarButton icon="close" label="Close" onPress={() => router.back()} />
           <View className="flex-1" />
-          {before && !changed && <IconButton icon="more_horiz" label="More" onPress={() => setPanel('more')} />}
+          {before && !changed && <BarButton icon="more_horiz" label="More" onPress={() => setPanel('more')} />}
           {changed && !fixed && (
             <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)}>
-              <Tap onPress={() => save()} disabled={busy} className="h-9 justify-center rounded-full px-4" style={{ backgroundColor: colors.glass.solid, opacity: busy ? 0.5 : 1 }}>
-                <Text className="text-[14.5px] font-semibold" style={{ color: colors.ink.inverse }}>{busy ? 'Saving…' : before ? 'Save' : 'Add'}</Text>
+              <Tap onPress={() => save()} disabled={busy} className="h-[42px] justify-center rounded-full px-5" style={{ backgroundColor: colors.glass.solid, opacity: busy ? 0.5 : 1 }}>
+                <Text className="text-[15px] font-semibold" style={{ color: colors.ink.inverse }}>{busy ? 'Saving…' : before ? 'Save' : 'Add'}</Text>
               </Tap>
             </Animated.View>
           )}
@@ -290,16 +293,16 @@ export default function EventScreen() {
       </KeyboardAvoidingView>
 
       <Sheet open={!!panel} onClose={() => setPanel(null)}>
-        {panel === 'more' && (
+        {shown === 'more' && (
           <>
             <SheetRow icon="sticky_note_2" label="Meeting note" onPress={openNote} />
             {!fixed && <SheetRow icon="delete" label="Delete" destructive onPress={() => remove()} />}
           </>
         )}
-        {panel === 'save' && scopes(save, 'repeat' in changes ? 'this' : undefined)}
-        {panel === 'delete' && scopes(remove)}
-        {panel === 'reply' && scopes((scope) => answer(reply, scope), 'following')}
-        {panel === 'calendar' && (
+        {shown === 'save' && scopes(save, 'repeat' in changes ? 'this' : undefined)}
+        {shown === 'delete' && scopes(remove)}
+        {shown === 'reply' && scopes((scope) => answer(reply, scope), 'following')}
+        {shown === 'calendar' && (
           <>
             {lists.filter((one) => one.writable && (!before?.series || one === list)).map((one) => (
               <SheetRow key={one.id} leading={<Dot color={one.color} />} label={one.name} selected={one.id === event.calendar} onPress={() => change({ calendar: one.id })} />
@@ -320,7 +323,7 @@ export default function EventScreen() {
             </ScrollView>
           </>
         )}
-        {panel === 'repeat' && ['', ...new Set([...(event.repeat ? [event.repeat] : []), ...usualRules(item.first)])].map((rule) => (
+        {shown === 'repeat' && ['', ...new Set([...(event.repeat ? [event.repeat] : []), ...usualRules(item.first)])].map((rule) => (
           <SheetRow
             key={rule}
             label={rule ? sayRule(rule, item.first) : 'Never'}
@@ -329,8 +332,8 @@ export default function EventScreen() {
             onPress={() => { change({ repeat: rule }); setPanel(null); }}
           />
         ))}
-        {panel === 'reminder' && <Reminders chosen={event.reminders ?? []} whole={whole} onChange={(reminders) => change({ reminders })} />}
-        {panel === 'workspace' && (
+        {shown === 'reminder' && <Reminders chosen={event.reminders ?? []} whole={whole} onChange={(reminders) => change({ reminders })} />}
+        {shown === 'workspace' && (
           <>
             {workspaces.map((one) => {
               const linked = one.events.includes(event.id);
@@ -341,6 +344,6 @@ export default function EventScreen() {
           </>
         )}
       </Sheet>
-    </SafeAreaView>
+    </View>
   );
 }

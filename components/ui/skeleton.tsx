@@ -53,7 +53,8 @@ export function Shimmer({ children }: { children: ReactNode }) {
 
 /** One line of what a `Shimmer` stands in for. */
 export function Bone({ width, height = 14, radius = 7 }: { width: number | `${number}%`; height?: number; radius?: number }) {
-  return <View style={{ width, height, borderRadius: radius, backgroundColor: '#000' }} />;
+  const { surface } = useThemeColors();
+  return <View style={{ width, height, borderRadius: radius, backgroundColor: surface.muted }} />;
 }
 
 /** A list on its way. */

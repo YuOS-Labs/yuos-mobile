@@ -10,7 +10,7 @@ import { Empty, Hairline, IconButton } from '../../../components/ui/quiet';
 import { BoneRows } from '../../../components/ui/skeleton';
 import { BarGroup, Page } from '../../../components/layout/Page';
 import { useOpenPage } from '../../../components/layout/SplitView';
-import { TodayLoadError } from '../../../components/today';
+import { LoadError } from '../../../components/ui/LoadError';
 import { NoteSheet } from '../../../components/notes/NoteSheet';
 import { Sheet, SheetField, SheetRow, useKept } from '../../../components/ui/Sheet';
 import { useGold } from '../../../components/notes/gold';
@@ -284,7 +284,7 @@ export function NotesHome() {
           />
         </Collapse>
         {!version
-          ? failed ? <TodayLoadError subject="your notes" onRetry={pull} /> : <BoneRows />
+          ? failed ? <LoadError subject="your notes" onRetry={pull} /> : <BoneRows />
           : !rows.length && <Empty icon={results ? 'search' : 'sticky_note_2'}>{results ? 'No results' : 'No notes'}</Empty>}
       </Page>
 

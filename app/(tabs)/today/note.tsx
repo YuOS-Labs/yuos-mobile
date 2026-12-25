@@ -3,17 +3,23 @@
  * the computer shortly after typing, and changes made there appear here.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, KeyboardAvoidingView, Linking, Platform, Pressable, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { AppState, KeyboardAvoidingView, Linking, Platform, Text, View } from 'react-native';
+import ReAnimated, { FadeIn, FadeOut, useAnimatedStyle, withTiming } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useColorScheme } from 'nativewind';
+import { BarButton, TOP_BAR } from '../../../components/layout/Page';
+import { Glass } from '../../../components/ui/Glass';
 import { Icon } from '../../../components/ui/Icon';
-import { IconButton } from '../../../components/ui/quiet';
+import { Tap } from '../../../components/ui/motion';
+import { useKept } from '../../../components/ui/Sheet';
+import { Bone, Shimmer } from '../../../components/ui/skeleton';
 import { FormatBar } from '../../../components/notes/FormatBar';
 import { NoteSheet, type NotePanel } from '../../../components/notes/NoteSheet';
 import { NoteWebView } from '../../../components/notes/NoteWebView';
 import { useGold } from '../../../components/notes/gold';
 import type { EditorEvent, EditorHandle, EditorMessage, EditorState } from '../../../components/notes/editorMessages';
+import { DURATION } from '../../../constants/motion';
 import { useNotesSync } from '../../../hooks/useNotesSync';
 import { useThemeColors } from '../../../hooks/useThemeColors';
 import { useWide } from '../../../hooks/useWide';
@@ -28,6 +34,7 @@ export default function NoteScreen() {
   const colors = useThemeColors();
   const gold = useGold();
   const wide = useWide();
+  const insets = useSafeAreaInsets();
   const { colorScheme } = useColorScheme();
   const theme = colorScheme === 'dark' ? 'dark' : 'light';
   const showToast = useToastStore((s) => s.show);
@@ -36,9 +43,12 @@ export default function NoteScreen() {
   const open = useRef<{ id: string; text: string | null; typed: boolean }>({ id: params.id, text: null, typed: false });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [id, setId] = useState(params.id);
+  /** Asked for right away: the editor takes a moment to start. */
+  const [first] = useState(() => useNoteStore.getState().open(params.id));
   const [state, setState] = useState<EditorState | null>(null);
   const [editing, setEditing] = useState(false);
   const [panel, setPanel] = useState<NotePanel | null>(null);
+  const shown = useKept(panel);
   const note = useNoteStore((s) => s.notes.find((n) => n.id === id));
   const workspaces = useNoteStore((s) => s.workspaces);
   const linked = workspaces.filter((w) => w.notes.includes(id)).map((w) => w.name).join(', ');
@@ -62,9 +72,9 @@ export default function NoteScreen() {
     showToast('This note was also edited on your computer. Both versions are kept.');
   }, [showToast]);
 
-  const load = useCallback(async (keep: boolean) => {
+  const load = useCallback(async (keep: boolean, reading = useNoteStore.getState().open(open.current.id)) => {
     const target = open.current;
-    const current = await useNoteStore.getState().open(target.id);
+    const current = await reading;
     if (target.typed) return;
     target.text = current.content;
     send({
@@ -107,7 +117,7 @@ export default function NoteScreen() {
     switch (event.type) {
       case 'ready':
         send({ type: 'theme', value: theme });
-        load(false).catch(fail);
+        load(false, first).catch(fail);
         break;
       case 'change':
         open.current.text = event.value;
@@ -136,34 +146,51 @@ export default function NoteScreen() {
     }
   };
 
+  const drawn = !!state;
+  const text = useAnimatedStyle(() => ({ opacity: withTiming(drawn ? 1 : 0, { duration: DURATION.base }) }), [drawn]);
+
   const back = () => (router.canGoBack() ? router.back() : router.replace('/(tabs)/today/notes'));
 
   return (
-    <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page">
-      <View className="flex-row items-center gap-1 px-gutter pb-1.5 pt-0.5">
-        {!wide && <IconButton icon="arrow_back" onPress={back} label="Go back" />}
+    <View className="flex-1 bg-surface-page dark:bg-dark-surface-page" style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}>
+      <View className="flex-row items-center" style={{ height: TOP_BAR, paddingHorizontal: 16, gap: 8 }}>
+        {!wide && <BarButton icon="chevron_left" size={28} label="Back" onPress={back} />}
         <View className="flex-1" />
         {note && !note.deleted && (
-          <Pressable
-            onPress={() => setPanel('workspace')}
-            className="h-9 max-w-[60%] flex-row items-center gap-1.5 rounded-full px-2.5 active:opacity-50"
-            style={linked ? { backgroundColor: gold.soft } : undefined}
-            accessibilityRole="button"
-            accessibilityLabel={linked ? `Workspace: ${linked}` : 'Workspace'}
-          >
-            <Icon name="stacks" size={21} color={linked ? gold.ink : colors.ink.secondary} />
-            {!!linked && (
-              <Text className="shrink text-[13px] font-medium" style={{ color: gold.ink }} numberOfLines={1}>{linked}</Text>
-            )}
-          </Pressable>
+          <Tap onPress={() => setPanel('workspace')} style={{ maxWidth: '60%' }} accessibilityLabel={linked ? `Workspace: ${linked}` : 'Workspace'}>
+            <Glass
+              radius={21}
+              interactive
+              style={{ height: 42, minWidth: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: linked ? 14 : 0 }}
+            >
+              <Icon name="stacks" size={21} color={linked ? gold.ink : colors.ink.primary} />
+              {!!linked && (
+                <Text className="shrink text-[14px] font-semibold" style={{ color: gold.ink }} numberOfLines={1}>{linked}</Text>
+              )}
+            </Glass>
+          </Tap>
         )}
-        {note && <IconButton icon="more_horiz" label="More" onPress={() => setPanel('actions')} />}
+        {note && <BarButton icon="more_horiz" label="More" onPress={() => setPanel('actions')} />}
       </View>
       <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <NoteWebView ref={editor} onEvent={onEvent} />
+        <ReAnimated.View style={[{ flex: 1 }, text]}>
+          <NoteWebView ref={editor} onEvent={onEvent} />
+        </ReAnimated.View>
+        {!drawn && !params.fresh && (
+          <ReAnimated.View entering={FadeIn.delay(350)} exiting={FadeOut.duration(DURATION.fast)} style={{ position: 'absolute', left: 26, right: 26, top: 12 }}>
+            <Shimmer>
+              <View style={{ gap: 15 }}>
+                <Bone width="44%" height={22} />
+                <Bone width="88%" />
+                <Bone width="70%" />
+                <Bone width="78%" />
+              </View>
+            </Shimmer>
+          </ReAnimated.View>
+        )}
         {state && <FormatBar visible={editing} state={state} send={send} />}
       </KeyboardAvoidingView>
-      <NoteSheet note={(panel && note) || null} initial={panel ?? 'actions'} onClose={() => setPanel(null)} onDeleted={back} />
-    </SafeAreaView>
+      <NoteSheet note={(panel && note) || null} initial={shown ?? 'actions'} onClose={() => setPanel(null)} onDeleted={back} />
+    </View>
   );
 }

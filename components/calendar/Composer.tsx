@@ -200,7 +200,7 @@ export function Composer({ bottom }: { bottom: number }) {
               returnKeyType="send"
               placeholder="Ask Yu, or say what to add"
               placeholderTextColor={colors.ink.tertiary}
-              className="flex-1 text-[15.5px] text-ink-primary dark:text-dark-ink-primary"
+              className="flex-1 self-stretch text-[15.5px] text-ink-primary dark:text-dark-ink-primary"
               accessibilityLabel="Ask Yu, or say what to add"
             />
             {(!!text.trim() || thinking) && (

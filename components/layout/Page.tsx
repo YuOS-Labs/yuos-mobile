@@ -158,7 +158,7 @@ export function Page<Row>({
     refreshControl: onRefresh && (
       <RefreshControl refreshing={refreshing} onRefresh={pull} tintColor={colors.ink.tertiary} progressViewOffset={insets.top + under - 14} />
     ),
-    contentContainerStyle: { paddingTop: insets.top + under, paddingBottom: clearance + 16 },
+    contentContainerStyle: { paddingTop: insets.top + under, paddingBottom: clearance + (footer ? 78 : 16) },
   } as const;
   const content = (
     <View className="w-full max-w-column self-center">

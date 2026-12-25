@@ -6,7 +6,8 @@ import { EventBlock, TodoLine } from '../../../components/calendar/Blocks';
 import { NOW, useItems } from '../../../components/calendar/look';
 import { useNow } from '../../../components/calendar/TimeGrid';
 import { Page } from '../../../components/layout/Page';
-import { DayLine, TodayLoadError } from '../../../components/today';
+import { DayLine } from '../../../components/today/DayLine';
+import { LoadError } from '../../../components/ui/LoadError';
 import type { IconName } from '../../../components/ui/Icon';
 import { Appear, MOVE, Tap, Ticker, rise, shrink } from '../../../components/ui/motion';
 import { ListRow, RowGroup } from '../../../components/ui/quiet';
@@ -92,7 +93,7 @@ function TodayHome() {
           </View>
         </Shimmer>
       ) : error ? (
-        <TodayLoadError subject="your calendar" onRetry={refresh} retrying={isRefreshing} />
+        <LoadError subject="your calendar" onRetry={refresh} retrying={isRefreshing} />
       ) : (
         <View style={{ paddingHorizontal: 26, paddingTop: 10 }}>
           <Tap
