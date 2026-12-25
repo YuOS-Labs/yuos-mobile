@@ -266,7 +266,7 @@ const letters = (text: string) => [...text].reduce((sum, letter) => sum + (lette
 
 function Table({ rows, s }: { rows: Node[]; s: Styles }) {
   const widths = rows[0].children.map((_, c) =>
-    Math.min(220, Math.max(64, ...rows.map((row) => letters(plain(row.children[c].children)) * 8 + 20))),
+    Math.min(220, Math.max(64, ...rows.map((row) => letters(plain(row.children[c].children)) * 8 + 30))),
   );
   return (
     <ScrollView
@@ -288,7 +288,7 @@ function Table({ rows, s }: { rows: Node[]; s: Styles }) {
                   s.cell,
                   r === 0 && s.strong,
                   {
-                    flexBasis: widths[c],
+                    width: widths[c],
                     flexGrow: widths[c],
                     paddingVertical: 9,
                     paddingRight: c < widths.length - 1 ? 16 : 0,
@@ -355,16 +355,17 @@ function Picture({ uri, alt }: { uri: string; alt: string }) {
   }, [uri, allowed]);
   if (!size) return null;
   return (
-    <Image
-      source={{ uri }}
-      style={{ width: size.width, maxWidth: '100%', aspectRatio: size.width / size.height, borderRadius: 14 }}
-      contentFit="contain"
-      cachePolicy="memory-disk"
-      recyclingKey={uri}
-      transition={150}
-      accessible={!!alt}
-      accessibilityLabel={alt || undefined}
-    />
+    <View style={{ maxWidth: size.width }}>
+      <Image
+        source={{ uri }}
+        style={{ width: '100%', aspectRatio: size.width / size.height, borderRadius: 14 }}
+        cachePolicy="memory-disk"
+        recyclingKey={uri}
+        transition={150}
+        accessible={!!alt}
+        accessibilityLabel={alt || undefined}
+      />
+    </View>
   );
 }
 
