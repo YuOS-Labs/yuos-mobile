@@ -1,23 +1,30 @@
-import { Pressable, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ComputerList } from '../../components/ComputerList';
-import { ScreenHeader } from '../../components/ui/quiet';
+import { Button } from '../../components/ui/button';
+import { Edge } from '../../components/ui/Glass';
 import { useAuthStore } from '../../stores/authStore';
 
 export default function ComputersScreen() {
+  const insets = useSafeAreaInsets();
   const email = useAuthStore((s) => s.account?.email);
   const signOut = useAuthStore((s) => s.signOut);
   return (
-    <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page">
-      <ComputerList header={(add) => <ScreenHeader title="Computers" actions={add} />} />
-      <View className="flex-row items-center justify-between border-t border-glass-hairline px-gutter py-3 dark:border-dark-glass-hairline">
-        <Text className="flex-1 text-[13px] text-ink-tertiary dark:text-dark-ink-tertiary" numberOfLines={1}>
-          {email}
-        </Text>
-        <Pressable onPress={signOut} hitSlop={8} className="active:opacity-50" accessibilityRole="button">
-          <Text className="text-[13px] font-medium text-ink-secondary dark:text-dark-ink-secondary">Sign out</Text>
-        </Pressable>
-      </View>
-    </SafeAreaView>
+    <ComputerList
+      footer={
+        <>
+          <Edge side="bottom" height={insets.bottom + 100} />
+          <View
+            className="w-full max-w-column flex-row items-center gap-4 self-center px-gutter"
+            style={{ position: 'absolute', bottom: insets.bottom + 10 }}
+          >
+            <Text className="flex-1 text-[15px] text-ink-tertiary dark:text-dark-ink-tertiary" numberOfLines={1}>
+              {email}
+            </Text>
+            <Button variant="secondary" size="sm" onPress={signOut}>Sign out</Button>
+          </View>
+        </>
+      }
+    />
   );
 }

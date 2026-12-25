@@ -20,6 +20,10 @@ export async function detectBiometricLabel(): Promise<BiometricLabel> {
   return 'Biometric Lock';
 }
 
+/** What the page that guards the app is called on this phone. */
+export const securityTitle = (label: BiometricLabel) =>
+  label === 'Biometric Lock' ? 'App Lock' : `${label} & Passcode`;
+
 /**
  * React hook that resolves the device's biometric label once on mount.
  * Returns 'Face ID', 'Touch ID', or 'Biometric Lock' (fallback).

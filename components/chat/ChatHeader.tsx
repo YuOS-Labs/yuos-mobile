@@ -66,6 +66,7 @@ export function ChatHeader({
             <Glass radius={21} style={{ flex: 1 }}>
               <ReAnimated.View
                 pointerEvents={searching ? 'none' : 'auto'}
+                accessibilityElementsHidden={searching}
                 style={[{ position: 'absolute', right: 0, top: 0, width: CLOSED, height: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 }, buttons]}
               >
                 {options ?? <IconButton icon="search" label="Search messages" onPress={() => onQuery('')} />}
@@ -73,6 +74,7 @@ export function ChatHeader({
               </ReAnimated.View>
               <ReAnimated.View
                 pointerEvents={searching ? 'auto' : 'none'}
+                accessibilityElementsHidden={!searching}
                 style={[StyleSheet.absoluteFill, { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 14, paddingRight: 4, overflow: 'hidden' }, search]}
               >
                 <Icon name="search" size={20} color={colors.ink.tertiary} />

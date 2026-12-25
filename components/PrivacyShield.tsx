@@ -1,52 +1,27 @@
-import { View } from 'react-native';
-import { Icon, type IconName } from './ui/Icon';
-import { useLockStore } from '../stores/lockStore';
+import { StyleSheet } from 'react-native';
+import ReAnimated, { FadeOut } from 'react-native-reanimated';
+import { DURATION } from '../constants/motion';
 import { useThemeColors } from '../hooks/useThemeColors';
+import { useLockStore } from '../stores/lockStore';
+import { YuMark } from './ui/YuMark';
 
 /**
- * Lightweight overlay rendered when the app is `inactive` or `background`
- * AND biometric lock is enabled. Its job is to occlude protected content
- * during the App Switcher screenshot — distinct from the real lock screen
- * (which gates re-entry on `active`).
+ * Hides the app from the App Switcher while biometric lock is on. It must be
+ * there at once: the system takes its picture as the app leaves the front.
  */
 export default function PrivacyShield() {
-  const showPrivacyShield = useLockStore((s) => s.showPrivacyShield);
-  const status = useLockStore((s) => s.status);
+  const shown = useLockStore((s) => s.showPrivacyShield && s.status !== 'locked' && s.status !== 'unlocking');
   const colors = useThemeColors();
-
-  // Don't double-render the shield when the lock screen is already up.
-  if (!showPrivacyShield) return null;
-  if (status === 'locked' || status === 'unlocking') return null;
-
+  if (!shown) return null;
   return (
-    <View
+    <ReAnimated.View
+      exiting={FadeOut.duration(DURATION.fast)}
       pointerEvents="none"
-      style={{
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        backgroundColor: colors.surface.page,
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 9998,
-      }}
+      style={[StyleSheet.absoluteFill, { zIndex: 9998, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface.page }]}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      <View
-        style={{
-          width: 88,
-          height: 88,
-          borderRadius: 22,
-          backgroundColor: '#005CFE',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <Icon name="lock" size={48} color="#FFFFFF" />
-      </View>
-    </View>
+      <YuMark size={72} />
+    </ReAnimated.View>
   );
 }

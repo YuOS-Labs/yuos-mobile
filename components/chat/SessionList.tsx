@@ -159,7 +159,6 @@ export const SessionList = memo(function SessionList({ visible, creating, onCrea
         <View className="px-[14px] pb-3">
           <UnderlineField
             autoFocus
-            focused
             value={name}
             onChangeText={setName}
             maxLength={80}

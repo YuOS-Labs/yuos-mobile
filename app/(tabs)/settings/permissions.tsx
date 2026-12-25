@@ -1,31 +1,30 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AppState, Linking, ScrollView, Text } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { AppState, Linking, Text, View } from 'react-native';
 import { Camera } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import * as Notifications from 'expo-notifications';
-import { BackHeader, ListRow, Pill, RowGroup } from '../../../components/ui/quiet';
-import { useWide } from '../../../hooks/useWide';
+import { Page } from '../../../components/layout/Page';
+import type { IconName } from '../../../components/ui/Icon';
+import { Swap, Tick } from '../../../components/ui/motion';
+import { ListRow, RowGroup } from '../../../components/ui/quiet';
+import { useThemeColors } from '../../../hooks/useThemeColors';
 
-interface PermissionResult {
+interface Permission {
   granted: boolean;
   canAskAgain: boolean;
 }
 
 const PERMISSIONS: {
   key: string;
-  icon: 'photo_camera' | 'photo_library' | 'notifications';
+  icon: IconName;
   title: string;
-  subtitle: string;
-  get: () => Promise<PermissionResult>;
-  request: () => Promise<PermissionResult>;
+  get: () => Promise<Permission>;
+  request: () => Promise<Permission>;
 }[] = [
   {
     key: 'camera',
     icon: 'photo_camera',
     title: 'Camera',
-    subtitle: 'Scan the pairing QR code and take photos to send',
     get: Camera.getCameraPermissionsAsync,
     request: Camera.requestCameraPermissionsAsync,
   },
@@ -33,7 +32,6 @@ const PERMISSIONS: {
     key: 'photos',
     icon: 'photo_library',
     title: 'Photos',
-    subtitle: 'Attach images to your messages',
     get: ImagePicker.getMediaLibraryPermissionsAsync,
     request: ImagePicker.requestMediaLibraryPermissionsAsync,
   },
@@ -41,15 +39,14 @@ const PERMISSIONS: {
     key: 'notifications',
     icon: 'notifications',
     title: 'Notifications',
-    subtitle: 'Show alerts from your computer',
     get: Notifications.getPermissionsAsync,
     request: Notifications.requestPermissionsAsync,
   },
 ];
 
 export default function PermissionsScreen() {
-  const wide = useWide();
-  const [status, setStatus] = useState<Record<string, PermissionResult>>({});
+  const colors = useThemeColors();
+  const [status, setStatus] = useState<Record<string, Permission>>({});
 
   const refresh = useCallback(async () => {
     const entries = await Promise.all(PERMISSIONS.map(async (p) => [p.key, await p.get()] as const));
@@ -58,49 +55,45 @@ export default function PermissionsScreen() {
 
   useEffect(() => {
     refresh();
+    // They can be changed in the phone's settings meanwhile.
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') refresh();
     });
     return () => sub.remove();
   }, [refresh]);
 
-  const handlePress = async (permission: (typeof PERMISSIONS)[number]) => {
-    const current = status[permission.key];
-    if (current && !current.granted && current.canAskAgain) {
-      await permission.request();
-      refresh();
-    } else {
-      Linking.openSettings();
-    }
+  const change = async ({ key, request }: (typeof PERMISSIONS)[number]) => {
+    if (status[key].granted || !status[key].canAskAgain) return Linking.openSettings();
+    await request();
+    refresh();
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page">
-      <BackHeader title="Permissions" onBack={wide ? undefined : () => router.back()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
-        <RowGroup>
-          {PERMISSIONS.map((permission) => {
-            const granted = status[permission.key]?.granted;
-            return (
-              <ListRow
-                key={permission.key}
-                icon={permission.icon}
-                title={permission.title}
-                subtitle={permission.subtitle}
-                onPress={() => handlePress(permission)}
-                right={
-                  <Pill tone={granted ? 'success' : 'neutral'}>
-                    {granted ? 'Allowed' : 'Not allowed'}
-                  </Pill>
-                }
-              />
-            );
-          })}
-        </RowGroup>
-        <Text className="mx-gutter mt-3 text-caption text-ink-tertiary dark:text-dark-ink-tertiary">
-          Tap a permission to allow it or open system settings.
-        </Text>
-      </ScrollView>
-    </SafeAreaView>
+    <Page title="Permissions" back="/(tabs)/settings">
+      <RowGroup>
+        {PERMISSIONS.map((permission) => {
+          const { key, icon, title } = permission;
+          return (
+            <ListRow
+              key={key}
+              icon={icon}
+              title={title}
+              onPress={status[key] && (() => change(permission))}
+              right={status[key] ? (
+                <Swap id={String(status[key].granted)}>
+                  {status[key].granted ? (
+                    <Tick size={22} color={colors.status.success} />
+                  ) : (
+                    <View className="rounded-full px-3 py-1.5" style={{ backgroundColor: colors.glass.brandSoft }}>
+                      <Text className="text-[13px] font-semibold" style={{ color: colors.glass.brandInk }}>Allow</Text>
+                    </View>
+                  )}
+                </Swap>
+              ) : null}
+            />
+          );
+        })}
+      </RowGroup>
+    </Page>
   );
 }

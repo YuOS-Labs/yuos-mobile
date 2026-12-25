@@ -27,14 +27,6 @@ module.exports = {
       },
       fontSize: {
         display: ['2.25rem', { lineHeight: '1.2', fontWeight: '700', letterSpacing: '-0.01em' }],
-        /**
-         * screen title — the big left-aligned name of a page.
-         * React Native only honours weights in 100 steps, so this is 800
-         * rather than the 750 the mockup used.
-         */
-        screen: ['31px', { lineHeight: '1.12', fontWeight: '800', letterSpacing: '-0.035em' }],
-        /** Compact title used in the chat toolbar and sub-page back headers. */
-        'screen-sm': ['22px', { lineHeight: '1.15', fontWeight: '700', letterSpacing: '-0.03em' }],
         /** Uppercase micro-label above a section. */
         label: ['10.5px', { lineHeight: '1.4', fontWeight: '600', letterSpacing: '0.12em' }],
         /** Primary text of a borderless list row. */

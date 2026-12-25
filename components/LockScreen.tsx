@@ -1,110 +1,46 @@
-import { useEffect, useRef } from 'react';
-import { View, Text, Pressable } from 'react-native';
-import { Icon, type IconName } from './ui/Icon';
-import { useLockStore } from '../stores/lockStore';
-import { useBiometricLabel } from '../lib/biometricLabel';
+import { StyleSheet, View } from 'react-native';
+import ReAnimated, { withTiming } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { DURATION, EASING } from '../constants/motion';
 import { requestBiometricUnlock } from '../hooks/useBiometricLock';
 import { useThemeColors } from '../hooks/useThemeColors';
+import { useBiometricLabel } from '../lib/biometricLabel';
+import { useLockStore } from '../stores/lockStore';
+import { Button } from './ui/button';
+import { YuMark } from './ui/YuMark';
 
-/**
- * Full-screen overlay shown while the app is locked. Dumb component — auth
- * orchestration lives in `useBiometricLock`.
- *
- * Three visual states:
- *  - locked: idle, "Unlock with Face ID" button.
- *  - unlocking: auth sheet is visible from iOS; we just hold the screen.
- *  - (unlocked / pending → not rendered.)
- */
+/** Gives way to the app behind it as if one walked through. */
+const open = () => {
+  'worklet';
+  const timing = { duration: DURATION.slow, easing: EASING.standard };
+  return {
+    initialValues: { opacity: 1, transform: [{ scale: 1 }] },
+    animations: { opacity: withTiming(0, timing), transform: [{ scale: withTiming(1.12, timing) }] },
+  };
+};
+
+/** Covers the app while it is locked. `useBiometricLock` does the asking. */
 export default function LockScreen() {
   const status = useLockStore((s) => s.status);
   const colors = useThemeColors();
+  const insets = useSafeAreaInsets();
   const label = useBiometricLabel();
-  // Track whether we've actually been on a 'locked' screen at least once;
-  // prevents the button from briefly showing during the initial 'unlocking'
-  // burst that happens immediately after status flips to 'locked'.
-  const seenLockedRef = useRef(false);
-
-  useEffect(() => {
-    if (status === 'locked') seenLockedRef.current = true;
-  }, [status]);
-
   if (status !== 'locked' && status !== 'unlocking') return null;
 
+  const unlocking = status === 'unlocking';
   return (
-    <View
-      pointerEvents="auto"
-      style={{
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        backgroundColor: colors.surface.page,
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 9999,
-      }}
+    <ReAnimated.View
+      exiting={open}
+      style={[StyleSheet.absoluteFill, { zIndex: 9999, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface.page }]}
       accessibilityRole="alert"
       accessibilityLabel="App locked"
     >
-      <View style={{ alignItems: 'center', paddingHorizontal: 32 }}>
-        <View
-          style={{
-            width: 88,
-            height: 88,
-            borderRadius: 22,
-            backgroundColor: '#005CFE',
-            alignItems: 'center',
-            justifyContent: 'center',
-            marginBottom: 24,
-          }}
-        >
-          <Icon name="lock" size={48} color="#FFFFFF" />
-        </View>
-        <Text
-          style={{
-            fontSize: 22,
-            fontWeight: '600',
-            color: colors.ink.primary,
-            marginBottom: 8,
-            textAlign: 'center',
-          }}
-        >
-          Yu is locked
-        </Text>
-        <Text
-          style={{
-            fontSize: 15,
-            color: colors.ink.muted,
-            textAlign: 'center',
-            marginBottom: 32,
-          }}
-        >
-          {status === 'unlocking'
-            ? `Authenticating with ${label}…`
-            : `Use ${label} to continue.`}
-        </Text>
-        <Pressable
-          onPress={() => {
-            if (status === 'unlocking') return;
-            requestBiometricUnlock().catch(() => {});
-          }}
-          disabled={status === 'unlocking'}
-          accessibilityRole="button"
-          accessibilityLabel={`Unlock with ${label}`}
-          style={({ pressed }) => ({
-            backgroundColor: '#005CFE',
-            paddingHorizontal: 28,
-            paddingVertical: 14,
-            borderRadius: 14,
-            opacity: status === 'unlocking' ? 0.6 : pressed ? 0.85 : 1,
-          })}
-        >
-          <Text style={{ color: '#FFFFFF', fontWeight: '600', fontSize: 16 }}>
-            {status === 'unlocking' ? 'Unlocking…' : `Unlock with ${label}`}
-          </Text>
-        </Pressable>
+      <YuMark size={72} thinking={unlocking} />
+      <View style={{ position: 'absolute', bottom: insets.bottom + 20, width: '100%', maxWidth: 400, paddingHorizontal: 26 }}>
+        <Button className="h-[52px]" loading={unlocking} onPress={() => requestBiometricUnlock().catch(() => {})}>
+          {`Unlock with ${label}`}
+        </Button>
       </View>
-    </View>
+    </ReAnimated.View>
   );
 }

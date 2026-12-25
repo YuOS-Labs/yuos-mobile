@@ -10,81 +10,9 @@ import { useThemeColors } from '../../hooks/useThemeColors';
 import { withAlpha } from '../../lib/color';
 
 /**
- * primitives.
- *
- * The design has no cards. A screen is a white page where hierarchy comes
- * from three things only: an uppercase section label, a hairline between
- * rows, and whitespace. Everything here exists so screens don't have to
- * re-derive those three rules.
- *
- * Content aligns to a single 26px gutter (`px-gutter`). The floating tab
- * pill and the chat composer use a 16px inset instead so their edges line
- * up with each other; that is the only intentional exception.
+ * What the content of a page is made of. There are no cards: hierarchy comes
+ * from a hairline between rows, whitespace, and one 26pt gutter (`px-gutter`).
  */
-
-/** The big left-aligned name of a screen. Pairs with `ScreenHeader`. */
-export function ScreenTitle({ children }: { children: React.ReactNode }) {
-  return (
-    <Text className="text-screen text-ink-primary dark:text-dark-ink-primary">
-      {children}
-    </Text>
-  );
-}
-
-/**
- * Top of a root screen: title on the left, bare icon buttons on the right.
- * No bottom border — the first hairline in the content does that job.
- */
-export function ScreenHeader({
-  title,
-  actions,
-  leading,
-  compact,
-}: {
-  title: string;
-  actions?: React.ReactNode;
-  leading?: React.ReactNode;
-  /** Chat uses a smaller inline title so the Live Talk key sits beside it. */
-  compact?: boolean;
-}) {
-  return (
-    <View
-      className={`flex-row px-gutter pb-3 ${compact ? 'items-center gap-2.5 pt-1.5' : 'items-end pt-1.5'}`}
-    >
-      {leading}
-      <View className="flex-1 min-w-0">
-        <Text
-          className={`${compact ? 'text-screen-sm' : 'text-screen'} text-ink-primary dark:text-dark-ink-primary`}
-        >
-          {title}
-        </Text>
-      </View>
-      {actions ? <View className="flex-row items-center gap-1">{actions}</View> : null}
-    </View>
-  );
-}
-
-/** Back header for a pushed screen. Title is inline, not a display size. */
-export function BackHeader({
-  title,
-  onBack,
-  actions,
-}: {
-  title: string;
-  /** Omitted when the list beside the page is the way back. */
-  onBack?: () => void;
-  actions?: React.ReactNode;
-}) {
-  return (
-    <View className="flex-row items-center gap-2 px-gutter pb-2.5 pt-0.5">
-      {onBack ? <IconButton icon="arrow_back" onPress={onBack} label="Go back" /> : null}
-      <Text className="flex-1 text-[17px] font-semibold tracking-[-0.02em] text-ink-primary dark:text-dark-ink-primary">
-        {title}
-      </Text>
-      {actions}
-    </View>
-  );
-}
 
 /**
  * A bare icon button. Deliberately has no border or fill — on a white page
@@ -176,6 +104,8 @@ export function ListRow({
   destructive,
   selected,
   strokeIcon,
+  onHold,
+  big,
 }: {
   /** Optional when `strokeIcon` supplies the leading slot instead. */
   icon?: IconName;
@@ -189,6 +119,9 @@ export function ListRow({
   selected?: boolean;
   /** Renders the leading slot from a custom node instead of an icon name. */
   strokeIcon?: React.ReactNode;
+  onHold?: () => void;
+  /** The row that leads its page: its icon in a square of its own, its title in bold. */
+  big?: boolean;
 }) {
   const colors = useThemeColors();
   const tint = destructive ? colors.status.error : (iconColor ?? colors.ink.secondary);
@@ -201,7 +134,10 @@ export function ListRow({
         Haptics.selectionAsync();
         onPress?.();
       }}
+      onLongPress={onHold}
       disabled={!onPress}
+      // A row that does nothing itself leaves the switch on it to be found by VoiceOver.
+      accessible={!!onPress}
       haptic="none"
       scaleTo={0.985}
       onPressIn={() => {
@@ -213,7 +149,7 @@ export function ListRow({
       accessibilityRole={onPress ? 'button' : undefined}
       accessibilityLabel={title}
       accessibilityState={selected === undefined ? undefined : { selected }}
-      className="min-h-[56px] flex-row items-center gap-3 px-gutter py-[13px]"
+      className={`min-h-[56px] flex-row items-center px-gutter py-[13px] ${big ? 'gap-4' : 'gap-3'}`}
     >
       <ReAnimated.View
         style={[
@@ -221,12 +157,18 @@ export function ListRow({
           highlight,
         ]}
       />
-      <View className="h-[26px] w-[26px] items-center justify-center">
+      <View
+        className={
+          big
+            ? 'h-[60px] w-[60px] items-center justify-center rounded-[20px] bg-surface-sunken dark:bg-dark-surface-muted'
+            : 'h-[26px] w-[26px] items-center justify-center'
+        }
+      >
         {strokeIcon ?? (icon ? <Icon name={icon} size={21} color={tint} /> : null)}
       </View>
       <View className="min-w-0 flex-1">
         <Text
-          className={`text-row ${destructive ? 'text-status-error' : 'text-ink-primary dark:text-dark-ink-primary'}`}
+          className={`${big ? 'text-[20px] font-bold' : 'text-row'} ${destructive ? 'text-status-error dark:text-dark-status-error' : 'text-ink-primary dark:text-dark-ink-primary'}`}
           numberOfLines={1}
         >
           {title}
@@ -253,12 +195,15 @@ export function ListRow({
  * Renders rows with a hairline between them — never above the first or
  * below the last, so a section never ends in a stray line.
  */
-export function RowGroup({ children, ...rest }: ViewProps) {
+export function RowGroup({ index = 0, children, ...rest }: ViewProps & {
+  /** Where its first row comes in the order things appear. */
+  index?: number;
+}) {
   const rows = Array.isArray(children) ? children.filter(Boolean) : [children];
   return (
     <View {...rest}>
       {rows.map((row, i) => (
-        <Appear key={i} index={i}>
+        <Appear key={i} index={index + i}>
           {i > 0 ? <Hairline /> : null}
           {row}
         </Appear>
@@ -284,25 +229,6 @@ export function Pill({ children, tone = 'neutral' }: {
       <Text className="text-[12px] font-semibold" style={{ color }}>
         {children}
       </Text>
-    </View>
-  );
-}
-
-/** Thin meter. Used for XP, connection progress and package tracking. */
-export function Meter({ value, tint }: { value: number; tint?: string }) {
-  const colors = useThemeColors();
-  return (
-    <View
-      className="h-1 overflow-hidden rounded-full"
-      style={{ backgroundColor: colors.glass.track }}
-    >
-      <View
-        className="h-full rounded-full"
-        style={{
-          width: `${Math.max(0, Math.min(1, value)) * 100}%`,
-          backgroundColor: tint ?? colors.primary[500],
-        }}
-      />
     </View>
   );
 }

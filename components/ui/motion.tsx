@@ -24,6 +24,7 @@ import ReAnimated, {
   useSharedValue,
   withDelay,
   withRepeat,
+  withSequence,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
@@ -32,7 +33,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { cssInterop } from 'nativewind';
 import { DURATION, EASING, SPRING } from '../../constants/motion';
-import { usePressAnimation, type HapticStyle } from '../../hooks/usePressAnimation';
+import { notify, usePressAnimation, type HapticStyle } from '../../hooks/usePressAnimation';
 import { useThemeColors } from '../../hooks/useThemeColors';
 import { Icon, type IconName } from './Icon';
 
@@ -256,13 +257,13 @@ export function useSpots<K extends string | number>(axis: 'x' | 'y' = 'x') {
   return { spots, measure };
 }
 
-/** Two or more choices on one track, with a thumb that slides to the chosen one. */
+/** A few icons on one track, with a thumb that slides to the chosen one. */
 export function Segmented<K extends string>({
   options,
   value,
   onChange,
 }: {
-  options: readonly { key: K; label: string; icon?: (color: string) => ReactNode }[];
+  options: readonly { key: K; label: string; icon: IconName }[];
   value: K;
   onChange: (key: K) => void;
 }) {
@@ -288,24 +289,21 @@ export function Segmented<K extends string>({
           thumb,
         ]}
       />
-      {options.map((option) => {
-        const selected = option.key === value;
-        const color = selected ? colors.ink.primary : colors.ink.tertiary;
-        return (
-          <Tap
-            key={option.key}
-            onLayout={measure(option.key)}
-            onPress={() => onChange(option.key)}
-            accessibilityRole="tab"
-            accessibilityState={{ selected }}
-            accessibilityLabel={option.label}
-            className="h-8 flex-1 flex-row items-center justify-center gap-1.5"
-          >
-            {option.icon?.(color)}
-            <Text style={{ fontSize: 13, fontWeight: selected ? '600' : '500', color }}>{option.label}</Text>
-          </Tap>
-        );
-      })}
+      {options.map(({ key, label, icon }) => (
+        <Tap
+          key={key}
+          onLayout={measure(key)}
+          onPress={() => onChange(key)}
+          hitSlop={{ top: 9, bottom: 9 }}
+          scaleTo={0.8}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: key === value }}
+          accessibilityLabel={label}
+          className="h-[32px] w-[42px] items-center justify-center"
+        >
+          <Icon name={icon} size={19} color={key === value ? colors.ink.primary : colors.ink.tertiary} />
+        </Tap>
+      ))}
     </View>
   );
 }
@@ -550,6 +548,21 @@ export function Grow({ initial, children }: { initial: number; children: ReactNo
       </View>
     </ReAnimated.View>
   );
+}
+
+/** A shake of the head: the style to wear, and the call that sets it off. */
+export function useShake() {
+  const x = useSharedValue(0);
+  const style = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }));
+  const shake = () => {
+    notify.error();
+    x.value = withSequence(
+      withTiming(-8, { duration: 45 }),
+      withRepeat(withTiming(8, { duration: 90 }), 3, true),
+      withSpring(0, SPRING.press),
+    );
+  };
+  return { style, shake };
 }
 
 /** Turns its content by `turn` degrees while `on`, for the arrow of something that opens. */

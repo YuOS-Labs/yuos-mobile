@@ -1,20 +1,52 @@
-import { KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Alert, Text } from 'react-native';
 import { router } from 'expo-router';
-import { BackHeader } from '../../../components/ui/quiet';
-import { SignInForm } from '../../../components/SignInForm';
+import { Page } from '../../../components/layout/Page';
+import { SignIn } from '../../../components/SignIn';
+import { ListRow, RowGroup } from '../../../components/ui/quiet';
 import { useWide } from '../../../hooks/useWide';
+import { useAuthStore } from '../../../stores/authStore';
 
-export default function AccountSignInScreen() {
+export default function AccountScreen() {
+  const { account, signOut, deleteAccount } = useAuthStore();
   const wide = useWide();
+  if (!account) {
+    return <SignIn back={wide ? undefined : '/(tabs)/settings'} onSignedIn={() => router.replace('/(tabs)/settings/computers')} />;
+  }
+
+  const confirmSignOut = () => {
+    Alert.alert('Sign out?', undefined, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Sign out', style: 'destructive', onPress: signOut },
+    ]);
+  };
+  const confirmDelete = () => {
+    Alert.alert('Delete account?', 'Your computers will be unlinked from this account.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => deleteAccount().catch((e) => Alert.alert('Delete account', e instanceof Error ? e.message : String(e))),
+      },
+    ]);
+  };
+
   return (
-    <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page">
-      <BackHeader title="Yu account" onBack={wide ? undefined : () => router.back()} />
-      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <ScrollView contentContainerClassName="w-full max-w-md self-center px-gutter pt-8" keyboardShouldPersistTaps="handled">
-          <SignInForm onSignedIn={() => router.replace('/(tabs)/settings/computers')} />
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+    <Page title="Account" back="/(tabs)/settings">
+      <RowGroup>
+        <ListRow
+          big
+          strokeIcon={
+            <Text className="text-[24px] font-bold text-ink-primary dark:text-dark-ink-primary">
+              {account.email[0].toUpperCase()}
+            </Text>
+          }
+          title={account.email}
+        />
+      </RowGroup>
+      <RowGroup index={1} className="mt-5">
+        <ListRow icon="logout" title="Sign out" right={null} onPress={confirmSignOut} />
+        <ListRow icon="delete" title="Delete account" destructive right={null} onPress={confirmDelete} />
+      </RowGroup>
+    </Page>
   );
 }

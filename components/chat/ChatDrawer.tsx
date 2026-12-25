@@ -20,7 +20,7 @@ export function ChatDrawer({ wide, open, onMove, list, children }: {
   const from = useSharedValue(0);
 
   useEffect(() => {
-    if (open) Keyboard.dismiss();
+    Keyboard.dismiss();
     drawer.value = withSpring(open ? 1 : 0, SPRING.gentle);
   }, [open]);
   useEffect(() => () => { drawer.value = 0; }, []);

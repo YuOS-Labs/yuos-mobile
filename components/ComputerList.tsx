@@ -1,90 +1,33 @@
-import { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import { useCallback, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Alert, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useCameraPermissions } from 'expo-camera';
-import { useFocusEffect } from 'expo-router';
-import { Icon } from './ui/Icon';
-import { IconButton, RowGroup } from './ui/quiet';
+import { useFocusEffect, type Href } from 'expo-router';
+import { BarButton, Page } from './layout/Page';
 import { QrScanner } from './QrScanner';
-import { useAuthStore } from '../stores/authStore';
+import { Button } from './ui/button';
+import { ComputerMark } from './ui/ComputerMark';
+import { Icon } from './ui/Icon';
+import { Appear, Tick } from './ui/motion';
+import { ListRow, RowGroup } from './ui/quiet';
 import { useThemeColors } from '../hooks/useThemeColors';
 import { relayErrorMessage } from '../services/api';
 import { RelayError } from '../services/relay/transport';
+import { useAuthStore } from '../stores/authStore';
 
-function ComputerRow({
-  name,
-  online,
-  current,
-  busy,
-  note,
-  onPress,
-  onLongPress,
-}: {
-  name: string;
-  online: boolean;
-  current: boolean;
-  busy: boolean;
-  note?: string;
-  onPress: () => void;
-  onLongPress?: () => void;
-}) {
-  const colors = useThemeColors();
-  return (
-    <Pressable
-      onPress={() => { Haptics.selectionAsync(); onPress(); }}
-      onLongPress={onLongPress}
-      accessibilityRole="button"
-      accessibilityLabel={name}
-      className="min-h-[60px] flex-row items-center gap-3.5 px-gutter py-3 active:opacity-55"
-    >
-      <View>
-        <Icon name="computer" size={26} color={colors.ink.secondary} />
-        <View
-          style={{
-            position: 'absolute',
-            right: -2,
-            bottom: 1,
-            width: 10,
-            height: 10,
-            borderRadius: 5,
-            borderWidth: 2,
-            borderColor: colors.surface.page,
-            backgroundColor: online ? colors.status.success : colors.ink.muted,
-          }}
-        />
-      </View>
-      <View className="min-w-0 flex-1">
-        <Text className="text-row text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
-          {name}
-        </Text>
-        {note ? (
-          <Text className="mt-0.5 text-row-sub text-ink-tertiary dark:text-dark-ink-tertiary" numberOfLines={1}>
-            {note}
-          </Text>
-        ) : null}
-      </View>
-      {busy ? (
-        <ActivityIndicator color={colors.ink.muted} />
-      ) : current ? (
-        <Icon name="check" size={22} color={colors.primary[500]} />
-      ) : null}
-    </Pressable>
-  );
-}
-
-/** Account computers plus the LAN pairing; tap to switch, long-press to remove. */
-export function ComputerList({ header }: { header: (addButton: React.ReactNode) => React.ReactNode }) {
+/** The page of the account's computers and the one on the local network: tap to switch, hold to remove. */
+export function ComputerList({ back, footer }: { back?: Href; footer?: ReactNode }) {
   const colors = useThemeColors();
   const computers = useAuthStore((s) => s.computers);
   const current = useAuthStore((s) => s.computer);
   const lanAddress = useAuthStore((s) => s.lanAddress);
   const { refreshComputers, addComputer, removeComputer, selectComputer, selectLan } = useAuthStore.getState();
   const [busy, setBusy] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
 
-  useFocusEffect(useCallback(() => { refreshComputers().catch(() => {}); }, []));
+  const refresh = useCallback(() => refreshComputers().catch(() => {}), [refreshComputers]);
+  useFocusEffect(useCallback(() => { refresh(); }, [refresh]));
 
   const open = async (id: string) => {
     setBusy(id);
@@ -131,73 +74,75 @@ export function ComputerList({ header }: { header: (addButton: React.ReactNode) 
     ]);
   };
 
-  const empty = computers.length === 0 && !lanAddress;
-  const addButton = <IconButton icon="add" label="Add computer" onPress={startScan} tint={colors.ink.primary} />;
+  const icon = (online: boolean) => (
+    <View>
+      <Icon name="computer" size={24} color={colors.ink.secondary} />
+      <View
+        style={{
+          position: 'absolute',
+          right: -3,
+          bottom: 0,
+          width: 11,
+          height: 11,
+          borderRadius: 6,
+          borderWidth: 2,
+          borderColor: colors.surface.page,
+          backgroundColor: online ? colors.status.success : colors.ink.muted,
+        }}
+      />
+    </View>
+  );
+  const tick = <Tick size={22} color={colors.primary[500]} />;
 
   return (
     <>
-      {header(addButton)}
-      <ScrollView
-        contentContainerStyle={{ flexGrow: 1, paddingBottom: 40 }}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={async () => {
-              setRefreshing(true);
-              await refreshComputers().catch(() => {});
-              setRefreshing(false);
-            }}
-          />
-        }
+      <Page
+        title="Computers"
+        back={back}
+        actions={<BarButton icon="add" label="Add computer" onPress={startScan} />}
+        onRefresh={refresh}
+        footer={footer}
       >
-        {empty ? (
-          <View className="flex-1 items-center justify-center px-gutter pb-24">
-            <Icon name="computer" size={56} color={colors.ink.muted} />
-            <View className="mt-6 rounded-lg bg-surface-sunken px-3 py-1.5 dark:bg-dark-surface-sunken">
-              <Text
-                selectable
-                style={{ fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }) }}
-                className="text-[15px] text-ink-secondary dark:text-dark-ink-secondary"
-              >
-                yu cloud pair
-              </Text>
-            </View>
-            <Pressable
-              onPress={startScan}
-              className="mt-8 h-[52px] w-full max-w-sm flex-row items-center justify-center gap-2 rounded-xl bg-glass-solid active:opacity-80 dark:bg-dark-glass-solid"
-              accessibilityRole="button"
-            >
-              <Icon name="qr_code_scanner" size={20} color={colors.surface.page} />
-              <Text className="text-base font-semibold text-surface-page dark:text-dark-surface-page">Scan code</Text>
-            </Pressable>
-          </View>
-        ) : (
+        {computers.length || lanAddress ? (
           <RowGroup>
-            {computers.map((c) => (
-              <ComputerRow
-                key={c.id}
-                name={c.name}
-                online={c.online}
-                current={current?.id === c.id}
-                busy={busy === c.id}
-                note={c.authorized || c.bindSecret ? undefined : 'Not authorized on this phone'}
-                onPress={() => open(c.id)}
-                onLongPress={() => confirmRemove(c.id, c.name)}
-              />
-            ))}
-            {lanAddress ? (
-              <ComputerRow
-                name={new URL(lanAddress).host}
-                online
-                current={current?.kind === 'lan'}
-                busy={false}
-                note="Local network"
-                onPress={selectLan}
-              />
-            ) : null}
+            {[
+              ...computers.map((c) => (
+                <ListRow
+                  key={c.id}
+                  strokeIcon={icon(c.online)}
+                  title={c.name}
+                  subtitle={c.authorized || c.bindSecret ? undefined : 'Not authorized on this phone'}
+                  onPress={() => open(c.id)}
+                  onHold={() => confirmRemove(c.id, c.name)}
+                  right={busy === c.id ? <ActivityIndicator color={colors.ink.muted} /> : current?.id === c.id ? tick : null}
+                />
+              )),
+              lanAddress && (
+                <ListRow
+                  key="lan"
+                  strokeIcon={icon(true)}
+                  title={new URL(lanAddress).host}
+                  subtitle="Local network"
+                  onPress={selectLan}
+                  right={current?.kind === 'lan' ? tick : null}
+                />
+              ),
+            ]}
           </RowGroup>
+        ) : (
+          <View className="items-center gap-7 px-gutter pt-20">
+            <ComputerMark size={88} />
+            <Appear index={4}>
+              <Text className="max-w-[260px] text-center text-[16px] leading-[24px] text-ink-secondary dark:text-dark-ink-secondary">
+                In the Agent app on your computer, choose Connect phone
+              </Text>
+            </Appear>
+            <Appear index={6}>
+              <Button className="h-[52px] px-8" onPress={startScan}>Scan the code</Button>
+            </Appear>
+          </View>
         )}
-      </ScrollView>
+      </Page>
       <QrScanner visible={scanning} onClose={() => setScanning(false)} onScan={onScan} />
     </>
   );

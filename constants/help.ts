@@ -4,12 +4,17 @@ export const FAQ_ITEMS = [
   {
     question: 'How do I connect this phone to my computer?',
     answer:
-      'On your computer, run `yu agent serve`. Enter its address (for example http://192.168.1.20:7878) and the pairing code from ~/.local/share/yuos/apps/desktop-shell/agent/web/serve.token, or scan the pairing QR code.',
+      'Sign in to Yu on this phone. On your computer, open the Agent app, choose Connect phone in the sidebar and create a code; without the Agent app, run “yu cloud pair”. Then tap + in your list of computers and scan it.',
   },
   {
     question: 'Why can’t the phone reach my computer?',
     answer:
-      'Both devices must be on the same network. When the server listens on anything other than localhost it needs TLS — start it with --tls-cert and --tls-key and use an https:// address.',
+      'The computer has to be switched on and online. On the same network the phone connects to it directly, from anywhere else through the Yu relay. If the computer does not know this phone yet, open Connect phone there and scan its code.',
+  },
+  {
+    question: 'Can I connect without an account?',
+    answer:
+      'Yes, while both devices are on the same network. On your computer, run “yu agent serve”. On the sign-in screen, choose Connect on local network and enter the address (for example http://192.168.1.20:7878) and the pairing code from ~/.local/share/yuos/apps/desktop-shell/agent/web/serve.token. A server that listens on anything other than localhost needs TLS: start it with --tls-cert and --tls-key and use its https:// address.',
   },
   {
     question: 'Where do my to-dos and events come from?',
