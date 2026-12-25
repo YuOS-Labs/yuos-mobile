@@ -204,7 +204,7 @@ const rollOut = () => {
 /** A line of text that rolls up to its next wording. */
 export function Roll({ id, children }: { id: string; children: ReactNode }) {
   return (
-    <LayoutAnimationConfig skipEntering>
+    <LayoutAnimationConfig skipEntering skipExiting>
       <ReAnimated.View key={id} entering={rollIn} exiting={rollOut}>
         {children}
       </ReAnimated.View>
