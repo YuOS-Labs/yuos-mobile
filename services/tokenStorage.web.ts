@@ -5,6 +5,19 @@ export type { Pairing };
 const PAIRING_KEY = 'yu_pairing';
 const CHAT_SESSION_KEY = 'yu_chat_session';
 const PENDING_TASK_KEY = 'yu_pending_task';
+const SELECTED_KEY = 'yu_selected_computer';
+
+export async function saveSelectedComputer(id: string | null): Promise<void> {
+  if (id) localStorage.setItem(SELECTED_KEY, id);
+  else localStorage.removeItem(SELECTED_KEY);
+}
+
+export async function getSelectedComputer(): Promise<string | null> {
+  return localStorage.getItem(SELECTED_KEY);
+}
+
+/** A browser only reaches the computer on its own network, so there is one set of chat keys. */
+export function setComputerScope() {}
 
 export async function savePairing(pairing: Pairing): Promise<void> {
   localStorage.setItem(PAIRING_KEY, JSON.stringify(pairing));

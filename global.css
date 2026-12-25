@@ -126,7 +126,7 @@ body {
   }
 }
 
-/* Suppress focus ring on chat input */
+/* For inputs that show their focus themselves */
 .no-focus-ring:focus-visible,
 .dark .no-focus-ring:focus-visible {
   outline: none;

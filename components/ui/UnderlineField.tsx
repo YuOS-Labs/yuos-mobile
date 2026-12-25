@@ -42,6 +42,7 @@ export const UnderlineField = forwardRef<TextInput, FieldProps>(function Underli
       )}
       <TextInput
         ref={ref}
+        className="no-focus-ring"
         accessibilityLabel={label ?? placeholder}
         placeholder={label && !focused ? undefined : placeholder}
         placeholderTextColor={label ? colors.ink.faint : colors.ink.muted}
