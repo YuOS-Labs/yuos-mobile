@@ -91,7 +91,7 @@ in secure storage; "Disconnect" in Settings removes them.
 app/            Expo Router pages: (auth)/login (pairing), (tabs) chat, today, settings
 components/     UI components (layout/ has the tab bar and the tablet panes)
 hooks/          React hooks (useChat, today data, app lock)
-services/       Yu client (api.ts, chat.ts, todoApi.ts, calendarApi.ts, tokenStorage)
+services/       Yu client (api.ts, chat.ts, calendarApi.ts, tokenStorage)
 stores/         Zustand stores
 lib/, types/    Utilities and types
 ```

@@ -1,127 +1,83 @@
-import { useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, Pressable, ActivityIndicator, RefreshControl } from 'react-native';
+/** The tasks of the computer's calendar that will remind of themselves. */
+import { useMemo, useState } from 'react';
+import { ActivityIndicator, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Icon, type IconName } from '../../../components/ui/Icon';
 import { router } from 'expo-router';
+import { useTabBarClearance } from '../../../components/layout/GlassTabBar';
+import { Icon } from '../../../components/ui/Icon';
+import { Tap } from '../../../components/ui/motion';
+import { Hairline, IconButton } from '../../../components/ui/quiet';
+import { TodayLoadError } from '../../../components/today';
+import { Check } from '../../../components/calendar/Blocks';
+import { TodoSheet } from '../../../components/calendar/TodoSheet';
+import { dayOf, formatTime, nearDay } from '../../../lib/calendar/dates';
+import { COLORS } from '../../../lib/calendar/items';
+import { reminderTimes } from '../../../lib/reminders';
+import { useCalendarSync } from '../../../hooks/useCalendarSync';
 import { useThemeColors } from '../../../hooks/useThemeColors';
 import { useWide } from '../../../hooks/useWide';
-import { useTodoStore } from '../../../stores/todoStore';
-import TodayLoadError from '../../../components/today/TodayLoadError';
-import { reminderTimes } from '../../../lib/reminders';
-import type { Todo } from '../../../services/todoApi';
-
-function formatWhen(d: Date): string {
-  const now = new Date();
-  const tomorrow = new Date(now);
-  tomorrow.setDate(now.getDate() + 1);
-  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  if (d.toDateString() === now.toDateString()) return `Today ${time}`;
-  if (d.toDateString() === tomorrow.toDateString()) return `Tomorrow ${time}`;
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
-
-function ReminderRow({ todo, onToggle }: { todo: Todo; onToggle: (id: string) => void }) {
-  const colors = useThemeColors();
-  const times = reminderTimes(todo);
-  const next = times.find((t) => t.getTime() > Date.now());
-  const color = next ? '#8B5CF6' : '#9CA3AF';
-
-  return (
-    <View className="mx-4 mb-3 flex-row items-center rounded-xl border border-border-subtle bg-surface-raised p-4 dark:border-dark-border-subtle dark:bg-dark-surface-raised">
-      <View
-        style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: color + '18', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}
-      >
-        <Icon name="alarm" size={20} color={color} />
-      </View>
-      <View className="flex-1">
-        <Text className="text-body-medium text-ink-primary dark:text-dark-ink-primary" numberOfLines={1}>
-          {todo.title}
-        </Text>
-        <Text className="mt-0.5 text-caption text-ink-secondary dark:text-dark-ink-secondary">
-          {next ? `Next: ${formatWhen(next)}` : times.length > 0 ? `Last: ${formatWhen(times[times.length - 1])}` : 'No due date'}
-        </Text>
-      </View>
-      <Pressable
-        onPress={() => onToggle(todo.id)}
-        accessibilityRole="button"
-        accessibilityLabel="Mark done"
-        className="h-10 w-10 items-center justify-center rounded-full active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
-      >
-        <Icon name="check_circle" size={22} color={colors.ink.tertiary} />
-      </Pressable>
-    </View>
-  );
-}
+import { useCalendarStore } from '../../../stores/calendarStore';
 
 export default function RemindersScreen() {
+  useCalendarSync();
   const wide = useWide();
   const colors = useThemeColors();
-  const { todos, isLoading, error, fetchTodos, toggleTodo, lastFetched } = useTodoStore();
+  const clearance = useTabBarClearance();
+  const { version, error, todos, lists, refresh } = useCalendarStore();
+  const [open, setOpen] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  useEffect(() => { fetchTodos(); }, [fetchTodos]);
+  const reminders = useMemo(() => todos
+    .filter((todo) => !todo.completed && todo.due && todo.reminders.length > 0)
+    .map((todo) => {
+      const times = reminderTimes(todo);
+      return { todo, at: times.find((time) => time.getTime() > Date.now()) ?? times[times.length - 1] };
+    })
+    .sort((a, b) => a.at.getTime() - b.at.getTime()), [todos]);
 
-  const withReminders = useMemo(
-    () =>
-      todos
-        .filter((t) => !t.is_completed && t.reminders.length > 0)
-        .sort((a, b) => (reminderTimes(a)[0]?.getTime() ?? Infinity) - (reminderTimes(b)[0]?.getTime() ?? Infinity)),
-    [todos],
-  );
-
-  const onRefresh = async () => {
+  const pull = async () => {
     setRefreshing(true);
-    await fetchTodos();
+    await refresh().catch(() => {});
     setRefreshing(false);
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top']}>
-      <View className="w-full max-w-column self-center flex-row items-center gap-3 px-4 py-3">
-        {!wide && (
-          <Pressable
-            onPress={() => router.back()}
-            className="h-10 w-10 items-center justify-center rounded-full active:bg-surface-sunken dark:active:bg-dark-surface-sunken"
-            accessibilityRole="button"
-            accessibilityLabel="Back"
+    <SafeAreaView className="flex-1 bg-surface-page dark:bg-dark-surface-page" edges={['top', 'left', 'right']}>
+      <View className="w-full max-w-column flex-1 self-center">
+        {!wide && <View className="px-gutter pt-0.5"><IconButton icon="arrow_back" onPress={() => router.back()} label="Go back" /></View>}
+        <Text className="px-gutter pb-3 pt-1 text-screen text-ink-primary dark:text-dark-ink-primary">Reminders</Text>
+        {!version ? (
+          error
+            ? <TodayLoadError subject="your reminders" message={error} onRetry={pull} retrying={refreshing} />
+            : <ActivityIndicator className="mt-24" size="large" color={colors.ink.tertiary} />
+        ) : (
+          <ScrollView
+            contentContainerStyle={{ paddingBottom: clearance }}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pull} tintColor={colors.ink.tertiary} />}
           >
-            <Icon name="arrow_back" size={24} color={colors.ink.primary} />
-          </Pressable>
-        )}
-        <View className="flex-1">
-          <Text className="text-xl font-bold text-ink-primary dark:text-dark-ink-primary">Reminders</Text>
-          <Text className="text-sm text-ink-tertiary dark:text-dark-ink-tertiary">{withReminders.length} active</Text>
-        </View>
-      </View>
-
-      {isLoading && !lastFetched ? (
-        <View className="flex-1 items-center justify-center">
-          <ActivityIndicator size="large" color={colors.ink.tertiary} />
-        </View>
-      ) : error ? (
-        <TodayLoadError subject="reminders" onRetry={fetchTodos} retrying={isLoading} />
-      ) : withReminders.length === 0 ? (
-        <View className="flex-1 items-center justify-center px-8">
-          <Icon name="notifications" size={48} color={colors.ink.muted} />
-          <Text className="mt-4 text-center text-lg font-medium text-ink-secondary dark:text-dark-ink-secondary">No Reminders</Text>
-          <Text className="mt-1 text-center text-sm text-ink-tertiary dark:text-dark-ink-tertiary">
-            Ask Yu to remind you about a task in chat
-          </Text>
-        </View>
-      ) : (
-        <ScrollView
-          className="flex-1"
-          contentContainerClassName="w-full max-w-column self-center"
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.ink.tertiary} />}
-        >
-          <View className="mt-2">
-            {withReminders.map((todo) => (
-              <ReminderRow key={todo.id} todo={todo} onToggle={toggleTodo} />
+            {!reminders.length && (
+              <View className="items-center pt-28">
+                <Icon name="alarm" size={44} color={colors.ink.faint} />
+                <Text className="mt-3 text-[16px] text-ink-tertiary dark:text-dark-ink-tertiary">No reminders</Text>
+              </View>
+            )}
+            {reminders.map(({ todo, at }, index) => (
+              <View key={todo.id}>
+                {index > 0 && <Hairline />}
+                <Tap onPress={() => setOpen(todo.id)} scaleTo={0.98} className="min-h-[60px] flex-row items-center gap-3.5 px-gutter">
+                  <Check id={todo.id} done={todo.completed} color={lists.find((list) => list.id === todo.list)?.color ?? COLORS[10]} />
+                  <Text numberOfLines={1} className="flex-1 text-[16px] text-ink-primary dark:text-dark-ink-primary">{todo.title}</Text>
+                  <View className="items-end">
+                    <Text className="text-[14px] font-semibold" style={{ color: at.getTime() > Date.now() ? colors.ink.primary : colors.ink.muted }}>{formatTime(at)}</Text>
+                    <Text className="text-[12px]" style={{ color: colors.ink.tertiary }}>{nearDay(dayOf(at))}</Text>
+                  </View>
+                </Tap>
+              </View>
             ))}
-          </View>
-          <View className="h-24" />
-        </ScrollView>
-      )}
+          </ScrollView>
+        )}
+      </View>
+      <TodoSheet id={open} onClose={() => setOpen(null)} />
     </SafeAreaView>
   );
 }

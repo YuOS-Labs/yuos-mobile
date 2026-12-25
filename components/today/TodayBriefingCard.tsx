@@ -8,12 +8,13 @@ import { Icon, type IconName } from '../ui/Icon';
 import { router } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { useThemeColors } from '../../hooks/useThemeColors';
-import type { CalendarEvent } from '../../services/calendarApi';
-import type { Todo } from '../../services/todoApi';
+import { type Day, today } from '../../lib/calendar/dates';
+import { type Item, todoItem } from '../../lib/calendar/items';
+import type { Todo } from '../../services/calendarApi';
 import type { UpcomingReminder } from '../../hooks/today/useTodayData';
 
 export interface TodayBriefingCardProps {
-  events: CalendarEvent[];
+  events: Item[];
   todos: Todo[];
   reminders: UpcomingReminder[];
 }
@@ -37,15 +38,8 @@ function getGreeting(): string {
 const truncate = (s: string, n = 28) => (s.length > n ? s.slice(0, n) + '…' : s);
 const formatTime = (d: Date) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
-function dayOffset(iso: string): number {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const day = new Date(iso);
-  day.setHours(0, 0, 0, 0);
-  return Math.round((day.getTime() - today.getTime()) / 86400000);
-}
-
-function dayLabel(offset: number): string {
+function dayLabel(day: Day): string {
+  const offset = day - today();
   if (offset <= 0) return 'today';
   if (offset === 1) return 'tomorrow';
   return `in ${offset} days`;
@@ -94,18 +88,18 @@ export default function TodayBriefingCard({ events, todos, reminders }: TodayBri
 
   const rows: BriefingRow[] = [];
   const openCalendar = () => router.push('/(tabs)/today/calendar' as any);
-  const todaysEvents = events.filter((e) => dayOffset(e.start_at) <= 0);
+  const todaysEvents = events.filter((e) => e.first <= today());
 
   if (events.length === 0) {
-    rows.push({ key: 'schedule', icon: 'event', iconColor: '#059669', title: 'No events scheduled', subtitle: 'Tap to view your calendar', onPress: openCalendar });
+    rows.push({ key: 'schedule', icon: 'event', iconColor: '#FF5A3C', title: 'No events scheduled', subtitle: 'Tap to view your calendar', onPress: openCalendar });
   } else if (todaysEvents.length > 0) {
     const lead = todaysEvents[0];
-    const time = lead.all_day ? 'all day' : `at ${formatTime(new Date(lead.start_at))}`;
+    const time = lead.allDay ? 'all day' : `at ${formatTime(lead.start)}`;
     const more = events.length - 1;
     rows.push({
       key: 'schedule',
       icon: 'event',
-      iconColor: '#059669',
+      iconColor: '#FF5A3C',
       title: `${todaysEvents.length} event${todaysEvents.length === 1 ? '' : 's'} today`,
       subtitle: `${truncate(lead.title)} ${time}${more > 0 ? ` · +${more} more` : ''}`,
       onPress: openCalendar,
@@ -116,9 +110,9 @@ export default function TodayBriefingCard({ events, todos, reminders }: TodayBri
     rows.push({
       key: 'schedule',
       icon: 'event',
-      iconColor: '#059669',
+      iconColor: '#FF5A3C',
       title: 'Nothing today',
-      subtitle: `Next: ${truncate(lead.title)} ${dayLabel(dayOffset(lead.start_at))}${more > 0 ? ` · +${more} more` : ''}`,
+      subtitle: `Next: ${truncate(lead.title)} ${dayLabel(lead.first)}${more > 0 ? ` · +${more} more` : ''}`,
       onPress: openCalendar,
     });
   }
@@ -137,9 +131,7 @@ export default function TodayBriefingCard({ events, todos, reminders }: TodayBri
   }
 
   if (todos.length > 0) {
-    const d = new Date();
-    const todayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const dueToday = todos.filter((t) => t.due_date === todayStr).length;
+    const dueToday = todos.filter((t) => t.today || (todoItem(t, [])?.first ?? Infinity) <= today()).length;
     rows.push({
       key: 'todos',
       icon: 'check_circle',

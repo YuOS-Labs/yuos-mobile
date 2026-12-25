@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
 import { Platform, View } from 'react-native';
 import { Tabs } from 'expo-router';
+import { useItems } from '../../components/calendar/look';
+import { today } from '../../lib/calendar/dates';
 import { useCalendarStore } from '../../stores/calendarStore';
-import { refreshTodayData } from '../../hooks/today/useTodayData';
 import { ToastContainer } from '../../components/ui/Toast';
 import { GlassTabBar } from '../../components/layout/GlassTabBar';
 import { Rail } from '../../components/layout/Rail';
@@ -14,14 +15,12 @@ import { useWide } from '../../hooks/useWide';
 
 export default function AppLayout() {
   const wide = useWide();
-  const events = useCalendarStore((s) => s.events);
-  const todayStr = new Date().toDateString();
   const computerId = useAuthStore((s) => s.computer?.id);
-  const todayBadgeCount = events.filter((e) => new Date(e.start_at).toDateString() === todayStr).length;
+  const todayBadgeCount = useItems().filter(({ event, first, last }) => event && first <= today() && last >= today()).length;
 
   // Prefetch Today data shortly after launch or a computer switch so the chat history request goes first.
   useEffect(() => {
-    const timer = setTimeout(() => { refreshTodayData(); }, 150);
+    const timer = setTimeout(() => { useCalendarStore.getState().refresh().catch(() => {}); }, 150);
     return () => clearTimeout(timer);
   }, [computerId]);
 

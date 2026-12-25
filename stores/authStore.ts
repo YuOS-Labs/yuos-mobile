@@ -22,7 +22,6 @@ import type { CloudAccount, CloudComputer } from '../services/cloud';
 import { useChatStore } from './chatStore';
 import { useCalendarStore } from './calendarStore';
 import { useNoteStore } from './noteStore';
-import { useTodoStore } from './todoStore';
 import { useWorkspaceStore } from './workspaceStore';
 import { useAgentStore } from './agentStore';
 import { closeAgentChat } from '../services/agentChat';
@@ -90,8 +89,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
     setComputerScope(computer?.kind === 'cloud' ? computer.id : null);
     resetAppViews();
     useChatStore.getState().resetForAuthChange();
-    useCalendarStore.setState({ events: [] });
-    useTodoStore.setState({ todos: [] });
+    useCalendarStore.getState().reset();
     useNoteStore.getState().reset();
     useWorkspaceStore.setState({ workspaces: [], sessions: null, workspaceId: null });
     closeAgentChat();

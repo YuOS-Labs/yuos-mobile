@@ -11,7 +11,7 @@ import { useWide } from '../../../hooks/useWide';
 import CalendarScreen from './calendar';
 
 const LINKS: { key: string; title: string; icon: IconName; color: string; href: string }[] = [
-  { key: 'calendar', title: 'Calendar', icon: 'event', color: '#059669', href: '/(tabs)/today/calendar' },
+  { key: 'calendar', title: 'Calendar', icon: 'event', color: '#FF5A3C', href: '/(tabs)/today/calendar' },
   { key: 'todos', title: 'To-Do', icon: 'check_circle', color: '#3B82F6', href: '/(tabs)/today/todos' },
   { key: 'notes', title: 'Notes', icon: 'sticky_note_2', color: '#E3A900', href: '/(tabs)/today/notes' },
   { key: 'reminders', title: 'Reminders', icon: 'alarm', color: '#8B5CF6', href: '/(tabs)/today/reminders' },

@@ -1,144 +1,165 @@
 /**
- * calendarStore — Zustand store for calendar events with optimistic UI.
- *
- * Manages events from the computer's Calendar app, selected date, and view mode.
+ * calendarStore — the computer's events, tasks, calendars and the Workspaces they belong to.
+ * The computer holds the only copy; `useCalendarSync` keeps this one current.
  */
 import { create } from 'zustand';
+import { type Day, isoDay, monthOf, monthStart, today } from '../lib/calendar/dates';
 import {
-  getEvents,
-  createEvent as apiCreateEvent,
-  updateEvent as apiUpdateEvent,
-  deleteEvent as apiDeleteEvent,
+  calendarCall,
+  listEvents,
+  listTodos,
+  listWorkspaces,
+  readCalendar,
   type CalendarEvent,
-  type EventCreatePayload,
-  type EventUpdatePayload,
+  type CalendarList,
+  type CalendarSettings,
+  type CalendarWorkspace,
+  type Scope,
+  type Todo,
 } from '../services/calendarApi';
 
-export type CalendarViewMode = 'month' | 'week' | 'day';
+export type CalendarView = 'agenda' | 'day' | 'week' | 'month';
 
 interface CalendarState {
+  /** 0 until the first refresh. */
+  version: number;
+  lists: CalendarList[];
+  settings: CalendarSettings;
+  /** Those from `read[0]` until `read[1]`. */
   events: CalendarEvent[];
-  selectedDate: string;      // YYYY-MM-DD
-  viewMode: CalendarViewMode;
-  isLoading: boolean;
+  read: [Day, Day];
+  todos: Todo[];
+  workspaces: CalendarWorkspace[];
+  /** Why nothing could be read yet. */
   error: string | null;
-  lastFetched: number | null;
 
-  setSelectedDate: (date: string) => void;
-  setViewMode: (mode: CalendarViewMode) => void;
+  day: Day;
+  view: CalendarView;
 
-  fetchEvents: (start?: string, end?: string) => Promise<void>;
-  createEvent: (data: EventCreatePayload) => Promise<CalendarEvent>;
-  updateEvent: (id: string, data: EventUpdatePayload) => Promise<void>;
-  deleteEvent: (id: string) => Promise<void>;
+  reset: () => void;
+  refresh: () => Promise<void>;
+  refreshWorkspaces: () => Promise<void>;
+  show: (day: Day, view?: CalendarView) => void;
 
-  getEventsForDate: (date: string) => CalendarEvent[];
+  /** Creates an event, or changes `before`. */
+  saveEvent: (change: Record<string, unknown>, before?: CalendarEvent, scope?: Scope) => Promise<CalendarEvent>;
+  deleteEvent: (event: CalendarEvent, scope?: Scope) => Promise<void>;
+  /** Creates a task, or changes the one with this id. */
+  saveTodo: (change: Partial<Todo>, id?: string) => Promise<Todo>;
+  completeTodo: (id: string, completed: boolean) => Promise<void>;
+  deleteTodo: (id: string) => Promise<void>;
+  setVisible: (list: string, visible: boolean) => Promise<void>;
+  link: (id: string, task: boolean, workspace: string, linked: boolean) => Promise<void>;
 }
 
-const today = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const EMPTY = {
+  version: 0,
+  lists: [],
+  settings: { calendar: '', reminders: [10], week_start: 6 },
+  events: [],
+  read: [0, 0] as [Day, Day],
+  todos: [],
+  workspaces: [],
+  error: null,
 };
 
-export const useCalendarStore = create<CalendarState>((set, get) => ({
-  events: [],
-  selectedDate: today(),
-  viewMode: 'month',
-  isLoading: false,
-  error: null,
-  lastFetched: null,
+/** The days worth having around one: its month, the one before and the two after. */
+const around = (day: Day): [Day, Day] => [monthStart(monthOf(day) - 1) - 7, monthStart(monthOf(day) + 3) + 7];
 
-  setSelectedDate: (date) => set({ selectedDate: date }),
-  setViewMode: (mode) => set({ viewMode: mode }),
+export const useCalendarStore = create<CalendarState>((set, get) => {
+  let turn = 0;
 
-  fetchEvents: async (start, end) => {
-    set({ isLoading: true, error: null });
+  /** Reads events and tasks again; when another reading has begun meanwhile, that one counts. */
+  const read = async (days: [Day, Day], more: Partial<CalendarState>) => {
+    const mine = ++turn;
+    const [{ events }, { tasks }] = await Promise.all([listEvents(isoDay(days[0]), isoDay(days[1])), listTodos()]);
+    if (mine === turn) set({ ...more, events, todos: tasks, read: days, error: null });
+  };
+
+  /** Reads what a change made of things; also when it failed, as it may have been shown already. */
+  const done = async <T>(work: Promise<T>): Promise<T> => {
     try {
-      const resp = await getEvents(start, end);
-      set({ events: resp.events, isLoading: false, lastFetched: Date.now() });
-    } catch (e: any) {
-      set({ isLoading: false, error: e.message || 'Failed to fetch events' });
+      return await work;
+    } finally {
+      await get().refresh().catch(() => {});
     }
-  },
+  };
 
-  createEvent: async (data) => {
-    const tempId = `temp_${Date.now()}`;
-    const optimistic: CalendarEvent = {
-      id: tempId,
-      ...data,
-      all_day: data.all_day ?? false,
-      reminder_minutes: [],
-      source: 'local',
-    };
-    set((s) => ({ events: [...s.events, optimistic].sort((a, b) => a.start_at.localeCompare(b.start_at)) }));
+  return {
+    ...EMPTY,
+    day: today(),
+    view: 'agenda',
 
-    try {
-      const resp = await apiCreateEvent(data);
-      set((s) => ({
-        events: s.events.map((ev) => (ev.id === tempId ? resp.event : ev)),
-      }));
-      return resp.event;
-    } catch (err) {
-      set((s) => ({ events: s.events.filter((ev) => ev.id !== tempId) }));
-      throw err;
-    }
-  },
+    reset: () => {
+      turn += 1;
+      set(EMPTY);
+    },
 
-  updateEvent: async (id, data) => {
-    const prev = get().events.find((ev) => ev.id === id);
-    if (!prev) {
-      throw new Error('Event not found');
-    }
-
-    set((s) => ({
-      events: s.events.map((ev) => (ev.id === id ? { ...ev, ...data } : ev)),
-    }));
-
-    try {
-      await apiUpdateEvent(id, data);
-    } catch (err) {
-      set((s) => ({
-        events: s.events.map((ev) => (ev.id === id ? prev : ev)),
-      }));
-      throw err;
-    }
-  },
-
-  deleteEvent: async (id) => {
-    const prev = get().events.find((ev) => ev.id === id);
-    set((s) => ({ events: s.events.filter((ev) => ev.id !== id) }));
-
-    try {
-      await apiDeleteEvent(id);
-    } catch (err) {
-      if (prev) set((s) => ({ events: [...s.events, prev] }));
-      throw err;
-    }
-  },
-
-  getEventsForDate: (date) => {
-    return get().events.filter((ev) => {
-      const startDay = toLocalDateStr(new Date(ev.start_at));
-      let endDay = toLocalDateStr(new Date(ev.end_at));
-      // Treat end at exact local midnight as exclusive (iCal convention)
-      if (endDay > startDay) {
-        const endLocal = new Date(ev.end_at);
-        if (
-          endLocal.getHours() === 0 &&
-          endLocal.getMinutes() === 0 &&
-          endLocal.getSeconds() === 0 &&
-          endLocal.getMilliseconds() === 0
-        ) {
-          const [y, m, d] = endDay.split('-').map(Number);
-          const prev = new Date(y, m - 1, d - 1);
-          endDay = toLocalDateStr(prev);
-        }
+    refresh: async () => {
+      try {
+        const overview = await readCalendar(get().version);
+        if (!('unchanged' in overview)) await read(around(get().day), overview);
+      } catch (e) {
+        if (!get().version) set({ error: e instanceof Error ? e.message : String(e) });
+        throw e;
       }
-      return date >= startDay && date <= endDay;
-    });
-  },
-}));
+    },
 
-function toLocalDateStr(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+    refreshWorkspaces: async () => set({ workspaces: (await listWorkspaces()).workspaces }),
+
+    show: (day, view = get().view) => {
+      set({ day, view });
+      const [from, to] = [monthStart(monthOf(day)) - 7, monthStart(monthOf(day) + 1) + 14];
+      if (get().version && (from < get().read[0] || to > get().read[1])) read(around(day), {}).catch(() => {});
+    },
+
+    saveEvent: async (change, before, scope) => {
+      const { event } = await done(before
+        ? calendarCall<{ event: CalendarEvent }>('update', { ...change, id: before.id, occurrence: before.occurrence, scope })
+        : calendarCall<{ event: CalendarEvent }>('create', change));
+      return event;
+    },
+
+    deleteEvent: async ({ id, occurrence }, scope) => {
+      await done(calendarCall('delete', { id, occurrence, scope }));
+    },
+
+    saveTodo: async (change, id) => {
+      set((s) => ({ todos: s.todos.map((todo) => (todo.id === id ? { ...todo, ...change } : todo)) }));
+      const { due, reminders, ...rest } = change;
+      const { task } = await done(calendarCall<{ task: Todo }>(id ? 'task_update' : 'task_create', {
+        ...rest,
+        ...(due !== undefined && { due: due ?? '' }),
+        ...(reminders && { reminders: reminders.join(',') }),
+        id,
+      }));
+      return task;
+    },
+
+    completeTodo: async (id, completed) => {
+      const completed_at = completed ? new Date().toISOString() : null;
+      set((s) => ({ todos: s.todos.map((todo) => (todo.id === id ? { ...todo, completed, completed_at } : todo)) }));
+      await done(calendarCall('task_complete', { id, completed }));
+    },
+
+    deleteTodo: async (id) => {
+      set((s) => ({ todos: s.todos.filter((todo) => todo.id !== id) }));
+      await done(calendarCall('task_delete', { id }));
+    },
+
+    setVisible: async (id, visible) => {
+      set((s) => ({ lists: s.lists.map((list) => (list.id === id ? { ...list, visible } : list)) }));
+      await done(calendarCall('list_save', { id, visible }));
+    },
+
+    link: async (id, task, workspace, linked) => {
+      const { workspace: updated } = await calendarCall<{ workspace: CalendarWorkspace }>(
+        'workspace_set', { id, task, workspace, linked },
+      );
+      set((s) => ({
+        workspaces: [...s.workspaces.filter((w) => w.id !== updated.id), updated]
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      }));
+    },
+  };
+});

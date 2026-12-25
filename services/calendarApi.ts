@@ -1,95 +1,138 @@
 /**
- * Calendar Events API — local events from the Calendar app on the paired computer.
+ * Calendar API — events, tasks and calendars from the Calendar app on the paired computer.
  */
 import { appCall } from './api';
+
+export interface CalendarList {
+  id: string;
+  name: string;
+  color: string;
+  visible: boolean;
+  writable: boolean;
+  provider: 'local' | 'google' | 'outlook' | 'caldav' | 'feed';
+}
+
+export type Reply = 'accepted' | 'tentative' | 'declined';
+
+export interface Guest {
+  email: string;
+  name?: string;
+  response: '' | Reply;
+  organizer?: boolean;
+  /** The owner. */
+  self?: boolean;
+}
 
 export interface CalendarEvent {
   id: string;
   title: string;
-  description?: string | null;
-  start_at: string;        // ISO 8601
-  end_at: string;          // ISO 8601
-  all_day: boolean;
-  location?: string | null;
-  color?: string;
-  reminder_minutes: number[];
-  source: 'local';
-}
-
-export interface EventCreatePayload {
-  title: string;
-  start_at: string;
-  end_at: string;
-  all_day?: boolean;
+  /** With an offset, or a date for a whole day. */
+  start: string;
+  /** For whole days, the day after the last one. */
+  end: string;
+  /** Id of its calendar. */
+  calendar: string;
   description?: string;
   location?: string;
+  /** Link of its video call or page. */
+  url?: string;
+  color?: string;
+  /** An iCalendar RRULE. */
+  repeat?: string;
+  /** Set on every occurrence of a repeating event: when it would start. */
+  occurrence?: string;
+  /** It repeats, and only its calendar online knows how. */
+  series?: boolean;
+  reminders?: number[];
+  guests?: Guest[];
+  /** The owner's own answer, when they are a guest. */
+  response?: 'unanswered' | Reply;
+  /** Link to its video call. */
+  join?: string;
 }
 
-export type EventUpdatePayload = Partial<EventCreatePayload>;
+/** How much of a repeating event a change is for. */
+export type Scope = 'this' | 'following' | 'all';
 
-interface YuEvent {
+export interface Todo {
   id: string;
   title: string;
-  start: string;
-  end: string;
-  description?: string;
-  location?: string;
+  notes: string;
+  /** Id of its calendar. */
+  list: string;
+  /** With an offset, or a date alone. */
+  due: string | null;
+  minutes: number;
+  completed: boolean;
+  completed_at: string | null;
+  priority: 'high' | 'normal' | 'low';
+  /** Planned for today. */
+  today: boolean;
+  /** Id of the task it is a part of. */
+  parent: string;
+  /** Minutes before it is due. */
+  reminders: number[];
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const localDate = (iso: string) => {
-  const d = new Date(iso);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-};
-const dateToIso = (date: string) => {
-  const [y, m, d] = date.split('-').map(Number);
-  return new Date(y, m - 1, d).toISOString();
-};
-
-function toEvent(e: YuEvent): CalendarEvent {
-  const allDay = e.start.length === 10;
-  return {
-    id: e.id,
-    title: e.title,
-    description: e.description || null,
-    location: e.location || null,
-    start_at: allDay ? dateToIso(e.start) : e.start,
-    end_at: allDay ? dateToIso(e.end) : e.end,
-    all_day: allDay,
-    reminder_minutes: [],
-    source: 'local',
-  };
+/** A Workspace of the computer and the ids of what is in it. */
+export interface CalendarWorkspace {
+  id: string;
+  name: string;
+  events: string[];
+  tasks: string[];
 }
 
-function toArgs(data: EventUpdatePayload): Record<string, unknown> {
-  const args: Record<string, unknown> = { provider: 'local' };
-  if (data.title !== undefined) args.title = data.title;
-  if (data.description !== undefined) args.description = data.description;
-  if (data.location !== undefined) args.location = data.location;
-  if (data.start_at) args.start = data.all_day ? localDate(data.start_at) : data.start_at;
-  if (data.end_at) args.end = data.all_day ? localDate(data.end_at) : data.end_at;
-  return args;
+export interface CalendarSettings {
+  /** Id of the calendar new things go to. */
+  calendar: string;
+  reminders: number[];
+  /** 0 is Monday. */
+  week_start: number;
 }
 
-export async function getEvents(start?: string, end?: string) {
-  const now = Date.now();
-  const resp = await appCall<{ events: YuEvent[] }>('calendar', 'calendar.list', {
-    provider: 'local',
-    from: start ?? new Date(now - 31 * 864e5).toISOString(),
-    to: end ?? new Date(now + 92 * 864e5).toISOString(),
-  });
-  return { events: resp.events.map(toEvent) };
+export interface CalendarOverview {
+  version: number;
+  lists: CalendarList[];
+  settings: CalendarSettings;
 }
 
-export async function createEvent(data: EventCreatePayload) {
-  const resp = await appCall<{ event: YuEvent }>('calendar', 'calendar.create', toArgs(data));
-  return { event: toEvent(resp.event) };
+/** Something Yu proposes; it is done by calling its tool. */
+export interface Proposal {
+  tool: string;
+  args: Record<string, unknown>;
+  event?: CalendarEvent;
+  before?: CalendarEvent & Todo;
 }
 
-export async function updateEvent(id: string, data: EventUpdatePayload) {
-  await appCall('calendar', 'calendar.update', { id, ...toArgs(data) });
+export interface Answer {
+  id: string;
+  status: 'thinking' | 'done' | 'denied' | 'failed';
+  text?: string;
+  error?: string;
+  changes?: Proposal[];
 }
 
-export async function deleteEvent(id: string) {
-  await appCall('calendar', 'calendar.delete', { provider: 'local', id });
+export interface Said {
+  who: 'owner' | 'yu';
+  text: string;
 }
+
+type Args = Record<string, unknown>;
+
+export const calendarCall = <T = unknown>(tool: string, args: Args = {}) =>
+  appCall<T>('calendar', `calendar.${tool}`, args);
+
+/** With the version it last returned, it only says whether anything changed. */
+export const readCalendar = (version: number) =>
+  calendarCall<CalendarOverview | { unchanged: true }>('lists', { version });
+
+export const listEvents = (from: string, to: string) => calendarCall<{ events: CalendarEvent[] }>('list', { from, to });
+
+export const listTodos = () => calendarCall<{ tasks: Todo[] }>('tasks', { view: 'all' });
+
+export const listWorkspaces = () => calendarCall<{ workspaces: CalendarWorkspace[] }>('workspaces');
+
+export const createWorkspace = (name: string) => calendarCall<{ workspace: CalendarWorkspace }>('workspace_create', { name });
+
+export const askYu = (args: { prompt?: string; id?: string; history?: Said[]; view?: string }) =>
+  calendarCall<Answer>('ask', args);

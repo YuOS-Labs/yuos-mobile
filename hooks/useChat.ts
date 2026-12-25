@@ -2,7 +2,6 @@ import { useCallback, useRef, useEffect } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import { useChatStore } from '../stores/chatStore';
 import { useAuthStore } from '../stores/authStore';
-import { useTodoStore } from '../stores/todoStore';
 import { useCalendarStore } from '../stores/calendarStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { streamChat, attachTask, HttpError, type ChatEvent } from '../services/chat';
@@ -59,8 +58,7 @@ function isConnected(): boolean {
 function refreshAppData(toolNames: Set<string>) {
   const names = [...toolNames].join(' ');
   if (/calendar|task|todo|remind/i.test(names)) {
-    useCalendarStore.getState().fetchEvents();
-    useTodoStore.getState().fetchTodos();
+    useCalendarStore.getState().refresh().catch(() => {});
   }
 }
 

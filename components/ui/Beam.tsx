@@ -76,7 +76,7 @@ export const Beam = memo(function Beam({ on, radius }: { on: boolean; radius: nu
       onLayout={(e) => setBox(e.nativeEvent.layout)}
       style={[StyleSheet.absoluteFill, style]}
     >
-      {box && (
+      {!!box?.width && !!box.height && (
         <Svg width={box.width} height={box.height}>
           {LAYERS.map((layer, i) => (
             <Layer key={i} layer={layer} box={box} radius={radius} at={at} />
