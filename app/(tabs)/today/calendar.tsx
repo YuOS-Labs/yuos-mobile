@@ -51,7 +51,7 @@ function Views({ onPick }: { onPick: (view: CalendarView) => void }) {
   const { spots, measure } = useSpots<CalendarView>();
   const marker = useGlide(spots[chosen]);
   return (
-    <View className={`flex-row rounded-2xl bg-surface-muted dark:bg-dark-surface-muted ${wide ? '' : 'mx-gutter mb-2 mt-1'}`} style={{ padding: 4 }}>
+    <View className={`flex-row rounded-2xl bg-surface-muted dark:bg-dark-surface-muted ${wide ? 'mx-4' : 'mx-gutter mb-2 mt-1'}`} style={{ padding: 4 }}>
       <Animated.View
         style={[
           {
@@ -69,7 +69,7 @@ function Views({ onPick }: { onPick: (view: CalendarView) => void }) {
             key={view}
             onLayout={measure(view)}
             onPress={() => onPick(view)}
-            className={`items-center justify-center ${wide ? 'h-8 px-3.5' : 'flex-1 gap-1 py-2.5'}`}
+            className={`flex-1 items-center justify-center ${wide ? 'h-8' : 'gap-1 py-2.5'}`}
             accessibilityRole="tab"
             accessibilityLabel={name}
             accessibilityState={{ selected: on }}
@@ -118,7 +118,8 @@ export default function CalendarScreen() {
       <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View className="flex-1 flex-row">
           {wide && (
-            <View className="border-r border-glass-hairline pt-3 dark:border-dark-glass-hairline" style={{ width: 300 }}>
+            <View className="border-r border-glass-hairline dark:border-dark-glass-hairline" style={{ width: 300 }}>
+              <View className="justify-center" style={{ height: TOP_BAR }}><Views onPick={(next) => show(day, next)} /></View>
               <Strip items={items} open />
               <ScrollView showsVerticalScrollIndicator={false}><Places workspace={workspace} onWorkspace={setWorkspace} /></ScrollView>
             </View>
@@ -148,7 +149,6 @@ export default function CalendarScreen() {
                   </Tap>
                 </Animated.View>
               )}
-              {wide && <Views onPick={(next) => show(day, next)} />}
               <BarGroup>
                 {!wide && <IconButton icon={VIEWS.find((one) => one.view === view)!.icon} label="View" size={23} onPress={() => setChoosing(true)} />}
                 <IconButton icon="add" label="New event" size={26} tint={NOW} onPress={() => create(soon(day))} />
@@ -165,7 +165,7 @@ export default function CalendarScreen() {
                 <View className="flex-1" onLayout={({ nativeEvent: { layout } }) => setSize({ width: layout.width, height: layout.height })}>
                   {width > 0 && (
                     <Animated.View key={view} entering={FadeIn.duration(220)} exiting={FadeOut.duration(100)} style={{ position: 'absolute', inset: 0 }}>
-                      {view === 'agenda' && <Agenda items={items} bottom={bottom} refreshing={refreshing} onRefresh={pull} onNew={(on) => create(soon(on))} />}
+                      {view === 'agenda' && <Agenda items={items} height={height} bottom={bottom} refreshing={refreshing} onRefresh={pull} onNew={(on) => create(soon(on))} />}
                       {view === 'day' && <TimeGrid items={items} days={1} width={width} bottom={bottom} onNew={create} />}
                       {view === 'week' && <TimeGrid items={items} days={wide ? 7 : 3} width={width} bottom={bottom} onNew={create} />}
                       {view === 'month' && <MonthGrid items={items} width={width} height={height - bottom + 8} onDay={(on) => show(on, wide ? 'day' : 'agenda')} />}
