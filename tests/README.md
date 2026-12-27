@@ -13,8 +13,10 @@ on Node 24.
 
 `--strict` takes finding ids that have tests among the files of the run. A
 wrong id, a missing value, an unknown option or a file that is not a test file
-stops the run with exit code 2. One test may take two minutes and the whole run
-fifteen; after that it is stopped and counted as failed.
+stops the run with exit code 2. So does a run in which a finding that is to be
+enforced registered no test: `finding()` reports every test it registers to the
+runner, which compares afterwards. One test may take two minutes and the whole
+run fifteen; after that it is stopped and counted as failed.
 
 ## How it works
 
@@ -52,6 +54,14 @@ finding is written with `finding('F-<n>', title, fn)` from `support/harness.mjs`
 
 A "todo" test that fails today shows the problem; the same test passing is the
 check that a fix works.
+
+The tests say what the app must do, not how. Where a number had to be chosen
+it is an outer bound (a relay handshake that gets no answer must fail within 20
+seconds; the test waits 25), and where the app shows a message the tests only
+rule out what must not be in it.
+
+The test for F-12 covers the handshake only. A request that gets no answer on
+an open connection, and a heartbeat, are not tested yet.
 
 ## Noise test vectors
 

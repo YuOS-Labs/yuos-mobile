@@ -5,14 +5,11 @@ import { PathUtilities } from '../../node_modules/expo-file-system/src/pathUtili
 
 /** uri -> bytes for files, uri -> null for directories. */
 export const disk = new Map();
-/** Directories the app made by calling Directory.create() on them, as opposed to ones made on the way to something else. */
-export const made = new Set();
 export const CACHE = 'file:///data/user/0/os.yu.mobile/cache/';
 export const DOCUMENT = 'file:///data/user/0/os.yu.mobile/files/';
 /** For tests: empties the disk, leaving the two app folders every phone has. */
 export function reset() {
   disk.clear();
-  made.clear();
   disk.set(CACHE, null);
   disk.set(DOCUMENT, null);
 }
@@ -40,7 +37,7 @@ export class Directory {
     if (disk.get(this.uri.slice(0, -1)) instanceof Uint8Array) throw new Error(`A file is in the way: ${this.uri}`);
     if (this.exists) {
       if (options.overwrite) this.delete();
-      else if (options.idempotent) { made.add(this.uri); return; }
+      else if (options.idempotent) return;
       else throw new Error('Directory already exists');
     }
     if (!this.parentDirectory.exists) {
@@ -48,10 +45,9 @@ export class Directory {
       makeParents(this.parentDirectory);
     }
     disk.set(this.uri, null);
-    made.add(this.uri);
   }
   delete() {
-    for (const uri of [...disk.keys()]) if (uri.startsWith(this.uri)) { disk.delete(uri); made.delete(uri); }
+    for (const uri of [...disk.keys()]) if (uri.startsWith(this.uri)) disk.delete(uri);
   }
   list() {
     const names = new Set();

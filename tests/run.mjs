@@ -8,6 +8,7 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const fail = (message) => {
@@ -22,14 +23,11 @@ const tests = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.dirname(tests);
 
 /**
- * The findings that have tests in a file: every `finding('F-n', …)` in it.
- * The Noise tests are named F-24 and are ordinary tests, enforced from the start.
+ * The findings a file seems to have tests for: every `finding('F-n', …)` in its
+ * text. This is for catching a mistyped id before anything runs; what counts in
+ * the end is which findings registered tests during the run (see below).
  */
-const findingsIn = (file) => {
-  const ids = new Set([...fs.readFileSync(file, 'utf8').matchAll(/\bfinding\(\s*'(F-\d+)'/g)].map((m) => m[1]));
-  if (path.basename(file) === 'noise.test.mjs') ids.add('F-24');
-  return ids;
-};
+const findingsIn = (file) => new Set([...fs.readFileSync(file, 'utf8').matchAll(/\bfinding\(\s*'(F-\d+)'/g)].map((m) => m[1]));
 const allFiles = fs.readdirSync(tests).filter((name) => name.endsWith('.test.mjs')).sort().map((name) => path.join(tests, name));
 const known = new Set(allFiles.flatMap((file) => [...findingsIn(file)]));
 
@@ -67,6 +65,10 @@ console.log(`Findings whose tests must pass: ${strict.join(', ') || 'none'}. Tes
 
 const TEST_TIMEOUT_MS = 120_000;   // one test
 const RUN_TIMEOUT_MS = 15 * 60_000; // everything
+// finding() writes the id of every test it registers to this file.
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'yu-tests-'));
+const registry = path.join(scratch, 'registered.txt');
+fs.writeFileSync(registry, '');
 const result = spawnSync(
   process.execPath,
   [
@@ -74,7 +76,12 @@ const result = spawnSync(
     '--test', `--test-timeout=${TEST_TIMEOUT_MS}`,
     ...(files.length ? files : allFiles),
   ],
-  { cwd: repo, stdio: 'inherit', timeout: RUN_TIMEOUT_MS, env: { ...process.env, YU_TEST_STRICT: strict.join(','), YU_TEST_KNOWN: [...known].join(',') } },
+  { cwd: repo, stdio: 'inherit', timeout: RUN_TIMEOUT_MS, env: { ...process.env, YU_TEST_STRICT: strict.join(','), YU_TEST_REGISTRY: registry } },
 );
+const registered = new Set(fs.readFileSync(registry, 'utf8').split('\n').filter(Boolean));
+fs.rmSync(scratch, { recursive: true, force: true });
 if (result.error) fail(`the test run did not finish: ${result.error.message}`);
+// A finding that must pass and is among the chosen files, but registered no test, was not checked at all.
+const unchecked = strict.filter((id) => id !== 'all' && selected.has(id) && !registered.has(id));
+if (unchecked.length) fail(`no test ran for ${unchecked.join(', ')}, although ${unchecked.length > 1 ? 'they are' : 'it is'} to be enforced.`);
 process.exit(result.status ?? 1);

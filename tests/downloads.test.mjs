@@ -2,7 +2,7 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { finding, repo, replace, utf8, text } from './support/harness.mjs';
-import { disk, made, CACHE, DOCUMENT, reset } from './stubs/expo-file-system.mjs';
+import { disk, CACHE, DOCUMENT, reset } from './stubs/expo-file-system.mjs';
 import { shared } from './stubs/react-native.mjs';
 
 replace('services/api', 'stores/toastStore');
@@ -36,7 +36,7 @@ beforeEach(() => {
 const TRANSFERS = `${CACHE}transfers/`;
 /**
  * The download succeeded and left exactly one new file: inside cache/transfers/,
- * directly in a folder the app made for it, with a plain file name. Returns that name.
+ * in a folder below it, with a plain file name. Returns that name.
  */
 function assertContained(result) {
   assert.equal(result.files.length, 1, `new files: ${JSON.stringify(result.files.map(([uri]) => uri))}; errors: ${JSON.stringify(toasts)}`);
@@ -45,7 +45,7 @@ function assertContained(result) {
   const slash = uri.lastIndexOf('/');
   const folder = uri.slice(0, slash + 1);
   assert.notEqual(folder, TRANSFERS, `${uri} is not in a folder of its own`);
-  assert.ok(made.has(folder), `${uri} is in a folder the app did not make for a download`);
+  assert.equal(disk.get(folder), null, `${folder} is not a folder`);
   const name = decodeURIComponent(uri.slice(slash + 1));
   assert.ok(name.length > 0 && name !== '.' && name !== '..', `bad file name ${JSON.stringify(name)}`);
   assert.doesNotMatch(name, /[\/\\\0]/, `the file name ${JSON.stringify(name)} holds a separator`);

@@ -75,32 +75,34 @@ finding('F-13', 'a refresh that ends after the user disconnected does not bring 
   assert.ok(!keychain.dump().includes(CODE), 'the pairing code is back in the keychain');
 });
 
+// stores/authStore.ts, pair(): the new pairing takes the place of the old one directly.
+const pairAgain = async (other) => {
+  api.setPairing(other);
+  await storage.savePairing(other);
+};
+// The same after the user disconnected first.
+const disconnectAndPair = async (other) => {
+  api.setPairing(null);
+  await storage.removePairing();
+  await pairAgain(other);
+};
 for (const [what, other] of [
   ['another computer', { baseUrl: 'https://other-pc.example.test:7878', code: 'another-code', token: 'other-token', expiresAt: Date.now() + 3_600_000 }],
   ['the same computer with a new code', { baseUrl, code: 'new-code-after-reset', token: 'token-for-new-code', expiresAt: Date.now() + 3_600_000 }],
 ]) {
-  finding('F-13', `a refresh that ends after the user paired again with ${what} does not replace the new pairing`, async () => {
-    await duringRefresh(async () => {
-      // stores/authStore.ts, pair(): disconnect first, then the new pairing.
-      api.setPairing(null);
-      await storage.removePairing();
-      api.setPairing(other);
-      await storage.savePairing(other);
+  for (const [how, change] of [['', pairAgain], [', having disconnected first', disconnectAndPair]]) {
+    finding('F-13', `a refresh that ends after the user paired again with ${what}${how} does not replace the new pairing`, async () => {
+      await duringRefresh(() => change(other));
+      assert.deepEqual(api.getPairingState(), other);
+      assert.deepEqual(await storage.getPairing(), other);
     });
-    assert.deepEqual(api.getPairingState(), other);
-    assert.deepEqual(await storage.getPairing(), other);
-  });
+  }
 }
 
 test('a refresh that ends after the user paired again with the same computer and code leaves that pairing usable', async () => {
   // Address and code are what the refresh was started for, so its token may be kept or dropped.
   const again = { baseUrl, code: CODE, token: 'token-from-the-new-pairing', expiresAt: Date.now() + 3_600_000 };
-  await duringRefresh(async () => {
-    api.setPairing(null);
-    await storage.removePairing();
-    api.setPairing(again);
-    await storage.savePairing(again);
-  });
+  await duringRefresh(() => pairAgain(again));
   for (const pairing of [api.getPairingState(), await storage.getPairing()]) {
     assert.equal(pairing.baseUrl, baseUrl);
     assert.equal(pairing.code, CODE);

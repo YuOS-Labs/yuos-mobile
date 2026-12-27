@@ -35,6 +35,8 @@ globalThis.localStorage = local.storage;
 globalThis.sessionStorage = session.storage;
 const cookies = [];
 globalThis.document = { get cookie() { return cookies.join('; '); }, set cookie(value) { cookies.push(String(value)); } };
+// In a browser the same things are reached through `window` too.
+globalThis.window = globalThis;
 
 const web = await repo('services/tokenStorage.web.ts');
 const native = await repo('services/tokenStorage.ts');
@@ -94,25 +96,40 @@ finding('F-28', 'the browser module and the native module export the same names'
 });
 
 finding('F-28', 'each of the two modules can stand in for the other as far as the type checker is concerned', async () => {
-  // Compiles a small file that assigns each module to the type of the other, with the project's own settings.
-  const probe = path.join(REPO, 'services', '__storage_parity_probe.ts').replace(/\\/g, '/');
-  const source = [
-    "import * as native from './tokenStorage';",
-    "import * as web from './tokenStorage.web';",
-    'export const webAsNative: typeof native = web;',
-    'export const nativeAsWeb: typeof web = native;',
-  ].join('\n');
+  // Everything either module exports, types included, must be exported by the other one
+  // and be usable in its place. Checked with the compiler, under the project's own settings.
+  const files = ['tokenStorage.ts', 'tokenStorage.web.ts'].map((name) => path.join(REPO, 'services', name).replace(/\\/g, '/'));
   const found = ts.readConfigFile(path.join(REPO, 'tsconfig.json'), ts.sys.readFile);
   const parsed = ts.parseJsonConfigFileContent(found.config, ts.sys, REPO);
-  const host = ts.createCompilerHost(parsed.options);
-  const original = { fileExists: host.fileExists, readFile: host.readFile, getSourceFile: host.getSourceFile };
-  const isProbe = (file) => file.replace(/\\/g, '/') === probe;
-  host.fileExists = (file) => isProbe(file) || original.fileExists(file);
-  host.readFile = (file) => (isProbe(file) ? source : original.readFile(file));
-  host.getSourceFile = (file, ...rest) => (isProbe(file) ? ts.createSourceFile(file, source, ts.ScriptTarget.ES2022, true) : original.getSourceFile(file, ...rest));
-  const program = ts.createProgram([probe], { ...parsed.options, noEmit: true }, host);
+  const program = ts.createProgram(files, { ...parsed.options, noEmit: true });
+  const checker = program.getTypeChecker();
+  const sources = files.map((file) => program.getSourceFile(file));
   const problems = ts.getPreEmitDiagnostics(program)
-    .filter((d) => d.file && (isProbe(d.file.fileName) || /services[\\/]tokenStorage(\.web)?\.ts$/.test(d.file.fileName)))
+    .filter((d) => sources.includes(d.file))
     .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+
+  const exportsOf = (source) => new Map(checker.getExportsOfModule(checker.getSymbolAtLocation(source))
+    .map((symbol) => [symbol.getName(), symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol]));
+  const [native, web] = sources.map(exportsOf);
+  const sides = [
+    ['value', ts.SymbolFlags.Value, (symbol) => checker.getTypeOfSymbol(symbol)],
+    ['type', ts.SymbolFlags.Type, (symbol) => checker.getDeclaredTypeOfSymbol(symbol)],
+  ];
+  for (const name of [...new Set([...native.keys(), ...web.keys()])].sort()) {
+    const a = native.get(name);
+    const b = web.get(name);
+    if (!a || !b) {
+      problems.push(`${name}: exported by the ${a ? 'native' : 'browser'} module only`);
+      continue;
+    }
+    for (const [side, flag, typeOf] of sides) {
+      const inNative = (a.flags & flag) !== 0;
+      const inWeb = (b.flags & flag) !== 0;
+      if (inNative !== inWeb) problems.push(`${name}: a ${side} in the ${inNative ? 'native' : 'browser'} module only`);
+      if (!inNative || !inWeb) continue;
+      if (!checker.isTypeAssignableTo(typeOf(b), typeOf(a))) problems.push(`${name}: the browser module's ${side} cannot stand in for the native one`);
+      if (!checker.isTypeAssignableTo(typeOf(a), typeOf(b))) problems.push(`${name}: the native module's ${side} cannot stand in for the browser one`);
+    }
+  }
   assert.deepEqual(problems, []);
 });

@@ -1,6 +1,7 @@
 // Shared helpers for the tests.
 import test from 'node:test';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -17,6 +18,8 @@ const strict = new Set((process.env.YU_TEST_STRICT ?? '').split(',').filter(Bool
 export function finding(id, title, fn) {
   if (!/^F-\d+$/.test(id)) throw new Error(`finding(): ${JSON.stringify(id)} is not a finding id like 'F-2'`);
   if (typeof title !== 'string' || typeof fn !== 'function') throw new Error(`finding('${id}'): needs a title and a function`);
+  // The runner checks afterwards that the findings it was asked to enforce really had tests.
+  if (process.env.YU_TEST_REGISTRY) fs.appendFileSync(process.env.YU_TEST_REGISTRY, `${id}\n`);
   const enforced = strict.has('all') || strict.has(id);
   test(`${id}: ${title}`, { todo: enforced ? false : 'not fixed yet' }, fn);
 }

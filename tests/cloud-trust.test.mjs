@@ -45,6 +45,19 @@ async function addComputer() {
   await cloud.connectComputer('dev-1');
   return secret;
 }
+/**
+ * Leaves in the keychain only what an earlier version of the app stored: the account and
+ * this list of computers, as that version wrote them. Nothing the current version wrote
+ * stays. (The phone key is made when it is first needed.)
+ */
+async function earlierVersion(computers) {
+  const { options } = keychain.find('account');
+  keychain.reset();
+  await keychain.setItemAsync('account', JSON.stringify({ token: ACCOUNT.token, accountId: ACCOUNT.account_id, email: ACCOUNT.email }), options);
+  await keychain.setItemAsync('computers', JSON.stringify(computers), options);
+}
+/** A computer that no longer knows this phone: it ends every handshake with "scan my code". */
+const forgetful = { accept: (socket) => socket.close(4403, 'phone_authorization_required') };
 /** The server starts listing its own key for dev-1 and answers the relay itself. */
 async function swapKey() {
   world.devices = [device('dev-1', attackerKey)];
@@ -145,16 +158,60 @@ test('when the server goes back to the scanned key the computer works again', as
   assert.equal((await stored('dev-1')).pcPublicKey, PC);
 });
 
-test('a computer saved by an earlier version of the app that was authorized keeps working', async () => {
-  // What the app stored before it told scanned keys from listed ones.
+test('a scanned computer that turns the phone away is tried again with the scanned key', async () => {
   await addComputer();
   cloud.closeRelay();
-  const [saved] = keychain.all().filter((item) => item.key === 'computers');
-  await keychain.setItemAsync('computers', JSON.stringify([{ id: 'dev-1', name: 'My PC', pcPublicKey: PC, online: true, authorized: true }]), saved.options);
+  world.relay = forgetful;
+  const [state, error] = await settled(cloud.connectComputer('dev-1'), WAIT);
+  assert.equal(state, 'rejected');
+  assert.equal(error.code, 'phone_authorization_required');
+  assert.equal((await stored('dev-1')).authorized, false);
+  await cloud.refreshComputers(account);
+
+  // It is still the computer the user scanned. Once it knows the phone again, the phone connects with the same key.
+  world.relay = pc;
   reset(pc.seen);
+  assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved');
+  assert.equal(pc.seen.handshakes, 1);
+  assert.equal((await stored('dev-1')).pcPublicKey, PC);
+});
+
+// Records written before the app told scanned keys from listed ones. A computer the phone
+// had connected to (authorized), or had scanned and not connected to yet (it still holds the
+// bind secret), got its key from a QR code. The user is not made to scan those again.
+test('a computer saved by an earlier version of the app that was authorized keeps working', async () => {
+  await earlierVersion([{ id: 'dev-1', name: 'My PC', pcPublicKey: PC, online: true, authorized: true }]);
+  // The app uses the saved list before it has refreshed it.
+  assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved', 'before the list is refreshed');
+  assert.equal(pc.seen.handshakes, 1);
+  cloud.closeRelay();
+  const [listed] = await cloud.refreshComputers(account);
+  assert.equal(listed.authorized, true);
+  assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved', 'after the list is refreshed');
+  assert.equal(pc.seen.handshakes, 2);
+  assert.equal((await stored('dev-1')).pcPublicKey, PC);
+});
+
+test('a computer scanned with an earlier version of the app and not connected yet connects with its bind secret', async () => {
+  const secret = b64(random(32));
+  await earlierVersion([{ id: 'dev-1', name: 'My PC', pcPublicKey: PC, online: true, authorized: false, bindSecret: secret }]);
   await cloud.refreshComputers(account);
   assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved');
   assert.equal(pc.seen.handshakes, 1);
+  assert.equal(JSON.parse(pc.seen.payloads[0]).bind_secret, secret);
+  assert.equal((await stored('dev-1')).authorized, true);
+});
+
+test('a computer saved by an earlier version of the app stays known when it turns the phone away', async () => {
+  await earlierVersion([{ id: 'dev-1', name: 'My PC', pcPublicKey: PC, online: true, authorized: true }]);
+  world.relay = forgetful;
+  assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[1]?.code, 'phone_authorization_required');
+  await cloud.refreshComputers(account);
+
+  world.relay = pc;
+  assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved');
+  assert.equal(pc.seen.handshakes, 1);
+  assert.equal((await stored('dev-1')).pcPublicKey, PC);
 });
 
 finding('F-2', 'the key the server lists never replaces the scanned key on the phone', async () => {
@@ -163,13 +220,20 @@ finding('F-2', 'the key the server lists never replaces the scanned key on the p
   const [listed] = await swapKey();
   assert.notEqual(listed.pcPublicKey, ATTACKER, 'refreshComputers returned the server key as the computer key');
   assert.equal((await stored('dev-1')).pcPublicKey, PC, 'the stored key is no longer the scanned one');
+  assertOnlyScannedKeyKept();
   assert.ok(!keychain.dump().includes(secret), 'the bind secret is kept although the key no longer matches');
 
   await addOrIgnore();
   cloud.closeRelay();
   await swapKey();
   assert.equal((await stored('dev-1')).pcPublicKey, PC, 'the stored key of an authorized computer is no longer the scanned one');
+  assertOnlyScannedKeyKept();
 
+  // Everything the phone keeps, not only the field the app reads back.
+  function assertOnlyScannedKeyKept() {
+    assert.ok(keychain.dump().includes(PC), 'the scanned key is no longer in the keychain');
+    assert.ok(!keychain.dump().includes(ATTACKER), 'the key the server listed was written to the keychain');
+  }
   async function addOrIgnore() {
     // Back to the honest server, scan again and connect: an authorized computer.
     world.devices = [device('dev-1', pcKey)];
@@ -202,6 +266,8 @@ finding('F-2', 'a key the server swaps in for an authorized computer is refused 
 
   // The app has words of its own for this error, not the ones for another failure.
   const message = api.relayErrorMessage(refused[1]);
+  assert.equal(typeof message, 'string');
+  assert.ok(message.trim().length > 0, 'the error has no message');
   for (const code of ['device_offline', 'phone_authorization_required', 'handshake_failed', 'network', 'cloud_server_not_configured']) {
     assert.notEqual(message, api.relayErrorMessage(new RelayError(code)), `same message as for ${code}`);
   }
@@ -226,13 +292,15 @@ finding('F-2', 'a computer the server lists but the user never scanned cannot be
   const listed = await cloud.refreshComputers(account);
   assert.equal(listed.find((c) => c.id === 'dev-2')?.authorized, false);
 
+  const sockets = server.relayLog.length;
   const [state, error] = await settled(cloud.connectComputer('dev-2'), WAIT);
   assert.equal(state, 'rejected');
   assert.ok(error instanceof RelayError);
   assert.equal(attacker.seen.handshakes, 0, 'a key that was never scanned completed a handshake');
   assert.equal(attacker.seen.failedHandshakes, 0, 'a handshake was sent for a computer that was never scanned');
-  assert.equal(server.relayLog.length, 0, 'a relay socket was opened for a computer that was never scanned');
+  assert.equal(server.relayLog.length, sockets, 'a relay socket was opened for a computer that was never scanned');
   assert.notEqual((await stored('dev-2'))?.authorized, true);
+  assert.ok(!keychain.dump().includes(ATTACKER), 'the key the server listed was written to the keychain');
 
   // A second refresh, or the server changing the key again, does not make it trusted.
   world.devices = [device('dev-1', pcKey), device('dev-2', pcKey)];
@@ -241,12 +309,12 @@ finding('F-2', 'a computer the server lists but the user never scanned cannot be
   await cloud.refreshComputers(account);
   assert.equal((await settled(cloud.connectComputer('dev-2'), WAIT))[0], 'rejected');
   assert.equal(attacker.seen.handshakes, 0);
+  assert.equal(server.relayLog.length, sockets);
 });
 
 finding('F-2', 'a computer saved by an earlier version of the app that was never authorized needs a scan', async () => {
   // An earlier version stored every listed computer with the key the server gave.
-  const [saved] = keychain.all().filter((item) => item.key === 'account');
-  await keychain.setItemAsync('computers', JSON.stringify([{ id: 'dev-2', name: 'Other PC', pcPublicKey: ATTACKER, online: true, authorized: false }]), saved.options);
+  await earlierVersion([{ id: 'dev-2', name: 'Other PC', pcPublicKey: ATTACKER, online: true, authorized: false }]);
   world.devices = [device('dev-2', attackerKey)];
   world.relay = attacker;
   assert.equal((await settled(cloud.connectComputer('dev-2'), WAIT))[0], 'rejected');

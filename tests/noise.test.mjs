@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { repo, hex, unhex, utf8, text } from './support/harness.mjs';
+import { finding, repo, hex, unhex, utf8, text } from './support/harness.mjs';
 import { ikInitiator, ikResponder, nInitiator, nResponder, cipher, publicKey } from './support/noise-ref.mjs';
 
 const { vectors } = JSON.parse(fs.readFileSync(new URL('./vectors/noise-official.json', import.meta.url), 'utf8'));
@@ -79,7 +79,7 @@ for (const v of IK) {
   const keys = { s: unhex(v.init_static), e: unhex(v.init_ephemeral), rs: unhex(v.init_remote_static) };
   const label = v.source.includes('cacophony') ? 'cacophony keys' : 'snow keys';
   for (const [what, payload] of payloads) {
-    test(`F-24: the app's IK initiator equals the reference (${label}, ${what})`, () => {
+    finding('F-24', `the app's IK initiator equals the reference (${label}, ${what})`, () => {
       const reference = ikInitiator(keys);
       const app = noise.initiate(keys.s, keys.rs, keys.e, payload);
       assert.equal(hex(app.message), hex(reference.write(payload)));
@@ -114,7 +114,7 @@ for (const v of IK) {
   }
 }
 
-test("F-24: the app's IK initiator accepts a reply with no payload, and its ciphers carry empty and many messages", () => {
+finding('F-24', "the app's IK initiator accepts a reply with no payload, and its ciphers carry empty and many messages", () => {
   const v = IK[0];
   const keys = { s: unhex(v.init_static), e: unhex(v.init_ephemeral), rs: unhex(v.init_remote_static) };
   const app = noise.initiate(keys.s, keys.rs, keys.e, new Uint8Array(0));
@@ -137,7 +137,7 @@ test("F-24: the app's IK initiator accepts a reply with no payload, and its ciph
   }
 });
 
-test("F-24: the app's CipherState reproduces the published transport messages", () => {
+finding('F-24', "the app's CipherState reproduces the published transport messages", () => {
   for (const v of IK) {
     const prologue = unhex(v.init_prologue);
     const initiator = ikInitiator({ s: unhex(v.init_static), e: unhex(v.init_ephemeral), rs: unhex(v.init_remote_static), prologue });
@@ -155,7 +155,7 @@ test("F-24: the app's CipherState reproduces the published transport messages", 
   }
 });
 
-test('F-24: the app rejects a handshake reply that is not from the expected computer', () => {
+finding('F-24', 'the app rejects a handshake reply that is not from the expected computer', () => {
   const v = IK[0];
   const keys = { s: unhex(v.init_static), e: unhex(v.init_ephemeral), rs: unhex(v.init_remote_static) };
   const reply = () => {
@@ -180,7 +180,7 @@ test('F-24: the app rejects a handshake reply that is not from the expected comp
   assert.throws(() => impostor.read(fresh().message), 'the first message cannot be read with another key');
 });
 
-test('F-24: the app rejects a transport message that was changed or replayed', () => {
+finding('F-24', 'the app rejects a transport message that was changed or replayed', () => {
   const key = Uint8Array.from({ length: 32 }, (_, i) => i);
   const sender = cipher(key);
   const receiver = new noise.CipherState(key);
@@ -197,7 +197,7 @@ test('F-24: the app rejects a transport message that was changed or replayed', (
 // The notification extension (plugins/notification-service/NotificationService.swift)
 // opens `0x01 || Noise_N message` with the phone key. Swift cannot run here; the file
 // below holds known answers for it, and this test keeps the file honest.
-test('F-24: the known answers for the sealed-push format match the reference', () => {
+finding('F-24', 'the known answers for the sealed-push format match the reference', () => {
   const file = JSON.parse(fs.readFileSync(new URL('./vectors/sealed-push.json', import.meta.url), 'utf8'));
   assert.ok(file.vectors.length >= 3);
   for (const v of file.vectors) {

@@ -47,9 +47,9 @@ for (const [what, reply] of [
     await assert.rejects(cloud.signIn('user@example.test', 'pw'), (error) => {
       assert.ok(error instanceof cloud.CloudError, `got ${error?.constructor?.name}: ${error?.message}`);
       assert.equal(error.status, reply.status);
-      // The message is shown to the user: not the parser's words, not the page.
-      assert.ok(error.message.length > 0);
-      assert.doesNotMatch(error.message, /Unexpected|is not valid JSON|<html|<body/i);
+      // The message is shown to the user: not the JSON parser's words, not the page, not raw JSON.
+      assert.ok(error.message.trim().length > 0);
+      assert.doesNotMatch(error.message, /Unexpected (token|end of|non-whitespace|character|identifier|number|string)|is not valid JSON|JSON\.parse|in JSON at position|SyntaxError|<\/?[a-z][a-z0-9]*[\s>]|<!doctype|\{\s*"/i);
       return true;
     });
     assert.equal(await cloud.getAccount(), null, 'something was stored as an account');
