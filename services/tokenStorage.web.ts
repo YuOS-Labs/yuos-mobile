@@ -3,11 +3,12 @@ import type { Pairing } from './tokenStorage';
 export type { Pairing };
 
 const PAIRING_KEY = 'yu_pairing';
+const CHAT_COMPUTER_KEY = 'yu_chat_computer';
 const CHAT_SESSION_KEY = 'yu_chat_session';
 const PENDING_TASK_KEY = 'yu_pending_task';
 const SELECTED_KEY = 'yu_selected_computer';
 
-// Only the page that paired can use the code to refresh its token.
+// Reloading the page ends the pairing, including access to the token.
 let currentPairing: Pairing | null = null;
 
 export async function saveSelectedComputer(id: string | null): Promise<void> {
@@ -24,51 +25,50 @@ export function setComputerScope(_cloudComputerId: string | null) {}
 
 export async function removeComputerState(_cloudComputerId: string): Promise<void> {}
 
-export async function savePairing(pairing: Pairing): Promise<void> {
+function takeLegacyPairing(): Pairing | null {
+  const raw = localStorage.getItem(PAIRING_KEY);
+  if (raw === null) return null;
   localStorage.removeItem(PAIRING_KEY);
-  currentPairing = pairing;
-  const { baseUrl, token, expiresAt } = pairing;
-  sessionStorage.setItem(PAIRING_KEY, JSON.stringify({ baseUrl, token, expiresAt }));
-}
 
-function parsePairing(raw: string, source: 'legacy' | 'session'): Pairing | null {
   try {
-    const stored = JSON.parse(raw);
-    const { baseUrl, token, expiresAt } = stored;
-    const code = source === 'legacy' ? stored.code : '';
+    const { baseUrl, code, token, expiresAt } = JSON.parse(raw);
     if (typeof baseUrl !== 'string' || typeof code !== 'string') return null;
     if (token !== null && typeof token !== 'string') return null;
     if (expiresAt !== null && typeof expiresAt !== 'number') return null;
+    new URL(baseUrl);
     return { baseUrl, code, token, expiresAt };
   } catch {
     return null;
   }
 }
 
+function rememberPairing(pairing: Pairing, legacyBaseUrl?: string) {
+  // Before chat had its own address, it belonged to the stored pairing.
+  const chatComputer = localStorage.getItem(CHAT_COMPUTER_KEY) ?? legacyBaseUrl;
+  if (chatComputer !== pairing.baseUrl) {
+    localStorage.removeItem(CHAT_SESSION_KEY);
+    localStorage.removeItem(PENDING_TASK_KEY);
+  }
+  localStorage.setItem(CHAT_COMPUTER_KEY, pairing.baseUrl);
+  currentPairing = pairing;
+}
+
+export async function savePairing(pairing: Pairing): Promise<void> {
+  rememberPairing(pairing, takeLegacyPairing()?.baseUrl);
+}
+
 export async function getPairing(): Promise<Pairing | null> {
   if (currentPairing) return currentPairing;
 
-  // Migrate the old record even if its token already needs refreshing.
-  const legacy = localStorage.getItem(PAIRING_KEY);
-  if (legacy !== null) {
-    const pairing = parsePairing(legacy, 'legacy');
-    if (pairing) await savePairing(pairing);
-    else localStorage.removeItem(PAIRING_KEY);
-    return pairing;
-  }
-
-  const raw = sessionStorage.getItem(PAIRING_KEY);
-  if (raw === null) return null;
-  const pairing = parsePairing(raw, 'session');
-  if (pairing?.token && pairing.expiresAt !== null && pairing.expiresAt > Date.now()) return pairing;
-  sessionStorage.removeItem(PAIRING_KEY);
-  return null;
+  const legacy = takeLegacyPairing();
+  if (legacy) rememberPairing(legacy, legacy.baseUrl);
+  return legacy;
 }
 
 export async function removePairing(): Promise<void> {
   currentPairing = null;
-  sessionStorage.removeItem(PAIRING_KEY);
   localStorage.removeItem(PAIRING_KEY);
+  localStorage.removeItem(CHAT_COMPUTER_KEY);
   localStorage.removeItem(CHAT_SESSION_KEY);
   localStorage.removeItem(PENDING_TASK_KEY);
 }
