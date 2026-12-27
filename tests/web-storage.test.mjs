@@ -3,7 +3,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import ts from 'typescript';
-import { again, finding, repo, REPO } from './support/harness.mjs';
+import { finding, repo, restart, REPO } from './support/harness.mjs';
 
 /**
  * A browser Storage that remembers everything ever written to it, also what was
@@ -12,9 +12,15 @@ import { again, finding, repo, REPO } from './support/harness.mjs';
 function fakeStorage() {
   const data = new Map();
   const written = [];
+  const state = { full: false };
   const methods = {
     getItem: (key) => (data.has(String(key)) ? data.get(String(key)) : null),
-    setItem: (key, value) => { written.push(`${key}=${value}`); data.set(String(key), String(value)); },
+    setItem: (key, value) => {
+      // What a browser does when the storage is full or switched off for the page.
+      if (state.full) throw Object.assign(new Error('The quota has been exceeded.'), { name: 'QuotaExceededError' });
+      written.push(`${key}=${value}`);
+      data.set(String(key), String(value));
+    },
     removeItem: (key) => { data.delete(String(key)); },
     clear: () => data.clear(),
     key: (index) => [...data.keys()][index] ?? null,
@@ -27,7 +33,7 @@ function fakeStorage() {
     ownKeys: () => [...data.keys()],
     getOwnPropertyDescriptor: (target, name) => (data.has(name) ? { value: data.get(name), writable: true, enumerable: true, configurable: true } : undefined),
   });
-  return { storage, written, reset: () => { data.clear(); written.length = 0; } };
+  return { storage, written, state, reset: () => { data.clear(); written.length = 0; state.full = false; } };
 }
 const local = fakeStorage();
 const session = fakeStorage();
@@ -66,7 +72,9 @@ beforeEach(async () => {
 });
 
 /** What a page finds after a reload: the same browser storage, nothing in memory. */
-const reloaded = () => again('services/tokenStorage.web.ts');
+const reloaded = () => restart()('services/tokenStorage.web.ts');
+/** Another tab of the same browser: its own memory, the same localStorage. */
+const anotherTab = reloaded;
 /** The same after the browser was closed: sessionStorage is gone as well. */
 const reopened = () => {
   session.reset();
@@ -99,6 +107,7 @@ function assertNoSecretIn(text, where) {
 
 for (const [name, storage] of [['browser', web], ['native', native]]) {
   test(`the ${name} module keeps the chat session, the hand-off and the selected computer`, async () => {
+    await storage.savePairing(pairing);
     await storage.saveChatSessionId('chat-1');
     await storage.savePendingTask(task);
     await storage.saveSelectedComputer('lan');
@@ -127,16 +136,16 @@ for (const [name, storage] of [['browser', web], ['native', native]]) {
     await storage.removePairing();
     assert.equal(await storage.getChatSessionId(), null);
     assert.equal(await storage.getPendingTask(), null);
+    // They are gone, not only out of sight.
+    await storage.savePairing(pairing);
+    assert.equal(await storage.getChatSessionId(), null);
+    assert.equal(await storage.getPendingTask(), null);
   });
 }
 
-test('the browser module finds what an earlier version stored under its keys', async () => {
-  localStorage.setItem('yu_chat_session', 'chat-9');
-  localStorage.setItem('yu_pending_task', JSON.stringify(task));
+test('the browser module finds the selected computer an earlier version stored', async () => {
   localStorage.setItem('yu_selected_computer', 'lan');
   const page = await reloaded();
-  assert.equal(await page.getChatSessionId(), 'chat-9');
-  assert.deepEqual(await page.getPendingTask(), task);
   assert.equal(await page.getSelectedComputer(), 'lan');
 });
 
@@ -241,16 +250,112 @@ for (const [when, next] of [['on the same page', async () => web], ['after a rel
   });
 }
 
-finding('F-9', 'going back to the first computer does not bring the chat of the second along', async () => {
+finding('F-9', 'going back and forth between two computers never mixes their chats', async () => {
   await chatWith(web, pairing);
   await web.savePairing(otherPairing);
+  await assertChatKept(web, false, 'the chat of the first computer is used with the second');
   await web.saveChatSessionId('chat-of-the-second');
+  // Each computer's chat waits for it; it ends when the user disconnects, not when they look elsewhere.
   await web.savePairing(pairing);
-  assert.equal(await web.getChatSessionId(), null, 'the chat of the second computer is used with the first');
-  // And so on, however often the user goes back and forth.
+  await assertChatKept(web, true, 'the chat with the first computer was lost or replaced');
   await web.saveChatSessionId('chat-of-the-first');
-  await (await reloaded()).savePairing(otherPairing);
-  assert.equal(await web.getChatSessionId(), null, 'the chat of the first computer is used with the second');
+  const page = await reloaded();
+  await page.savePairing(otherPairing);
+  assert.notEqual(await page.getChatSessionId(), 'chat-of-the-first', 'the chat of the first computer is used with the second');
+  await page.savePairing(pairing);
+  assert.equal(await page.getChatSessionId(), 'chat-of-the-first', 'the chat with the first computer was lost');
+});
+
+finding('F-9', 'a page that is not paired has no chat and keeps none', async () => {
+  await chatWith(web, pairing);
+  const page = await reloaded();
+  assert.equal(await page.getChatSessionId(), null, 'a page without a pairing was given a chat session');
+  assert.equal(await page.getPendingTask(), null, 'a page without a pairing was given a hand-off');
+  // Whatever it is told to keep cannot be told apart later, so it is not handed to a computer.
+  await page.saveChatSessionId('chat-of-nobody');
+  await page.savePendingTask({ ...task, taskId: 'task-of-nobody' });
+  await page.savePairing(otherPairing);
+  await assertChatKept(page, false, 'what an unpaired page stored was handed to a computer');
+  // The chat of the first computer is untouched by all this.
+  await assertChatKept(web, true, 'an unpaired page changed the chat of a computer');
+});
+
+// Two tabs of one browser share localStorage and nothing else. Each is paired with
+// the computer its user typed in; what one does must not reach the other's computer.
+const otherTask = { taskId: 't9', prompt: 'q', sessionId: 'chat-9', cursor: 0 };
+async function twoTabs() {
+  const tabA = await anotherTab();
+  const tabB = await anotherTab();
+  await chatWith(tabA, pairing);
+  await tabB.savePairing(otherPairing);
+  await tabB.saveChatSessionId('chat-9');
+  await tabB.savePendingTask(otherTask);
+  return [tabA, tabB];
+}
+async function assertOwnChat(tabA, tabB, why) {
+  await assertChatKept(tabA, true, why);
+  assert.equal(await tabB.getChatSessionId(), 'chat-9', why);
+  assert.deepEqual(await tabB.getPendingTask(), otherTask, why);
+}
+
+finding('F-9', 'two tabs paired with different computers each keep their own chat', async () => {
+  const [tabA, tabB] = await twoTabs();
+  await assertOwnChat(tabA, tabB, 'a tab was given the chat of the other tab\'s computer');
+});
+
+finding('F-9', 'a tab that renews its token leaves the chat of the other tab alone', async () => {
+  const [tabA, tabB] = await twoTabs();
+  await tabB.savePairing({ ...otherPairing, token: 'access-token-8' });
+  await assertOwnChat(tabA, tabB, 'renewing the token in one tab changed the chat in the other');
+  await tabA.savePairing({ ...pairing, token: 'access-token-2' });
+  await assertOwnChat(tabA, tabB, 'renewing the token in one tab changed the chat in the other');
+});
+
+finding('F-9', 'a tab that disconnects leaves the chat of the other tab alone', async () => {
+  const [tabA, tabB] = await twoTabs();
+  await tabB.removePairing();
+  await assertChatKept(tabA, true, 'disconnecting one tab ended the chat in the other');
+  await tabB.savePairing(otherPairing);
+  assert.equal(await tabB.getChatSessionId(), null, 'the chat survived disconnecting');
+  assert.equal(await tabB.getPendingTask(), null, 'the hand-off survived disconnecting');
+});
+
+finding('F-9', 'a tab that moves on to another computer leaves the chat of the tab that stays', async () => {
+  const tabA = await anotherTab();
+  const tabB = await anotherTab();
+  await tabA.savePairing(pairing);
+  await chatWith(tabB, pairing);
+  await tabA.savePairing(otherPairing);
+  await assertChatKept(tabB, true, 'pairing one tab with another computer ended the chat in the tab that stayed');
+});
+
+test('two tabs paired with the same computer share its chat', async () => {
+  const tabA = await anotherTab();
+  const tabB = await anotherTab();
+  await chatWith(tabA, pairing);
+  await tabB.savePairing({ ...pairing, token: 'access-token-2' });
+  await assertChatKept(tabB, true, 'the second tab does not see the chat with its computer');
+});
+
+finding('F-9', 'a browser storage that refuses writes does not stop the user from pairing', async () => {
+  local.state.full = true;
+  session.state.full = true;
+  await web.savePairing(pairing);
+  assert.deepEqual(await web.getPairing(), pairing);
+  await web.savePairing({ ...pairing, token: 'access-token-2' });
+  assert.equal((await web.getPairing()).token, 'access-token-2');
+  await web.removePairing();
+  assert.equal(await web.getPairing(), null);
+});
+
+finding('F-9', 'a browser storage that refuses writes does not lose a pairing taken over from an earlier version', async () => {
+  localStorage.setItem('yu_pairing', JSON.stringify(pairing));
+  localStorage.setItem('yu_chat_session', 'chat-1');
+  local.state.full = true;
+  const page = await reloaded();
+  assert.deepEqual(await page.getPairing(), pairing);
+  assert.deepEqual(await page.getPairing(), pairing);
+  assert.equal(localStorage.getItem('yu_pairing'), null, 'the old record was left in localStorage');
 });
 
 finding('F-9', 'a computer at the same host on another port is another computer', async () => {
@@ -271,6 +376,31 @@ finding('F-9', 'the chat of a pairing taken over from an earlier version stays w
   const later = await reopened();
   await later.savePairing(otherPairing);
   await assertChatKept(later, false, 'the chat of the first computer is used with the second');
+});
+
+finding('F-9', 'a chat an earlier version left behind without its pairing is not handed to a computer', async () => {
+  // Whose it was cannot be told any more.
+  localStorage.setItem('yu_chat_session', 'chat-1');
+  localStorage.setItem('yu_pending_task', JSON.stringify(task));
+  await assertChatKept(await reloaded(), false, 'a page without a pairing was given a chat of unknown origin');
+  const page = await reloaded();
+  assert.equal(await page.getPairing(), null);
+  await assertChatKept(page, false, 'a page without a pairing was given a chat of unknown origin');
+  await page.savePairing(otherPairing);
+  await assertChatKept(page, false, 'a chat of unknown origin is used with this computer');
+  await page.removePairing();
+  await page.savePairing(pairing);
+  await assertChatKept(page, false, 'a chat of unknown origin is used with this computer');
+});
+
+finding('F-9', 'pairing anew over an old record keeps the old chat for the old computer only', async () => {
+  localStorage.setItem('yu_pairing', JSON.stringify(pairing));
+  localStorage.setItem('yu_chat_session', 'chat-1');
+  localStorage.setItem('yu_pending_task', JSON.stringify(task));
+  const page = await reloaded();
+  // The user pairs with another computer before the old record was ever read.
+  await page.savePairing(otherPairing);
+  await assertChatKept(page, false, 'the chat of the old computer is used with the new one');
 });
 
 finding('F-28', 'the browser has nothing to do for the calls that are about one computer', async () => {

@@ -41,9 +41,11 @@ keeps an HTTP answer back (`gate()` in `support/harness.mjs` makes one), and
 Android, where `close()` does nothing until a socket has opened. The keychain
 stand-in has a `latency` setting for tests in which two writers must overlap.
 
-`again()` in `support/harness.mjs` loads a second instance of a module of this
-repository: what the app has after a restart or a page reload, with the stored
-data still there and nothing in memory.
+`restart()` in `support/harness.mjs` loads the modules of this repository anew,
+each with its own copy of everything it imports from the repository: what the
+app has after its process was started again or a page was reloaded, with the
+stored data still there and nothing in memory. Two of them at once are two tabs
+of one browser. (`again()` does the same for a single module only.)
 
 `support/fake-cloud.mjs` is a cloud server and a computer for the phone to talk
 to over real local sockets. `support/noise-ref.mjs` is a second implementation

@@ -26,13 +26,15 @@ registerHooks({
   resolve(spec, ctx, next) {
     const parent = ctx.parentURL?.startsWith('file:') ? slash(fileURLToPath(ctx.parentURL)) : '';
     if (!ours(parent)) return next(spec, ctx);
+    // A module loaded by `restart()` brings up its own copy of everything it imports from this repository.
+    const run = ctx.parentURL.match(/\?run=\d+$/)?.[0] ?? '';
     if (spec.startsWith('.')) {
       const base = slash(path.resolve(path.dirname(parent), spec));
       // 'stores/toastStore', with or without the extension in the import.
       const replaced = state.local.get(base.slice(REPO.length + 1).replace(/\.tsx?$/, ''));
       if (replaced) return { url: replaced, shortCircuit: true };
       const found = [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`, base].find(isFile);
-      return found ? { url: pathToFileURL(found).href, shortCircuit: true } : next(spec, ctx);
+      return found ? { url: pathToFileURL(found).href + run, shortCircuit: true } : next(spec, ctx);
     }
     if (!spec.startsWith('node:') && !spec.includes(':')) {
       const stub = `${TESTS}/stubs/${spec.replace(/[\/@]/g, '_')}.mjs`;

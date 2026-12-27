@@ -31,6 +31,18 @@ let instances = 0;
 /** A second, separate instance of a repository module: what the app gets after a restart or a page reload. */
 export const again = (rel) => import(`${pathToFileURL(path.join(REPO, rel)).href}?instance=${++instances}`);
 
+let runs = 0;
+/**
+ * The app after its process was ended and started again: every module of this
+ * repository is loaded anew, the stand-ins (keychain, files) keep what they hold.
+ * `const app = restart(); const { useLockStore } = await app('stores/lockStore.ts');`
+ * Modules loaded through the same `app` share one copy of what they import.
+ */
+export function restart() {
+  const run = ++runs;
+  return (rel) => import(`${pathToFileURL(path.join(REPO, rel)).href}?run=${run}`);
+}
+
 /**
  * Replaces repository modules with the stand-ins in tests/stubs/local for this
  * test file. Call it before the first `repo()` import: `replace('stores/toastStore')`.
