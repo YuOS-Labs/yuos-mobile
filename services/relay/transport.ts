@@ -67,6 +67,7 @@ function withId(kind: number, id: number, data?: Uint8Array): Uint8Array {
 export class RelayConnection {
   readonly ready: Promise<void>;
   closed = false;
+  private closing = false;
   /** Where the computer can be reached directly on the local network, from its handshake reply. */
   lan: string[] = [];
   private ws!: WebSocket;
@@ -83,8 +84,12 @@ export class RelayConnection {
       const payload = target.bindSecret ? encoder.encode(JSON.stringify({ bind_secret: target.bindSecret })) : new Uint8Array(0);
       const handshake = initiate(target.phoneKey, target.pcPublicKey, target.ephemeralKey, payload);
 
-      ws.onopen = () => ws.send(handshake.message);
+      ws.onopen = () => {
+        if (this.closing) ws.close();
+        else ws.send(handshake.message);
+      };
       ws.onmessage = (event) => {
+        if (this.closing || this.closed) return;
         const data = new Uint8Array(event.data as ArrayBuffer);
         try {
           if (this.session) {
@@ -104,8 +109,7 @@ export class RelayConnection {
         const error = new RelayError(code);
         this.closed = true;
         reject(error);
-        for (const pending of this.pending.values()) pending.reject(error);
-        this.pending.clear();
+        this.rejectPending(error);
       };
     });
   }
@@ -137,7 +141,7 @@ export class RelayConnection {
     signal?: AbortSignal,
   ): Promise<{ status: number; headers: Record<string, string> }> {
     await this.ready;
-    if (this.closed) throw new RelayError('network');
+    if (this.closing || this.closed) throw new RelayError('network');
     const id = this.nextId++;
     let status = 0;
     let headers: Record<string, string> = {};
@@ -170,7 +174,15 @@ export class RelayConnection {
     return { status, headers };
   }
 
-  close() {
+  private rejectPending(error: RelayError) {
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
+  }
+
+  close(error = new RelayError('network')) {
+    // The peer may never finish closing the socket.
+    this.closing = true;
+    this.rejectPending(error);
     this.ws.close();
   }
 }
