@@ -13,8 +13,13 @@ import { ikResponder, cipher } from './noise-ref.mjs';
  * 'abort' ends the attempt (iOS, browsers). 'ignore' does nothing and the socket opens all
  * the same: React Native on Android only hands a socket to its native module once it is
  * open, so an earlier `close()` finds nothing to close.
+ *
+ * And when `close()` is called on an open one: 'prompt' closes it. 'stuck' starts the
+ * closing handshake and the other end does not complete it, so the socket's close event
+ * does not come until the connection is cut (`dropRelays()`). A phone on a bad network
+ * waits a minute or so for that.
  */
-export const phone = { closeWhileConnecting: 'abort' };
+export const phone = { closeWhileConnecting: 'abort', closing: 'prompt' };
 globalThis.WebSocket = class extends WebSocket {
   constructor(...args) {
     super(...args);
@@ -22,6 +27,7 @@ globalThis.WebSocket = class extends WebSocket {
   }
   close(...args) {
     if (this.readyState === WebSocket.CONNECTING && phone.closeWhileConnecting === 'ignore') return;
+    if (this.readyState === WebSocket.OPEN && phone.closing === 'stuck') return;
     super.close(...args);
   }
 };
@@ -89,14 +95,15 @@ export async function startCloud({ api = () => ({ json: {} }), relay = (socket) 
 /**
  * The computer's end of a relay socket: answers the Noise IK handshake with
  * `staticKey`, then answers each request with `respond(request)` ->
- * `{ status, body }` (default 200, '{}'). Returns what it saw.
+ * `{ status, body }` (default 200, '{}'); nothing, to stay silent; or a promise of either,
+ * to answer later. Returns what it saw.
  */
 export function computer(staticKey, { reply = '{}', respond = () => ({ status: 200, body: '{}' }) } = {}) {
   const seen = { handshakes: 0, failedHandshakes: 0, payloads: [], phoneKeys: [], requests: [] };
   const encoder = new TextEncoder();
   const accept = (socket) => {
     let channel = null;
-    socket.on('message', (data) => {
+    socket.on('message', async (data) => {
       const bytes = new Uint8Array(data);
       if (!channel) {
         const responder = ikResponder({ s: staticKey, e: new Uint8Array(crypto.randomBytes(32)) });
@@ -120,8 +127,8 @@ export function computer(staticKey, { reply = '{}', respond = () => ({ status: 2
       if (plain[0] !== 1) return; // only request heads are answered
       const request = JSON.parse(new TextDecoder().decode(plain.subarray(1)));
       seen.requests.push(request);
-      const answer = respond(request);
-      if (!answer) return; // stay silent
+      const answer = await respond(request);
+      if (!answer || socket.readyState !== WebSocket.OPEN) return; // stay silent
       const id = new Uint8Array(4);
       new DataView(id.buffer).setUint32(0, request.id);
       const frame = (kind, extra = []) => Uint8Array.from([kind, ...id, ...extra]);

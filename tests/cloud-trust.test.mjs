@@ -3,7 +3,7 @@
 // server must not be able to replace it, or to add a computer the user never scanned.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { finding, repo, b64, random, settled, sleep, until, gate } from './support/harness.mjs';
+import { finding, repo, restart, b64, random, settled, sleep, until, gate } from './support/harness.mjs';
 import { startCloud, startLan, computer, holding, phone, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
@@ -26,14 +26,20 @@ const pcOnLan = computer(pcKey, { reply: JSON.stringify({ lan: [lan.address] }) 
 
 // What the server claims about each device, and who answers its relay sockets.
 // `list`, when set, answers the next requests for the list instead of `devices`.
-const world = { devices: [], relay: pc, list: null };
+// `session`, when set, is the account the next sign-in gets. `claim`, when set, is a gate
+// that holds the answer to a scan back.
+const world = { devices: [], relay: pc, list: null, session: null, claim: null };
+const OTHER_ACCOUNT = { token: 'account-token-2', account_id: 'acc-2', email: 'other@example.test' };
 const device = (id, key) => ({ id, name: 'My PC', online: true, pc_public_key: b64(publicKey(key)) });
 const PAIRINGS = { 'pair-1': 'dev-1', 'pair-2': 'dev-2' };
 const server = await startCloud({
   api: ({ path }) => {
-    if (path === '/v1/sessions') return { json: ACCOUNT };
+    if (path === '/v1/sessions') return { json: world.session ?? ACCOUNT };
     const claim = /^\/v1\/pairings\/([^/]+)\/claim$/.exec(path);
-    if (claim) return { json: world.devices.find((d) => d.id === PAIRINGS[claim[1]]) ?? world.devices[0] };
+    if (claim) {
+      const answer = { json: world.devices.find((d) => d.id === PAIRINGS[claim[1]]) ?? world.devices[0] };
+      return world.claim ? world.claim.passed.then(() => answer) : answer;
+    }
     if (path === '/v1/devices') return world.list ? world.list() : { json: { devices: world.devices } };
     return { json: {} };
   },
@@ -155,10 +161,17 @@ function assertKeyChanged([state, error]) {
 beforeEach(async () => {
   cloud.closeRelay();
   phone.closeWhileConnecting = 'abort';
+  phone.closing = 'prompt';
   server.handlers.upgrade = undefined;
   server.dropRelays();
   lan.drop();
   keychain.latency.ms = 0;
+  keychain.failing.writes = 0;
+  world.list = null;
+  world.claim = null;
+  // Each test starts as a phone nobody is signed in on: whatever the app still has in
+  // mind about the last account's computers ends with that account.
+  if (account) await cloud.signOut(account).catch(() => {});
   keychain.reset();
   api.setCloudComputer(null);
   account = await cloud.signIn('user@example.test', 'pw');
@@ -166,6 +179,8 @@ beforeEach(async () => {
   world.devices = [device('dev-1', pcKey)];
   world.relay = pc;
   world.list = null;
+  world.session = null;
+  world.claim = null;
   lanWorld.answer = lanPc;
 });
 
@@ -228,17 +243,193 @@ test('scanning a new code for the same computer replaces the trusted key', async
   assert.equal((await stored('dev-1')).authorized, true);
 });
 
-test('when the server goes back to the scanned key the computer works again', async () => {
+// A decision of the project owner: a server that listed another key once has shown that it
+// cannot be relied on for this computer. Listing the scanned key again does not undo that;
+// only the user can, by scanning the computer's code again.
+finding('F-2', 'once its key was seen changed, a computer stays refused until its code is scanned again', async () => {
   await addComputer();
   cloud.closeRelay();
   world.devices = [device('dev-1', attackerKey)];
   await cloud.refreshComputers(account);
   world.devices = [device('dev-1', pcKey)];
-  await cloud.refreshComputers(account);
+  const listed = await cloud.refreshComputers(account);
+  assert.equal(listed.find((c) => c.id === 'dev-1').keyChanged, true, 'the list no longer says that the key changed');
+  await assertUntrusted();
   reset(pc.seen);
+  assertKeyChanged(await settled(cloud.connectComputer('dev-1'), WAIT));
+  assertKeyChanged(await settled(meta(), WAIT));
+  assert.equal(pc.seen.handshakes, 0, 'the phone connected without a new scan');
+  await cloud.refreshComputers(account);
+  await assertUntrusted();
+  // Closing the app does not undo it either.
+  const restarted = await restart()('services/cloud.ts');
+  assert.equal((await restarted.getComputers()).find((c) => c.id === 'dev-1').keyChanged, true, 'the mark did not survive a restart of the app');
+  const [state, error] = await settled(restarted.connectComputer('dev-1'), WAIT);
+  restarted.closeRelay();
+  assert.equal(state, 'rejected', 'the restarted app connected without a new scan');
+  assert.equal(error.code, 'computer_key_changed');
+  assert.equal(pc.seen.handshakes, 0, 'the phone connected without a new scan');
+
+  const secret = b64(random(32));
+  await cloud.claimComputer(account, qr(pcKey, secret));
+  assert.ok(!(await stored('dev-1')).keyChanged, 'a new scan did not clear the mark');
   assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved');
-  assert.equal(pc.seen.handshakes, 1, 'the phone still holds the scanned key');
+  assert.equal(pc.seen.handshakes, 1);
+  const again = await cloud.refreshComputers(account);
+  assert.ok(!again.find((c) => c.id === 'dev-1').keyChanged, 'the mark came back after the new scan');
+  assert.equal((await settled(meta(), WAIT))[0], 'resolved');
+});
+
+finding('F-2', 'a request that waits for its answer ends when the key changes, however slowly the socket closes', async () => {
+  const answer = gate();
+  const slow = computer(pcKey, { respond: () => answer.passed.then(() => ({ status: 200, body: 'too late' })) });
+  world.relay = slow;
+  await addComputer();
+  const received = [];
+  const request = cloud.relayRequest('dev-1', { method: 'GET', path: '/api/meta' }, (text) => received.push(text));
+  request.catch(() => {});
+  await until(() => slow.seen.requests.length === 1);
+  phone.closing = 'stuck';
+  await listAttackerKey();
+  assertKeyChanged(await settled(request, 2000));
+  // The session that was cut off is not used for anything else.
+  assertKeyChanged(await settled(meta(), WAIT));
+  assert.equal(slow.seen.requests.length, 1);
+  // The socket is still closing. What comes in on it now is for nobody.
+  answer.open();
+  await sleep(300);
+  assert.deepEqual(received, [], 'the caller was handed data after it was told that the key changed');
+});
+
+finding('F-2', 'a request that waits for its answer ends when its computer is removed, however slowly the socket closes', async () => {
+  const quiet = computer(pcKey, { respond: () => null });
+  world.relay = quiet;
+  await addComputer();
+  const request = meta();
+  request.catch(() => {});
+  await until(() => quiet.seen.requests.length === 1);
+  phone.closing = 'stuck';
+  await cloud.removeComputer(account, 'dev-1');
+  const [state, error] = await settled(request, 2000);
+  assert.equal(state, 'rejected', 'the request is still waiting for a computer that was removed');
+  assert.ok(error instanceof RelayError, `got ${error}`);
+});
+
+finding('F-2', 'a key change is acted on even when the list cannot be saved', async () => {
+  const quiet = computer(pcKey, { respond: () => null });
+  world.relay = quiet;
+  await addComputer();
+  const request = meta();
+  request.catch(() => {});
+  await until(() => quiet.seen.requests.length === 1);
+  world.devices = [device('dev-1', attackerKey)];
+  keychain.failing.writes = Infinity;
+  const [state] = await settled(cloud.refreshComputers(account), WAIT);
+  assert.equal(state, 'rejected', 'the caller is not told that the list could not be saved');
+  assertKeyChanged(await settled(request, 2000));
+  await assertNoRelayLeftOpen(0, 'dev-1');
+  // What the app saw is not forgotten for want of a place to write it: for as long as it
+  // runs, the computer is refused and shown as changed.
+  reset(quiet.seen);
+  assertKeyChanged(await settled(cloud.connectComputer('dev-1'), WAIT));
+  assertKeyChanged(await settled(meta(), WAIT));
+  assert.equal(quiet.seen.handshakes, 0, 'the phone connected again after it had seen the key change');
+  assert.equal((await stored('dev-1')).keyChanged, true, 'the list no longer says that the key changed');
   assert.equal((await stored('dev-1')).pcPublicKey, PC);
+  assert.ok(!keychainHolds(ATTACKER_BYTES));
+
+  // It is written down the next time the list can be saved, whatever the server lists by then.
+  keychain.failing.writes = 0;
+  world.devices = [device('dev-1', pcKey)];
+  const listed = await cloud.refreshComputers(account);
+  assert.equal(listed.find((c) => c.id === 'dev-1').keyChanged, true);
+  const restarted = await restart()('services/cloud.ts');
+  assert.equal((await restarted.getComputers()).find((c) => c.id === 'dev-1').keyChanged, true, 'the mark was not written down once the keychain took it');
+  assert.ok(!keychainHolds(ATTACKER_BYTES));
+
+  // A new scan ends it, as it ends a change that was written down.
+  await cloud.claimComputer(account, qr(pcKey, b64(random(32))));
+  assert.ok(!(await stored('dev-1')).keyChanged, 'a new scan did not clear the mark');
+});
+
+finding('F-2', 'what the app remembers of a key change ends with the account', async () => {
+  await addComputer();
+  cloud.closeRelay();
+  world.devices = [device('dev-1', attackerKey)];
+  keychain.failing.writes = Infinity;
+  await settled(cloud.refreshComputers(account), WAIT);
+  keychain.failing.writes = 0;
+  await cloud.signOut(account);
+  // The next account on this phone has the same computer. It is told nothing of what the
+  // account before it saw, and adds the computer the usual way.
+  world.session = OTHER_ACCOUNT;
+  world.devices = [device('dev-1', pcKey)];
+  const next = await cloud.signIn('other@example.test', 'pw');
+  const [listed] = await cloud.refreshComputers(next);
+  assert.ok(!listed.keyChanged, 'the next account was shown a key change it never saw');
+  assert.ok(!(await stored('dev-1')).keyChanged, 'the next account was shown a key change it never saw');
+  await cloud.claimComputer(next, qr(pcKey, b64(random(32))));
+  assert.ok(!(await stored('dev-1')).keyChanged, 'the next account was shown a key change it never saw');
+  assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved');
+  await cloud.signOut(next);
+});
+
+/** Starts asking for the list and holds the server's answer back; `arrive()` lets it through. */
+async function listOnItsWay() {
+  const held = gate();
+  world.list = () => held.passed.then(() => ({ json: { devices: world.devices } }));
+  const asked = server.log.length;
+  const refreshing = settled(cloud.refreshComputers(account), WAIT);
+  await until(() => server.log.slice(asked).some((request) => request.path === '/v1/devices'));
+  return { arrive: () => { held.open(); return refreshing; } };
+}
+
+finding('F-2', 'a list that arrives after signing out is not written down', async () => {
+  await addComputer();
+  const list = await listOnItsWay();
+  await cloud.signOut(account);
+  assert.deepEqual(await cloud.getComputers(), []);
+  // Whoever asked for it is not handed the computers of an account that is gone.
+  assert.equal((await list.arrive())[0], 'rejected', 'the list of the account that signed out was returned as if nothing had happened');
+  assert.deepEqual(await cloud.getComputers(), [], 'the computers of the account that signed out are back');
+  assert.equal(await cloud.getAccount(), null);
+});
+
+finding('F-2', 'signing out while a list is being written down leaves no computers behind', async () => {
+  await addComputer();
+  // The keychain is slow to hand over the old list, so the sign-out overtakes the write.
+  keychain.latency.ms = 300;
+  const asked = server.log.length;
+  const refreshing = settled(cloud.refreshComputers(account), WAIT);
+  await until(() => server.log.slice(asked).some((request) => request.path === '/v1/devices'));
+  await sleep(50);
+  keychain.latency.ms = 0;
+  await cloud.signOut(account);
+  await refreshing;
+  assert.deepEqual(await cloud.getComputers(), [], 'the computers of the account that signed out are back');
+});
+
+finding('F-2', 'a list for the account that signed out does not reach the next account', async () => {
+  await addComputer();
+  const list = await listOnItsWay();
+  await cloud.signOut(account);
+  world.session = OTHER_ACCOUNT;
+  const next = await cloud.signIn('other@example.test', 'pw');
+  assert.equal(next.token, OTHER_ACCOUNT.token);
+  assert.equal((await list.arrive())[0], 'rejected', 'the list of the account that signed out was returned as if nothing had happened');
+  assert.deepEqual(await cloud.getComputers(), [], 'the next account was given the computers of the one before');
+  assert.equal((await cloud.getAccount()).token, OTHER_ACCOUNT.token);
+});
+
+finding('F-2', 'a scan that the server answers after signing out adds no computer', async () => {
+  world.claim = gate();
+  const asked = server.log.length;
+  const scanning = settled(cloud.claimComputer(account, qr(pcKey, b64(random(32)))), WAIT);
+  await until(() => server.log.slice(asked).some((request) => request.path.endsWith('/claim')));
+  await cloud.signOut(account);
+  world.claim.open();
+  assert.equal((await scanning)[0], 'rejected', 'the scan was reported as done for an account that had signed out');
+  assert.deepEqual(await cloud.getComputers(), [], 'a computer was added for an account that had signed out');
 });
 
 test('a scanned computer that turns the phone away is tried again with the scanned key', async () => {
@@ -479,12 +670,14 @@ finding('F-2', 'a computer saved by an earlier version of the app that was never
 finding('F-2', 'the stored list tells scanned computers from listed ones', async () => {
   world.devices = [device('dev-1', pcKey), device('dev-2', attackerKey)];
   await cloud.claimComputer(account, qr(pcKey, b64(random(32))));
-  assert.equal(record('dev-1').scanned, true, 'a scanned computer is not written down as scanned');
-  assert.ok(!record('dev-1').keyChanged);
+  assert.equal((await stored('dev-1')).scanned, true, 'a scanned computer is not written down as scanned');
+  assert.ok(!(await stored('dev-1')).keyChanged);
   await cloud.refreshComputers(account);
-  assert.equal(record('dev-1').scanned, true);
-  assert.equal(record('dev-2').scanned, false, 'a computer that was only listed is not written down as not scanned');
-  assert.equal(record('dev-2').pcPublicKey, '');
+  assert.equal((await stored('dev-1')).scanned, true);
+  assert.equal((await stored('dev-2')).scanned, false, 'a computer that was only listed is not written down as not scanned');
+  assert.equal((await stored('dev-2')).pcPublicKey, '');
+  // How the app writes the list down is its own business, except that the server's key for
+  // a computer nobody scanned has no place in it.
   // The notification extension reads this list: an array of records with `id` and `name`.
   assert.deepEqual(JSON.parse(keychain.find('computers').value).map((c) => [c.id, c.name]).sort(), [['dev-1', 'My PC'], ['dev-2', 'My PC']]);
 });

@@ -39,7 +39,10 @@ keeps an HTTP answer back (`gate()` in `support/harness.mjs` makes one), and
 `startLan()` is the computer as it is reached directly on the local network.
 `phone.closeWhileConnecting = 'ignore'` makes the phone's sockets behave as on
 Android, where `close()` does nothing until a socket has opened. The keychain
-stand-in has a `latency` setting for tests in which two writers must overlap.
+stand-in has a `latency` setting for tests in which two writers must overlap, and
+`failing.writes` to make writes fail as a locked or full keychain does.
+`phone.closing = 'stuck'` makes an open socket's close event stay away after
+`close()`, as on a network where the other end never completes the closing.
 
 `restart()` in `support/harness.mjs` loads the modules of this repository anew,
 each with its own copy of everything it imports from the repository: what the
