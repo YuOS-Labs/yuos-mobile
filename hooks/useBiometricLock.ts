@@ -340,13 +340,14 @@ export async function requestBiometricUnlock(): Promise<boolean> {
   const ok = await runAuthPrompt();
   const { biometricEnabled } = useSettingsStore.getState();
   const activeUserId = useAuthStore.getState().computer?.id ?? null;
+  // A return during keychain cleanup must already see the prompt's outcome.
   if (!biometricEnabled) {
-    await clearLastBackgroundedAt(activeUserId);
     useLockStore.getState().setStatus('unlocked');
+    await clearLastBackgroundedAt(activeUserId);
     return true;
   }
-  if (ok) await clearLastBackgroundedAt(activeUserId);
   useLockStore.getState().setStatus(ok ? 'unlocked' : 'locked');
+  if (ok) await clearLastBackgroundedAt(activeUserId);
   return ok;
 }
 
