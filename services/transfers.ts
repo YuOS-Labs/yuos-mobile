@@ -100,7 +100,9 @@ async function downloadFile(path: string, onProgress: (fraction: number) => void
   const stat = await retry(() => request<FileStat>(`/api/transfers/file/stat?${query}`));
   const dir = new Directory(Paths.cache, 'transfers', hash(`${path}|${stat.size}|${stat.modified}`));
   dir.create({ idempotent: true, intermediates: true });
-  const file = new File(dir, stat.name);
+  // Keep the computer's file name from directing writes outside this transfer folder.
+  const name = stat.name.split(/[\\/]/).pop();
+  const file = new File(dir, !name || name === '.' || name === '..' ? 'download' : name);
   if (!file.exists) file.create();
   const handle = file.open();
   try {
