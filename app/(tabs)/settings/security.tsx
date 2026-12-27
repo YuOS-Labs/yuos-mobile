@@ -24,8 +24,8 @@ export default function SecurityScreen() {
 
   const setLock = async (on: boolean) => {
     if (on) {
-      if (!(await LocalAuthentication.hasHardwareAsync()) || !(await LocalAuthentication.isEnrolledAsync())) {
-        return Alert.alert('Biometrics Unavailable', `Please set up ${label} in your device settings to enable App Lock.`);
+      if ((await LocalAuthentication.getEnrolledLevelAsync()) === LocalAuthentication.SecurityLevel.NONE) {
+        return Alert.alert('Screen Lock Unavailable', 'Please set up a passcode in your device settings to enable App Lock.');
       }
       // A passer-by must not be able to switch it on.
       if (!(await attemptBiometricAuth())) return;
