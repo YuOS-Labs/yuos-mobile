@@ -1,7 +1,7 @@
 // F-12: a relay connection that stops answering.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { finding, repo, b64, random, settled, until } from './support/harness.mjs';
+import { repo, b64, random, settled, until } from './support/harness.mjs';
 import { startCloud, computer, silentComputer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
@@ -36,7 +36,9 @@ test('a computer that answers is connected at once', async () => {
 // The bound: connecting to a computer that never answers the handshake fails within 25
 // seconds. How the app divides that time is its own choice. A request that was waiting for
 // the connection may try to connect once more, so it gets 25 seconds more.
-finding('F-12', 'a handshake that gets no answer fails in bounded time, closes its socket, and the next attempt starts over', async () => {
+// (This half of F-12 is fixed. The other half, a request that gets no answer on a
+// connection that is up, is not, and has no test yet.)
+test('a handshake that gets no answer fails in bounded time, closes its socket, and the next attempt starts over', async () => {
   const silent = silentComputer();
   world.relay = silent;
   const waiting = cloud.connectComputer('dev-1');
@@ -47,11 +49,13 @@ finding('F-12', 'a handshake that gets no answer fails in bounded time, closes i
   const [state, error] = await settled(waiting, 25_000);
   assert.equal(state, 'rejected', 'connectComputer is still waiting after 25 s');
   assert.ok(error instanceof RelayError, `got ${error}`);
+  assert.equal(error.code, 'network');
 
   // A request made meanwhile ends too. It may have tried one more handshake of its own.
   const [requestState, requestError] = await settled(request, 25_000);
   assert.equal(requestState, 'rejected', 'the request is still waiting');
   assert.ok(requestError instanceof RelayError, `got ${requestError}`);
+  assert.equal(requestError.code, 'network');
 
   // No socket is left open to a computer that never answered.
   assert.ok(silent.seen.opened >= 1);
