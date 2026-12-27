@@ -19,6 +19,7 @@ import {
 } from '../services/api';
 import * as cloud from '../services/cloud';
 import type { CloudAccount, CloudComputer } from '../services/cloud';
+import { RelayError } from '../services/relay/transport';
 import { useChatStore } from './chatStore';
 import { useCalendarStore } from './calendarStore';
 import { useNoteStore } from './noteStore';
@@ -126,6 +127,27 @@ export const useAuthStore = create<AuthState>((set, get) => {
     await get().refreshComputers();
   };
 
+  const signOuts = new Map<CloudAccount | null, Promise<void>>();
+  const selectionWrites = new Set<Promise<void>>();
+
+  const finishSignOut = async () => {
+    // Stop pending selections before clearing the last id they could have written.
+    applyRefreshedComputers([]);
+    const pending = selectionWrites.size > 0;
+    if (pending) await Promise.allSettled(selectionWrites);
+    if (get().computer?.kind !== 'lan') await saveSelectedComputer(null);
+    else if (pending) await saveSelectedComputer('lan');
+    if (get().computer?.kind === 'cloud') activate(null);
+    set({ account: null, computers: [] });
+  };
+
+  const checkSelection = (id: string) => {
+    const chosen = get().computers.find((c) => c.id === id);
+    if (chosen?.keyChanged) throw new RelayError('computer_key_changed');
+    if (chosen && chosen.scanned !== true) throw new RelayError('phone_authorization_required');
+    return chosen;
+  };
+
   return {
     computer: null,
     activation: 0,
@@ -193,25 +215,28 @@ export const useAuthStore = create<AuthState>((set, get) => {
     requestPasswordReset: async (email) => cloud.requestPasswordReset(email),
     resetPassword: async (email, code, password) => cloud.resetPassword(email, code, password),
 
-    signOut: async () => {
+    signOut: () => {
       const account = get().account;
-      if (get().computer?.kind === 'cloud') {
-        activate(null);
-        await saveSelectedComputer(null);
-      }
-      if (account) await cloud.signOut(account);
-      set({ account: null, computers: [] });
+      const pending = signOuts.get(account);
+      if (pending) return pending;
+      // Register before changing state so a concurrent 401 joins this sign-out.
+      const operation = Promise.resolve().then(async () => {
+        if (get().computer?.kind === 'cloud') {
+          activate(null);
+          await saveSelectedComputer(null);
+        }
+        if (account) await cloud.signOut(account);
+        await finishSignOut();
+      }).finally(() => signOuts.delete(account));
+      signOuts.set(account, operation);
+      return operation;
     },
 
     deleteAccount: async () => {
       const account = get().account;
       if (!account) return;
       await cloud.deleteAccount(account);
-      if (get().computer?.kind === 'cloud') {
-        activate(null);
-        await saveSelectedComputer(null);
-      }
-      set({ account: null, computers: [] });
+      await finishSignOut();
     },
 
     refreshComputers: async () => {
@@ -256,14 +281,26 @@ export const useAuthStore = create<AuthState>((set, get) => {
     },
 
     selectComputer: async (id) => {
+      const account = get().account;
       try {
         await cloud.connectComputer(id);
       } finally {
-        set({ computers: await cloud.getComputers() });
+        // A refresh or sign-out may have replaced the list during this read.
+        const previous = get().computers;
+        const computers = await cloud.getComputers();
+        if (get().account === account && get().computers === previous) set({ computers });
       }
-      const chosen = get().computers.find((c) => c.id === id);
+      if (get().account !== account || !checkSelection(id)) return;
+      const write = saveSelectedComputer(id);
+      selectionWrites.add(write);
+      try {
+        await write;
+      } finally {
+        selectionWrites.delete(write);
+      }
+      if (get().account !== account) return;
+      const chosen = checkSelection(id);
       if (!chosen) return;
-      await saveSelectedComputer(id);
       activate(cloudComputer(chosen));
       loadMeta();
     },
