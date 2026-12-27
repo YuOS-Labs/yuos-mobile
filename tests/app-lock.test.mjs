@@ -498,6 +498,25 @@ test('a prompt dismissed after coming back from a long absence leaves the app lo
   await eventually(() => app.status() === 'locked', 'the app is not locked after the prompt was dismissed');
 });
 
+finding('F-8', 'the same when the app is back in front before it has finished tidying up', async () => {
+  await phoneWithLock(0);
+  device.answer = 'user_cancel';
+  await open();
+  await eventually(() => app.status() === 'locked', 'the app is not locked after the prompt was dismissed');
+  device.answer = 'success';
+  keychain.latency.ms = 15;
+  const retry = app.retry();
+  await eventually(() => prompts.length === 2, 'the unlock button did not ask');
+  device.answer = 'user_cancel';
+  await real(5);
+  await leave();
+  pass(5 * HOUR);
+  await comeBack();
+  await retry;
+  keychain.latency.ms = 0;
+  await assertAsks(2, 'the app stayed open after five hours away');
+});
+
 // F-8, from the review of its fix. As the app starts, it knows which computer it is on
 // before it has read that computer's settings. Until it has, it cannot know whether the
 // lock is on, and must not say "unlocked": the page behind would be drawn.
