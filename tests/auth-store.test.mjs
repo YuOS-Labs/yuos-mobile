@@ -1,0 +1,362 @@
+// F-102, F-103, F-106, F-109: which computer the app says it is using.
+// (Findings 2, 3, 6 and 9 of the review of stage M1.) `stores/authStore.ts` decides which
+// computer is the current one. It has to agree with `services/cloud.ts` about which
+// computers can be used at all, and it must not act on answers meant for another account.
+import test, { after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { finding, restart, b64, random, settled, sleep, until, gate } from './support/harness.mjs';
+import { startCloud, computer } from './support/fake-cloud.mjs';
+import { publicKey } from './support/noise-ref.mjs';
+import * as keychain from './stubs/expo-secure-store.mjs';
+
+// Two accounts. Each has its own list of computers on the server, and every sign-in gets
+// a token of its own.
+const A = { account_id: 'acc-a', email: 'a@example.test' };
+const B = { account_id: 'acc-b', email: 'b@example.test' };
+const sessions = new Map(); // token -> email
+const keys = { 'dev-1': random(32), 'dev-2': random(32), 'dev-9': random(32) };
+const pcs = Object.fromEntries(Object.entries(keys).map(([id, key]) => [id, computer(key)]));
+const device = (id, key = keys[id]) => ({ id, name: `PC ${id}`, online: true, pc_public_key: b64(publicKey(key)) });
+const PAIRINGS = { 'pair-1': 'dev-1', 'pair-2': 'dev-2', 'pair-9': 'dev-9' };
+// `lists` is what the server lists for each account (by email). `status`, when set for an
+// account, is the HTTP status its list requests get instead. `hold`, when set, keeps the
+// answer to the next list request of that account back until the gate opens.
+const world = { lists: {}, status: {}, hold: null };
+const server = await startCloud({
+  api: async ({ method, path, auth, body }) => {
+    if (path === '/v1/sessions' && method === 'POST') {
+      const account = JSON.parse(body).email === B.email ? B : A;
+      const token = `token-${sessions.size + 1}`;
+      sessions.set(token, account.email);
+      return { json: { ...account, token } };
+    }
+    const claim = /^\/v1\/pairings\/([^/]+)\/claim$/.exec(path);
+    if (claim) return { json: device(PAIRINGS[claim[1]]) };
+    if (path === '/v1/devices' && method === 'GET') {
+      const email = sessions.get(auth.replace('Bearer ', ''));
+      const hold = world.hold;
+      if (hold && hold.email === email) {
+        world.hold = null;
+        hold.reached = true;
+        await hold.gate.passed;
+        if (hold.answer) return hold.answer;
+      }
+      if (world.status[email]) return { status: world.status[email], json: { error: 'refused' } };
+      return { json: { devices: world.lists[email] ?? [] } };
+    }
+    return { json: {} };
+  },
+  relay: (socket, req) => {
+    const id = new URL(req.url, 'http://relay').searchParams.get('device');
+    if (!pcs[id]) return socket.close(4404, 'device_offline');
+    pcs[id].accept(socket, req);
+  },
+});
+/** Holds the next list request of `account` back; `release(answer?)` lets it go, with `answer` instead of the list. */
+function holdList(account) {
+  const hold = { email: account.email, gate: gate(), reached: false, answer: null };
+  world.hold = hold;
+  return { get reached() { return hold.reached; }, release(answer = null) { hold.answer = answer; hold.gate.open(); } };
+}
+
+// A computer on the local network.
+const lan = http.createServer(async (req, res) => {
+  for await (const _ of req) { /* the body is not looked at */ }
+  if (req.url === '/api/auth/token') return res.end(JSON.stringify({ access_token: 'lan-token', expires_at: Math.floor(Date.now() / 1000) + 3600 }));
+  res.end(JSON.stringify({ hostname: 'lan-pc', model: 'm', provider: 'p', version: '1' }));
+});
+await new Promise((resolve) => lan.listen(0, '127.0.0.1', resolve));
+const LAN = `http://127.0.0.1:${lan.address().port}`;
+
+// The app. Every test starts it anew; `relaunch()` ends it and starts it again with what
+// the keychain holds.
+let app = null;
+async function launch() {
+  app?.cloud.closeRelay();
+  const load = restart();
+  app = {
+    store: (await load('stores/authStore.ts')).useAuthStore,
+    cloud: await load('services/cloud.ts'),
+    api: await load('services/api.ts'),
+  };
+  await app.store.getState().restoreToken();
+}
+const relaunch = launch;
+const auth = () => app.store.getState();
+/** Waits for what the app started on its own (the refresh after a launch, the computer's details). */
+const idle = async () => {
+  for (let quiet = 0, seen = -1; quiet < 8;) {
+    await sleep(10);
+    if (server.log.length === seen) quiet += 1;
+    else [quiet, seen] = [0, server.log.length];
+  }
+};
+after(() => {
+  app?.cloud.closeRelay();
+  server.close();
+  lan.closeAllConnections();
+  lan.close();
+});
+
+const qr = (id) => `yuos://bind?p=${Object.keys(PAIRINGS).find((p) => PAIRINGS[p] === id)}&k=${b64(publicKey(keys[id]))}&t=${b64(random(32))}`;
+/** Scans a computer's code and opens it, as the computers page does. */
+async function use(id) {
+  await auth().addComputer(qr(id));
+  await auth().selectComputer(id);
+}
+const listed = (id) => auth().computers.find((c) => c.id === id);
+function assertCurrent(id) {
+  assert.equal(auth().computer?.id, id);
+  assert.equal(auth().isAuthenticated, true);
+  assert.equal(app.api.getCloudComputer(), id, 'requests do not go to the current computer');
+}
+function assertNoCurrent(why) {
+  assert.equal(auth().isAuthenticated, false, why);
+  assert.equal(auth().computer, null, why);
+  assert.equal(app.api.getCloudComputer(), null, 'requests still go to the computer the app has left');
+}
+
+beforeEach(async () => {
+  keychain.reset();
+  keychain.failing.writes = 0;
+  Object.assign(world, { lists: { [A.email]: [device('dev-1'), device('dev-2')], [B.email]: [device('dev-9')] }, status: {}, hold: null });
+  await launch();
+  await auth().signIn(A.email, 'pw');
+  await idle();
+});
+
+// ── After a restart ──────────────────────────────────────────────────────────
+
+test('the computer the user was using is the current one after a restart', async () => {
+  await use('dev-1');
+  await relaunch();
+  assertCurrent('dev-1');
+  assert.equal(auth().isLoading, false);
+  await idle();
+  assertCurrent('dev-1');
+});
+
+finding('F-102', 'a computer whose key changed is not the current one after a restart', async () => {
+  await use('dev-1');
+  // The change is found while the app is doing something else, and the app is closed.
+  world.lists[A.email] = [device('dev-1', random(32)), device('dev-2')];
+  await app.cloud.refreshComputers(auth().account);
+  world.status[A.email] = 500; // the list cannot be fetched during the next launch
+  await relaunch();
+  assertNoCurrent('a computer that cannot be connected to was made the current one');
+  assert.equal(auth().isLoading, false);
+  assert.equal(auth().account?.email, A.email, 'the user is no longer signed in');
+  assert.equal(listed('dev-1')?.keyChanged, true);
+  await idle();
+  assertNoCurrent('a computer that cannot be connected to was made the current one');
+});
+
+finding('F-102', 'a computer that has to be scanned again is not the current one after a restart', async () => {
+  await use('dev-1');
+  // The computer leaves the account and comes back: the phone no longer holds a key for it.
+  world.lists[A.email] = [device('dev-2')];
+  await app.cloud.refreshComputers(auth().account);
+  world.lists[A.email] = [device('dev-1'), device('dev-2')];
+  await app.cloud.refreshComputers(auth().account);
+  world.status[A.email] = 500;
+  await relaunch();
+  assert.equal(listed('dev-1')?.scanned, false);
+  assertNoCurrent('a computer that was never scanned was made the current one');
+  await idle();
+  assertNoCurrent('a computer that was never scanned was made the current one');
+});
+
+// ── While the app runs ───────────────────────────────────────────────────────
+
+finding('F-102', 'when the key of the current computer changes, the app leaves that computer', async () => {
+  await use('dev-1');
+  world.lists[A.email] = [device('dev-1', random(32)), device('dev-2')];
+  await auth().refreshComputers();
+  assert.equal(listed('dev-1')?.keyChanged, true);
+  assertNoCurrent('the app still says it is using a computer it cannot connect to');
+  assert.equal(auth().account?.email, A.email, 'the user is no longer signed in');
+});
+
+finding('F-102', 'when the current computer is no longer on the account, the app leaves it', async () => {
+  await use('dev-1');
+  world.lists[A.email] = [device('dev-2')];
+  await auth().refreshComputers();
+  assert.equal(listed('dev-1'), undefined);
+  assertNoCurrent('the app still says it is using a computer that is gone');
+});
+
+finding('F-102', 'the same when the launch finds the change', async () => {
+  await use('dev-1');
+  world.lists[A.email] = [device('dev-1', random(32)), device('dev-2')];
+  await relaunch();
+  await idle();
+  await until(() => listed('dev-1')?.keyChanged === true);
+  assertNoCurrent('the app still says it is using a computer it cannot connect to');
+});
+
+test('a change to another computer leaves the current one alone', async () => {
+  await use('dev-2');
+  await use('dev-1');
+  world.lists[A.email] = [device('dev-1'), device('dev-2', random(32))];
+  await auth().refreshComputers();
+  assert.equal(listed('dev-2')?.keyChanged, true);
+  assertCurrent('dev-1');
+});
+
+test('a computer on the local network stays the current one whatever happens to the account\'s computers', async () => {
+  await use('dev-1');
+  await auth().pair(LAN, 'pairing-code');
+  world.lists[A.email] = [device('dev-1', random(32))];
+  await auth().refreshComputers();
+  assert.equal(auth().computer?.kind, 'lan');
+  assert.equal(auth().isAuthenticated, true);
+});
+
+test('a computer that can be used again after a new scan becomes the current one', async () => {
+  await use('dev-1');
+  world.lists[A.email] = [device('dev-1', random(32)), device('dev-2')];
+  await auth().refreshComputers().catch(() => {});
+  world.lists[A.email] = [device('dev-1'), device('dev-2')];
+  await use('dev-1');
+  assertCurrent('dev-1');
+  await auth().refreshComputers();
+  assertCurrent('dev-1');
+});
+
+// ── When the list cannot be fetched or written down ──────────────────────────
+
+finding('F-109', 'a key change that could not be written down still shows, and the app leaves that computer', async () => {
+  await use('dev-1');
+  world.lists[A.email] = [device('dev-1', random(32)), device('dev-2')];
+  keychain.failing.writes = Infinity;
+  const [outcome] = await settled(auth().refreshComputers(), 3000);
+  keychain.failing.writes = 0;
+  assert.equal(outcome, 'rejected', 'the caller is not told that the list could not be saved');
+  assert.equal(listed('dev-1')?.keyChanged, true, 'the list on screen does not show the key change');
+  assertNoCurrent('the app still says it is using a computer it cannot connect to');
+});
+
+test('a list that cannot be fetched leaves everything as it was, and the caller is told', async () => {
+  await use('dev-1');
+  const before = auth().computers;
+  world.status[A.email] = 500;
+  const [outcome] = await settled(auth().refreshComputers(), 3000);
+  assert.equal(outcome, 'rejected');
+  assert.deepEqual(auth().computers, before);
+  assertCurrent('dev-1');
+});
+
+// ── Answers for an account that is gone ──────────────────────────────────────
+
+test('a 401 for the account that is signed in signs it out', async () => {
+  await use('dev-1');
+  world.status[A.email] = 401;
+  assert.equal((await settled(auth().refreshComputers(), 3000))[0], 'resolved');
+  assert.equal(auth().account, null);
+  assert.equal(await app.cloud.getAccount(), null);
+  assertNoCurrent('a signed-out account still has a current computer');
+});
+
+/** A's list request is under way; A signs out and B signs in. Returns the request and how to answer it. */
+async function listOutlivesAccount() {
+  const held = holdList(A);
+  const request = auth().refreshComputers();
+  request.catch(() => {});
+  await until(() => held.reached);
+  await auth().signOut();
+  await auth().signIn(B.email, 'pw');
+  await use('dev-9');
+  return { held, request };
+}
+async function assertSignedInAsB() {
+  assert.equal(auth().account?.email, B.email, 'the account that is signed in was signed out');
+  assert.equal((await app.cloud.getAccount())?.email, B.email, 'the account that is signed in was removed from the keychain');
+  assert.deepEqual(auth().computers.map((c) => c.id), ['dev-9']);
+  assertCurrent('dev-9');
+}
+
+finding('F-106', 'a 401 for an account that has signed out does not sign the next account out', async () => {
+  const { held, request } = await listOutlivesAccount();
+  held.release({ status: 401, json: { error: 'The session has ended.' } });
+  assert.equal((await settled(request, 3000))[0], 'resolved', 'an answer for an account that is gone was reported as a failure');
+  await idle();
+  await assertSignedInAsB();
+});
+
+finding('F-106', 'a 401 for an earlier session of the same account does not sign the new session out', async () => {
+  await use('dev-1');
+  const held = holdList(A);
+  const request = auth().refreshComputers();
+  request.catch(() => {});
+  await until(() => held.reached);
+  await auth().signOut();
+  await auth().signIn(A.email, 'pw');
+  await use('dev-1');
+  const token = auth().account.token;
+  held.release({ status: 401, json: { error: 'The session has ended.' } });
+  assert.equal((await settled(request, 3000))[0], 'resolved', 'an answer for a session that is gone was reported as a failure');
+  await idle();
+  assert.equal(auth().account?.token, token, 'the session that is signed in was signed out');
+  assert.equal((await app.cloud.getAccount())?.token, token);
+  assertCurrent('dev-1');
+});
+
+finding('F-106', 'a list for an account that has signed out is dropped without a word', async () => {
+  const { held, request } = await listOutlivesAccount();
+  held.release();
+  assert.equal((await settled(request, 3000))[0], 'resolved', 'an answer for an account that is gone was reported as a failure');
+  await assertSignedInAsB();
+});
+
+finding('F-106', 'a failure for an account that has signed out is dropped without a word', async () => {
+  const { held, request } = await listOutlivesAccount();
+  held.release({ status: 500, json: { error: 'The server is busy.' } });
+  assert.equal((await settled(request, 3000))[0], 'resolved', 'an answer for an account that is gone was reported as a failure');
+  await assertSignedInAsB();
+});
+
+test('an answer that comes after signing out, with nobody signed in, changes nothing', async () => {
+  await use('dev-1');
+  const held = holdList(A);
+  const request = auth().refreshComputers();
+  request.catch(() => {});
+  await until(() => held.reached);
+  await auth().signOut();
+  held.release({ status: 401, json: { error: 'The session has ended.' } });
+  assert.equal((await settled(request, 3000))[0], 'resolved');
+  assert.equal(auth().account, null);
+  assert.deepEqual(auth().computers, []);
+});
+
+// ── Telling the pages that the computer was opened again ─────────────────────
+
+finding('F-103', '`activation` goes up every time a computer is made the current one, also the same one again', async () => {
+  const count = () => auth().activation;
+  assert.equal(typeof count(), 'number');
+  let last = count();
+  const wentUp = (what) => {
+    assert.ok(count() > last, `activation did not go up when ${what}`);
+    last = count();
+  };
+  await use('dev-1');
+  wentUp('a computer was opened');
+  await auth().selectComputer('dev-1');
+  wentUp('the same computer was opened again');
+  await use('dev-1');
+  wentUp('the same computer was scanned and opened again');
+  await use('dev-2');
+  wentUp('another computer was opened');
+  await auth().pair(LAN, 'pairing-code');
+  wentUp('a computer on the local network was paired');
+  await auth().selectComputer('dev-1');
+  wentUp('a cloud computer was opened');
+  await auth().selectLan();
+  wentUp('the computer on the local network was opened');
+  // Nothing was opened:
+  await auth().refreshComputers();
+  assert.equal(count(), last, 'activation went up on a refresh');
+  await relaunch();
+  assert.equal(auth().computer?.kind, 'lan');
+  assert.ok(count() > 0, 'activation did not go up when the launch opened the computer');
+});

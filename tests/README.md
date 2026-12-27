@@ -28,7 +28,9 @@ modules with the stand-ins in `stubs/`:
 |---|---|
 | `stubs/expo-secure-store.mjs` | keychain kept in memory, one set of items per `keychainService`; records the options of each write |
 | `stubs/expo-file-system.mjs` | files kept in memory; joins paths with the library's own code; a file or folder needs its parent folder unless it is created with `intermediates` |
-| `stubs/react-native.mjs` | `Platform` and `Share` (records what was shared) |
+| `stubs/react-native.mjs` | `Platform`, `Share` (records what was shared) and `Alert` (records the alerts shown) |
+| `stubs/expo-router.mjs` | `router`: records where the app asked to go |
+| `stubs/expo-notifications.mjs` | the notification the user tapped last; a test taps one with `tap(data)` |
 | `stubs/expo-*.mjs` | the few other calls the tested modules make |
 | `stubs/local/*.mjs` | stand-ins for modules of this repository; a test opts in with `replace()` |
 
@@ -54,6 +56,12 @@ of one browser. (`again()` does the same for a single module only.)
 to over real local sockets. `support/noise-ref.mjs` is a second implementation
 of the Noise handshakes, written from the specification.
 
+`support/hooks.mjs` runs one React hook, or a component that renders nothing,
+without a renderer: `mount(useHook)` calls it, runs its effects, and calls it
+again when a store it reads or a state it holds changes. Pages and components
+that draw something are not run by these tests; what they do is read in code
+review.
+
 Tests put the app into a state through the app's own functions (sign in, claim
 a computer, connect) and not by writing stored records by hand, so they do not
 depend on how the app lays out what it stores. The exceptions are the tests
@@ -71,7 +79,8 @@ tests are enforced. When a fix lands, its finding is added there. A test for a
 finding is written with `finding('F-<n>', title, fn)` from `support/harness.mjs`.
 Numbers from 101 on are not from the audit: they are findings of the reviews
 that look at a whole stage of fixes at once (F-105 is the fifth finding of the
-review of the first stage).
+review of the first stage). F-102, F-103, F-104, F-106 and F-109 are in
+`auth-store.test.mjs` and `approval-taps.test.mjs`.
 
 A "todo" test that fails today shows the problem; the same test passing is the
 check that a fix works.

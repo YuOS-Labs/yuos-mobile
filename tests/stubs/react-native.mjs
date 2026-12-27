@@ -10,3 +10,8 @@ export const shared = [];
 export const Share = {
   share: async (content, options) => { shared.push({ content, options }); return { action: 'sharedAction' }; },
 };
+/** The alerts the app showed. */
+export const alerts = [];
+export const Alert = {
+  alert: (title, message, buttons) => { alerts.push({ title, message, buttons }); },
+};
