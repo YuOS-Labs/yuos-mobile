@@ -305,9 +305,10 @@ for (const [what, away, back] of [
   });
 }
 
-// F-8, from the review of its fix. Passing a prompt answers for the absence that led to
-// it. An absence that began while the prompt was up, or while the app was still tidying up
-// after it, is a new one.
+// F-8, from the review of its fix. Passing a prompt does not answer for time away that
+// comes after it: when the answer reaches the app while it is in the background, or the
+// app is left while it is still tidying up after the answer, the time away from then on
+// counts.
 finding('F-8', 'leaving the app while the prompt is up starts a new absence', async () => {
   await phoneWithLock(0);
   // The answer reaches the app after the person has left it for another app.
@@ -351,6 +352,150 @@ finding('F-8', 'leaving the app right after the unlock button\'s prompt was pass
   pass(5 * HOUR);
   await comeBack();
   await assertAsks(2, 'the app stayed open after five hours away');
+});
+
+// F-8 and F-23, from the second review. On Android 10 and earlier the system asks for the
+// passcode on a screen of its own: the app is left ('background') while the person
+// types and is back in front when they are done. That is not an absence to ask about
+// again: the time away counts from the last prompt that was passed, when that is later
+// than the moment the app was left. The answer and the return reach the app one right
+// after the other, in either order.
+const TYPING = 5 * SECOND;
+/** A phone with a passcode only, the lock on "Immediately", the app locked after a dismissed prompt. */
+async function lockedPasscodePhone() {
+  await phoneWithLock(0);
+  device.biometrics = false;
+  device.answer = 'user_cancel';
+  await open();
+  await eventually(() => app.status() === 'locked', 'the app is not locked after the prompt was dismissed');
+}
+/** The passcode screen: the app is left, the person types, the answer comes; the app is back in front after it. */
+const typedThenBack = async () => { await leave(); pass(TYPING); return 'success'; };
+/** The same, but the app is back in front just before the answer comes. */
+const backThenTyped = async () => { await leave(); pass(TYPING); await comeBack(); return 'success'; };
+
+finding('F-23', 'a passcode typed on the system\'s own screen opens the app, and the app does not ask again', async () => {
+  await phoneWithLock(0);
+  device.biometrics = false;
+  device.answer = typedThenBack;
+  await open();
+  await eventually(() => app.status() === 'unlocked', 'the app did not open after the passcode was typed');
+  await comeBack();
+  await assertStaysOpen(1, 'the app locked again although the passcode had just been typed');
+});
+
+finding('F-23', 'the same when the app is back in front just before the answer comes', async () => {
+  await phoneWithLock(0);
+  device.biometrics = false;
+  device.answer = backThenTyped;
+  await open();
+  await eventually(() => app.status() === 'unlocked', 'the app did not open after the passcode was typed');
+  await assertStaysOpen(1, 'the app locked again although the passcode had just been typed');
+});
+
+finding('F-23', 'the unlock button\'s passcode screen opens the app, and the app does not ask again', async () => {
+  await lockedPasscodePhone();
+  device.answer = typedThenBack;
+  assert.equal(await app.retry(), true);
+  await comeBack();
+  await assertStaysOpen(2, 'the app locked again although the passcode had just been typed');
+});
+
+finding('F-23', 'the same when the app is back in front just before the answer comes (unlock button)', async () => {
+  await lockedPasscodePhone();
+  device.answer = backThenTyped;
+  assert.equal(await app.retry(), true, 'a passcode that was typed correctly was turned down');
+  await assertStaysOpen(2, 'the app locked again although the passcode had just been typed');
+});
+
+finding('F-23', 'the same when the app is back in front while it is still tidying up (unlock button)', async () => {
+  await lockedPasscodePhone();
+  device.answer = typedThenBack;
+  keychain.latency.ms = 15;
+  const retry = app.retry();
+  await eventually(() => prompts.length === 2, 'the unlock button did not ask');
+  await real(5);
+  await comeBack();
+  assert.equal(await retry, true, 'a passcode that was typed correctly was turned down');
+  keychain.latency.ms = 0;
+  await assertStaysOpen(2, 'the app locked again although the passcode had just been typed');
+});
+
+finding('F-23', 'after a passcode typed on the system\'s own screen, a real absence asks again', async () => {
+  await phoneWithLock(0);
+  device.biometrics = false;
+  device.answer = typedThenBack;
+  await open();
+  await eventually(() => app.status() === 'unlocked', 'the app did not open after the passcode was typed');
+  await comeBack();
+  await assertStaysOpen(1, 'the app locked again although the passcode had just been typed');
+  device.answer = 'user_cancel';
+  await leave();
+  pass(2 * SECOND);
+  await comeBack();
+  await assertAsks(1, 'the app stayed open after two seconds away');
+});
+
+// Switching the lock on asks first, on the same passcode screen.
+for (const [order, screen] of [['after', typedThenBack], ['just before', backThenTyped]]) {
+  finding('F-23', `switching the lock on with the passcode does not lock the app at once (back in front ${order} the answer)`, async () => {
+    await open();
+    device.biometrics = false;
+    device.answer = screen;
+    assert.equal(await app.prove(), true);
+    await app.settings().setBiometricEnabled(true);
+    await app.settings().setBiometricLockTimeoutMs(0);
+    if (screen === typedThenBack) await comeBack();
+    await assertStaysOpen(1, 'the app locked itself right after the lock was switched on');
+    // A glance at the notifications a while later is no absence either.
+    pass(MINUTE);
+    await appState('inactive');
+    await comeBack();
+    await assertStaysOpen(1, 'a glance elsewhere locked the app');
+  });
+}
+
+finding('F-8', 'time away while the lock was off does not count once it is on', async () => {
+  await open();
+  await leave();
+  pass(HOUR);
+  await comeBack();
+  await app.settings().setBiometricEnabled(true);
+  await app.settings().setBiometricLockTimeoutMs(0);
+  pass(MINUTE);
+  await appState('inactive');
+  await comeBack();
+  await assertStaysOpen(0, 'a glance elsewhere locked the app');
+});
+
+// A prompt that is still up when the person comes back decides by its answer.
+test('a prompt passed after coming back from a long absence opens the app', async () => {
+  await phoneWithLock(0);
+  let answer;
+  device.answer = () => new Promise((resolve) => { answer = resolve; });
+  await open().catch(() => {});
+  await eventually(() => prompts.length === 1 && app.status() === 'unlocking', 'the app did not ask');
+  await leave();
+  pass(5 * HOUR);
+  await comeBack();
+  await real(30);
+  assert.equal(app.status(), 'unlocking');
+  answer('success');
+  await eventually(() => app.status() === 'unlocked', 'the app did not open after the prompt was passed');
+  await assertStaysOpen(1, 'the app locked again although the prompt had just been passed');
+});
+
+test('a prompt dismissed after coming back from a long absence leaves the app locked', async () => {
+  await phoneWithLock(0);
+  let answer;
+  device.answer = () => new Promise((resolve) => { answer = resolve; });
+  await open().catch(() => {});
+  await eventually(() => prompts.length === 1 && app.status() === 'unlocking', 'the app did not ask');
+  await leave();
+  pass(5 * HOUR);
+  await comeBack();
+  answer('user_cancel');
+  await eventually(() => app.status() === 'locked', 'the app is not locked after the prompt was dismissed');
 });
 
 // F-8, from the review of its fix. As the app starts, it knows which computer it is on
