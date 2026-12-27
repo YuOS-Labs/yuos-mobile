@@ -82,6 +82,8 @@ const registered = new Set(fs.readFileSync(registry, 'utf8').split('\n').filter(
 fs.rmSync(scratch, { recursive: true, force: true });
 if (result.error) fail(`the test run did not finish: ${result.error.message}`);
 // A finding that must pass and is among the chosen files, but registered no test, was not checked at all.
-const unchecked = strict.filter((id) => id !== 'all' && selected.has(id) && !registered.has(id));
+// With `all`, that is every finding the chosen files have tests for.
+const enforced = strict.includes('all') ? [...selected] : strict.filter((id) => selected.has(id));
+const unchecked = enforced.filter((id) => !registered.has(id));
 if (unchecked.length) fail(`no test ran for ${unchecked.join(', ')}, although ${unchecked.length > 1 ? 'they are' : 'it is'} to be enforced.`);
 process.exit(result.status ?? 1);

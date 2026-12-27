@@ -33,13 +33,12 @@ test('a computer that answers is connected at once', async () => {
   assert.equal((await settled(cloud.connectComputer('dev-1'), 5000))[0], 'resolved');
 });
 
-// The limit itself is the implementation's choice, up to 20 seconds for one handshake.
-// The test waits 5 seconds longer than that, for what the app does before and after the
-// handshake; a request that was waiting on it may take one more handshake after that.
+// The bound: connecting to a computer that never answers the handshake fails within 25
+// seconds. How the app divides that time is its own choice. A request that was waiting for
+// the connection may try to connect once more, so it gets 25 seconds more.
 finding('F-12', 'a handshake that gets no answer fails in bounded time, closes its socket, and the next attempt starts over', async () => {
   const silent = silentComputer();
   world.relay = silent;
-  const started = Date.now();
   const waiting = cloud.connectComputer('dev-1');
   const request = cloud.relayRequest('dev-1', { method: 'GET', path: '/api/meta' }, () => {});
   // If this test stops early, what is still waiting must not outlive it.
@@ -48,10 +47,9 @@ finding('F-12', 'a handshake that gets no answer fails in bounded time, closes i
   const [state, error] = await settled(waiting, 25_000);
   assert.equal(state, 'rejected', 'connectComputer is still waiting after 25 s');
   assert.ok(error instanceof RelayError, `got ${error}`);
-  const one = Date.now() - started;
 
   // A request made meanwhile ends too. It may have tried one more handshake of its own.
-  const [requestState, requestError] = await settled(request, Math.max(one, 20_000) + 5000);
+  const [requestState, requestError] = await settled(request, 25_000);
   assert.equal(requestState, 'rejected', 'the request is still waiting');
   assert.ok(requestError instanceof RelayError, `got ${requestError}`);
 

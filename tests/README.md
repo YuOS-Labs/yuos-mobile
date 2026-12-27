@@ -56,9 +56,14 @@ A "todo" test that fails today shows the problem; the same test passing is the
 check that a fix works.
 
 The tests say what the app must do, not how. Where a number had to be chosen
-it is an outer bound (a relay handshake that gets no answer must fail within 20
-seconds; the test waits 25), and where the app shows a message the tests only
-rule out what must not be in it.
+it is an outer bound (connecting to a computer that never answers the handshake
+must fail within 25 seconds). Where the app shows a message, the tests only
+rule out what must not be in it; whether the words tell the user what to do
+next is read in code review.
+
+For F-2, records written by earlier versions of the app follow a decision of
+the project owner, written down in `cloud-trust.test.mjs`: a computer the phone
+had connected to, or had scanned and not connected to yet, is not scanned again.
 
 The test for F-12 covers the handshake only. A request that gets no answer on
 an open connection, and a heartbeat, are not tested yet.

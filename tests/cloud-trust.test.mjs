@@ -70,6 +70,25 @@ function assertNothingLeaked(secret) {
   assert.equal(attacker.seen.requests.length, 0, 'a request reached the swapped-in key');
   if (secret) assert.ok(!attacker.seen.payloads.join().includes(secret), 'the bind secret reached the swapped-in key');
 }
+/**
+ * Whether the keychain holds these key bytes in one of the usual spellings (base64url,
+ * base64, hex, a list of numbers). How the app writes down the key it trusts is its own
+ * business; this is for a key that must not be there in any form.
+ */
+function keychainHolds(bytes) {
+  const everything = keychain.dump().replace(/\s/g, '');
+  const buffer = Buffer.from(bytes);
+  const spellings = [
+    buffer.toString('base64url'),
+    buffer.toString('base64'),
+    buffer.toString('base64').replace(/=+$/, ''),
+    buffer.toString('hex'),
+    buffer.toString('hex').toUpperCase(),
+    [...buffer].join(','),
+  ];
+  return spellings.some((spelling) => everything.includes(spelling));
+}
+const ATTACKER_BYTES = publicKey(attackerKey);
 function assertKeyChanged([state, error]) {
   assert.equal(state, 'rejected', 'the connection must be refused');
   assert.ok(error instanceof RelayError, `the refusal is a RelayError, got ${error}`);
@@ -176,9 +195,13 @@ test('a scanned computer that turns the phone away is tried again with the scann
   assert.equal((await stored('dev-1')).pcPublicKey, PC);
 });
 
-// Records written before the app told scanned keys from listed ones. A computer the phone
-// had connected to (authorized), or had scanned and not connected to yet (it still holds the
-// bind secret), got its key from a QR code. The user is not made to scan those again.
+// Records written before the app told scanned keys from listed ones. Those versions replaced
+// the stored key with the one the server listed, so such a record cannot prove where its key
+// came from. The owner's decision (2026-12-27): a computer the phone had connected to
+// (authorized), or had scanned and not connected to yet (it still holds the bind secret),
+// keeps the key it has and the user is not made to scan it again. The known price: a key the
+// server swapped in before the update, and whose holder completed a handshake, stays trusted.
+// Every other old record needs a scan.
 test('a computer saved by an earlier version of the app that was authorized keeps working', async () => {
   await earlierVersion([{ id: 'dev-1', name: 'My PC', pcPublicKey: PC, online: true, authorized: true }]);
   // The app uses the saved list before it has refreshed it.
@@ -229,10 +252,10 @@ finding('F-2', 'the key the server lists never replaces the scanned key on the p
   assert.equal((await stored('dev-1')).pcPublicKey, PC, 'the stored key of an authorized computer is no longer the scanned one');
   assertOnlyScannedKeyKept();
 
-  // Everything the phone keeps, not only the field the app reads back.
+  // Everything the phone keeps, not only the field the app reads back. That the scanned key
+  // is still there is shown by reading it back (above) and by the connections in the other tests.
   function assertOnlyScannedKeyKept() {
-    assert.ok(keychain.dump().includes(PC), 'the scanned key is no longer in the keychain');
-    assert.ok(!keychain.dump().includes(ATTACKER), 'the key the server listed was written to the keychain');
+    assert.ok(!keychainHolds(ATTACKER_BYTES), 'the key the server listed was written to the keychain');
   }
   async function addOrIgnore() {
     // Back to the honest server, scan again and connect: an authorized computer.
@@ -264,7 +287,8 @@ finding('F-2', 'a key the server swaps in for an authorized computer is refused 
   assertKeyChanged(await settled(request, WAIT));
   assertNothingLeaked();
 
-  // The app has words of its own for this error, not the ones for another failure.
+  // The app has words of its own for this error, not the ones for another failure. Whether
+  // they tell the user to scan the code again is read in code review, not tested here.
   const message = api.relayErrorMessage(refused[1]);
   assert.equal(typeof message, 'string');
   assert.ok(message.trim().length > 0, 'the error has no message');
@@ -300,7 +324,7 @@ finding('F-2', 'a computer the server lists but the user never scanned cannot be
   assert.equal(attacker.seen.failedHandshakes, 0, 'a handshake was sent for a computer that was never scanned');
   assert.equal(server.relayLog.length, sockets, 'a relay socket was opened for a computer that was never scanned');
   assert.notEqual((await stored('dev-2'))?.authorized, true);
-  assert.ok(!keychain.dump().includes(ATTACKER), 'the key the server listed was written to the keychain');
+  assert.ok(!keychainHolds(ATTACKER_BYTES), 'the key the server listed was written to the keychain');
 
   // A second refresh, or the server changing the key again, does not make it trusted.
   world.devices = [device('dev-1', pcKey), device('dev-2', pcKey)];
