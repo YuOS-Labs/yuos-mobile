@@ -6,7 +6,7 @@
 import { Share } from 'react-native';
 import { create } from 'zustand';
 import { Directory, File, Paths } from 'expo-file-system';
-import { request, requestBytes } from './api';
+import { ComputerChangedError, requestsForCurrentComputer } from './api';
 import { useToastStore } from '../stores/toastStore';
 
 const CHUNK = 1024 * 1024;
@@ -26,6 +26,7 @@ interface FileStat {
 
 /** Errors worth retrying: no answer, a stale offset, or a server failure. */
 function transient(err: unknown): boolean {
+  if (err instanceof ComputerChangedError) return false;
   const status = (err as { status?: number }).status;
   return status === undefined || status === 409 || status >= 500;
 }
@@ -57,6 +58,7 @@ export async function uploadFile(
   onProgress: (fraction: number) => void,
   signal: AbortSignal,
 ): Promise<string> {
+  const { request, requestBytes } = requestsForCurrentComputer();
   const file = new File(uri);
   const size = file.size;
   const { id } = await retry(
@@ -96,6 +98,7 @@ function hash(text: string): string {
 
 /** Fetches a computer file into the cache, continuing a partial copy; resolves with its local URI. */
 async function downloadFile(path: string, onProgress: (fraction: number) => void): Promise<string> {
+  const { request, requestBytes } = requestsForCurrentComputer();
   const query = `path=${encodeURIComponent(path)}`;
   const stat = await retry(() => request<FileStat>(`/api/transfers/file/stat?${query}`));
   const dir = new Directory(Paths.cache, 'transfers', hash(`${path}|${stat.size}|${stat.modified}`));

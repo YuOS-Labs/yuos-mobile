@@ -42,7 +42,8 @@ keeps an HTTP answer back (`gate()` in `support/harness.mjs` makes one), and
 `phone.closeWhileConnecting = 'ignore'` makes the phone's sockets behave as on
 Android, where `close()` does nothing until a socket has opened. The keychain
 stand-in has a `latency` setting for tests in which two writers must overlap, and
-`failing.writes` to make writes fail as a locked or full keychain does.
+`failing.writes` and `failing.deletes` to make writes and deletions fail as a
+locked or full keychain does.
 `phone.closing = 'stuck'` makes an open socket's close event stay away after
 `close()`, as on a network where the other end never completes the closing.
 
@@ -61,6 +62,14 @@ without a renderer: `mount(useHook)` calls it, runs its effects, and calls it
 again when a store it reads or a state it holds changes. Pages and components
 that draw something are not run by these tests; what they do is read in code
 review.
+
+`stubs/expo-local-authentication.mjs` is the phone's own screen lock: `device`
+says whether it has a sensor, an enrolled face or fingerprint and a passcode, and
+what the person holding it does at a prompt; `prompts` lists the prompts that
+reached the screen. `appState()` in `stubs/react-native.mjs` moves the app to the
+background and back. `app-lock.test.mjs` takes over the phone's two clocks, the
+date and time (`Date.now()`) and the process's own (`performance.now()`), to set
+one back without the other.
 
 Tests put the app into a state through the app's own functions (sign in, claim
 a computer, connect) and not by writing stored records by hand, so they do not

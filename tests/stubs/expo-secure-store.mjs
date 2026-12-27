@@ -18,8 +18,8 @@ export async function getItemAsync(key, options) {
   await moment();
   return items.get(slot(key, options))?.value ?? null;
 }
-/** A test sets `writes` to make that many of the next writes fail, as a keychain that is locked or full does. */
-export const failing = { writes: 0 };
+/** A test sets `writes` (or `deletes`) to make that many of the next writes (or deletions) fail, as a keychain that is locked or full does. */
+export const failing = { writes: 0, deletes: 0 };
 
 export async function setItemAsync(key, value, options) {
   if (typeof value !== 'string') throw new Error('SecureStore values must be strings');
@@ -30,11 +30,17 @@ export async function setItemAsync(key, value, options) {
   }
   items.set(slot(key, options), { service: options?.keychainService ?? '', key, value, options });
 }
-export async function deleteItemAsync(key, options) { items.delete(slot(key, options)); }
+export async function deleteItemAsync(key, options) {
+  if (failing.deletes > 0) {
+    failing.deletes -= 1;
+    throw new Error('the keychain refused the deletion');
+  }
+  items.delete(slot(key, options));
+}
 
 // For tests.
 /** Empties the keychain. */
-export function reset() { items.clear(); failing.writes = 0; }
+export function reset() { items.clear(); failing.writes = 0; failing.deletes = 0; }
 /** Every item: { service, key, value, options }. */
 export const all = () => [...items.values()];
 /** The item stored under `key` in any service, or undefined. */
