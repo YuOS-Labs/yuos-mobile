@@ -99,6 +99,15 @@ export async function getAccess(forceRefresh = false): Promise<{ baseUrl: string
   return { baseUrl: current.baseUrl, token: current.token! };
 }
 
+function rethrowRelayError(err: unknown): never {
+  if (!(err instanceof RelayError)) throw err;
+  const error = new Error(relayErrorMessage(err));
+  if (err.code === 'computer_key_changed' || err.code === 'phone_authorization_required') {
+    throw Object.assign(error, { status: 403 });
+  }
+  throw error;
+}
+
 async function cloudRequest<T>(deviceId: string, path: string, init: RequestInit): Promise<T> {
   let text = '';
   const { status } = await relayRequest(
@@ -111,17 +120,46 @@ async function cloudRequest<T>(deviceId: string, path: string, init: RequestInit
     },
     (chunk) => { text += chunk; },
     init.signal ?? undefined,
-  ).catch((err) => {
-    throw err instanceof RelayError ? new Error(relayErrorMessage(err)) : err;
-  });
+  ).catch(rethrowRelayError);
   if (status < 200 || status >= 300) throw errorFromText(status, text);
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export class ComputerChangedError extends Error {}
+
+type BytesInit = { method?: string; body?: Uint8Array<ArrayBuffer> };
+type CheckComputer = (accessUrl?: string) => void;
+
+/** Keep a transfer on one computer while allowing its LAN token to change. */
+export function requestsForCurrentComputer() {
+  const id = cloudComputerId;
+  const baseUrl = pairing?.baseUrl;
+  if (!id && !pairing) throw new Error('Not connected to a computer');
+
+  function checkComputer(accessUrl?: string) {
+    if (!cloudComputerId && !pairing) {
+      throw new ComputerChangedError('The transfer stopped because the computer was disconnected.');
+    }
+    const sameComputer = id ? cloudComputerId === id : !cloudComputerId && pairing?.baseUrl === baseUrl;
+    // A shared token refresh may have started with a different pairing.
+    if (!sameComputer || (accessUrl !== undefined && accessUrl !== baseUrl)) {
+      throw new ComputerChangedError('The transfer stopped because you switched to another computer.');
+    }
+  }
+
+  return {
+    request: <T>(path: string, init?: RequestInit) => request<T>(path, init, checkComputer),
+    requestBytes: (path: string, init?: BytesInit) => requestBytes(path, init, checkComputer),
+  };
+}
+
+export async function request<T>(path: string, init: RequestInit = {}, checkComputer?: CheckComputer): Promise<T> {
+  checkComputer?.();
   if (cloudComputerId) return cloudRequest<T>(cloudComputerId, path, init);
   const send = async (forceRefresh: boolean) => {
+    if (forceRefresh) checkComputer?.();
     const { baseUrl, token } = await getAccess(forceRefresh);
+    checkComputer?.(baseUrl);
     return fetch(`${baseUrl}${path}`, {
       ...init,
       headers: {
@@ -141,20 +179,22 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 /** One request with a binary body or response, for file transfers. */
 export async function requestBytes(
   path: string,
-  init: { method?: string; body?: Uint8Array<ArrayBuffer> } = {},
+  init: BytesInit = {},
+  checkComputer?: CheckComputer,
 ): Promise<Uint8Array> {
+  checkComputer?.();
   const method = init.method ?? 'GET';
   const headers = { 'Content-Type': 'application/octet-stream' };
   if (cloudComputerId) {
     const { status, body } = await relayRequestBytes(cloudComputerId, { method, path, headers, body: init.body })
-      .catch((err) => {
-        throw err instanceof RelayError ? new Error(relayErrorMessage(err)) : err;
-      });
+      .catch(rethrowRelayError);
     if (status < 200 || status >= 300) throw errorFromText(status, new TextDecoder().decode(body));
     return body;
   }
   const send = async (forceRefresh: boolean) => {
+    if (forceRefresh) checkComputer?.();
     const { baseUrl, token } = await getAccess(forceRefresh);
+    checkComputer?.(baseUrl);
     return fetch(`${baseUrl}${path}`, {
       method,
       headers: { ...headers, Authorization: `Bearer ${token}` },
