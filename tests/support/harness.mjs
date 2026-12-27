@@ -1,0 +1,61 @@
+// Shared helpers for the tests.
+import test from 'node:test';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const TESTS = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+export const REPO = path.dirname(TESTS);
+
+const strict = new Set((process.env.YU_TEST_STRICT ?? '').split(',').filter(Boolean));
+
+/**
+ * A test for an audit finding (docs: tests/README.md). Until the finding is
+ * listed in tests/fixed.json the test is a "todo": it runs and is reported,
+ * but a failure does not fail the run.
+ */
+export function finding(id, title, fn) {
+  const enforced = strict.has('all') || id.split('+').every((one) => strict.has(one));
+  test(`${id}: ${title}`, { todo: enforced ? false : 'not fixed yet' }, fn);
+}
+
+/** Imports a module of this repository, for example `repo('services/cloud.ts')`. */
+export const repo = (rel) => import(pathToFileURL(path.join(REPO, rel)).href);
+
+/**
+ * Replaces repository modules with the stand-ins in tests/stubs/local for this
+ * test file. Call it before the first `repo()` import: `replace('stores/toastStore')`.
+ */
+export function replace(...modules) {
+  for (const rel of modules) {
+    const stub = path.join(TESTS, 'stubs', 'local', `${rel.replace(/\//g, '__')}.mjs`);
+    globalThis.__yuTest.local.set(rel, pathToFileURL(stub).href);
+  }
+}
+
+export const b64 = (bytes) => Buffer.from(bytes).toString('base64url');
+export const unb64 = (text) => new Uint8Array(Buffer.from(text, 'base64url'));
+export const hex = (bytes) => Buffer.from(bytes).toString('hex');
+export const unhex = (text) => new Uint8Array(Buffer.from(text, 'hex'));
+export const utf8 = (text) => new TextEncoder().encode(text);
+export const text = (bytes) => new TextDecoder().decode(bytes);
+export const random = (n) => new Uint8Array(crypto.randomBytes(n));
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** How a promise stands after at most `ms`: ['resolved', value], ['rejected', error] or ['pending']. */
+export const settled = (promise, ms) =>
+  Promise.race([
+    promise.then((value) => ['resolved', value], (error) => ['rejected', error]),
+    sleep(ms).then(() => ['pending']),
+  ]);
+
+/** Polls `check` until it returns something truthy; rejects after `ms`. */
+export async function until(check, ms = 3000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error('timed out waiting for a condition');
+    await sleep(10);
+  }
+}

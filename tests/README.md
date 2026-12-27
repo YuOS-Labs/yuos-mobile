@@ -1,0 +1,58 @@
+# Tests
+
+```
+npm test                          # everything
+npm test -- tests/noise.test.mjs  # one file
+npm test -- --strict F-2,F-4      # also enforce the tests for these findings
+npm test -- --strict all          # enforce every test
+```
+
+Needs Node 22.15 or newer and `npm ci`. No device, emulator or Expo build is involved.
+
+## How it works
+
+The tests run the app's own TypeScript under Node's built-in test runner.
+`loader.mjs` transpiles `.ts` files as they are imported and replaces the native
+modules with the stand-ins in `stubs/`:
+
+| Stand-in | What it does |
+|---|---|
+| `stubs/expo-secure-store.mjs` | keychain kept in memory; records the options of each write |
+| `stubs/expo-file-system.mjs` | files kept in memory; joins paths with the library's own code |
+| `stubs/react-native.mjs` | `Platform` and `Share` (records what was shared) |
+| `stubs/expo-*.mjs` | the few other calls the tested modules make |
+| `stubs/local/*.mjs` | stand-ins for modules of this repository; a test opts in with `replace()` |
+
+`support/fake-cloud.mjs` is a cloud server and a computer for the phone to talk
+to over real local sockets. `support/noise-ref.mjs` is a second implementation
+of the Noise handshakes, written from the specification.
+
+What this cannot show: how screens look, what the real keychain or file system
+does, and anything in the Swift and Kotlin code.
+
+## Tests for audit findings
+
+Tests named `F-<n>: …` belong to a finding of the security audit. Until a
+finding is fixed its tests are marked "todo": they run and their failures are
+printed, but they do not fail the run. `fixed.json` lists the findings whose
+tests are enforced. When a fix lands, its finding is added there.
+
+A "todo" test that fails today shows the problem; the same test passing is the
+check that a fix works.
+
+## Noise test vectors
+
+`vectors/noise-official.json` holds the published vectors for
+`Noise_IK_25519_ChaChaPoly_SHA256` and `Noise_N_25519_ChaChaPoly_SHA256`, copied
+unchanged from the [snow](https://github.com/mcginty/snow) repository
+(`tests/vectors/cacophony.txt` and `tests/vectors/snow.txt`).
+
+Those vectors use a prologue and the app's `initiate()` does not take one, so
+`noise.test.mjs` works in two steps: the reference implementation must
+reproduce the published vectors, and the app's code must then match the
+reference byte for byte. The app's `CipherState` is also run directly on the
+published transport messages.
+
+`vectors/sealed-push.json` holds known answers for the sealed push format that
+the notification extension opens. The Swift code is not run by these tests; the
+file is there for an XCTest to use.
