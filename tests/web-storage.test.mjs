@@ -152,6 +152,7 @@ finding('F-9', 'the browser build never writes the pairing code or the token to 
   await web.removePairing();
   assert.equal(await web.getPairing(), null);
   assertNoSecretIn(everWritten(), 'written to localStorage, sessionStorage or a cookie');
+  assert.ok(!everWritten().includes(String(pairing.expiresAt)), 'the expiry of the token is written to browser storage');
 });
 
 finding('F-9', 'a reloaded page has no pairing', async () => {
@@ -201,6 +202,8 @@ finding('F-9', 'an old record that cannot be used is removed and not taken over'
     ['has an address that is not a URL', JSON.stringify({ ...pairing, baseUrl: 'garbage' })],
     ['has a code that is not text', JSON.stringify({ ...pairing, code: 42 })],
     ['has no code', JSON.stringify({ baseUrl: pairing.baseUrl, token: 'access-token-1', expiresAt: 1 })],
+    ['has a token that is not text', JSON.stringify({ ...pairing, token: 42 })],
+    ['has an expiry that is not a number', JSON.stringify({ ...pairing, expiresAt: 'tomorrow' })],
   ];
   for (const [what, value] of unusable) {
     localStorage.setItem('yu_pairing', value);
@@ -237,6 +240,24 @@ for (const [when, next] of [['on the same page', async () => web], ['after a rel
     await assertChatKept(page, true, 'the chat with the computer was dropped');
   });
 }
+
+finding('F-9', 'going back to the first computer does not bring the chat of the second along', async () => {
+  await chatWith(web, pairing);
+  await web.savePairing(otherPairing);
+  await web.saveChatSessionId('chat-of-the-second');
+  await web.savePairing(pairing);
+  assert.equal(await web.getChatSessionId(), null, 'the chat of the second computer is used with the first');
+  // And so on, however often the user goes back and forth.
+  await web.saveChatSessionId('chat-of-the-first');
+  await (await reloaded()).savePairing(otherPairing);
+  assert.equal(await web.getChatSessionId(), null, 'the chat of the first computer is used with the second');
+});
+
+finding('F-9', 'a computer at the same host on another port is another computer', async () => {
+  await chatWith(web, pairing);
+  await web.savePairing({ ...otherPairing, baseUrl: pairing.baseUrl.replace(':7878', ':7879') });
+  await assertChatKept(web, false, 'the chat was kept for a computer on another port');
+});
 
 finding('F-9', 'the chat of a pairing taken over from an earlier version stays with its computer', async () => {
   localStorage.setItem('yu_pairing', JSON.stringify(pairing));
