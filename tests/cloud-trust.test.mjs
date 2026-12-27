@@ -3,8 +3,8 @@
 // server must not be able to replace it, or to add a computer the user never scanned.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { finding, repo, b64, random, settled } from './support/harness.mjs';
-import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
+import { finding, repo, b64, random, settled, sleep, until, gate } from './support/harness.mjs';
+import { startCloud, startLan, computer, holding, phone, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 
@@ -14,25 +14,38 @@ const PC = b64(publicKey(pcKey));
 const ATTACKER = b64(publicKey(attackerKey));
 const pc = computer(pcKey);
 const attacker = computer(attackerKey);
+const pc2Key = random(32);                     // a second computer of the same user
+const pc2 = computer(pc2Key);
+
+// The same computer as it is reached directly on the local network, and as it answers on
+// the relay when it tells the phone that address.
+const lanPc = computer(pcKey);
+const lanWorld = { answer: lanPc };
+const lan = await startLan({ accept: (socket, req) => lanWorld.answer.accept(socket, req) });
+const pcOnLan = computer(pcKey, { reply: JSON.stringify({ lan: [lan.address] }) });
 
 // What the server claims about each device, and who answers its relay sockets.
-const world = { devices: [], relay: pc };
+// `list`, when set, answers the next requests for the list instead of `devices`.
+const world = { devices: [], relay: pc, list: null };
 const device = (id, key) => ({ id, name: 'My PC', online: true, pc_public_key: b64(publicKey(key)) });
+const PAIRINGS = { 'pair-1': 'dev-1', 'pair-2': 'dev-2' };
 const server = await startCloud({
   api: ({ path }) => {
     if (path === '/v1/sessions') return { json: ACCOUNT };
-    if (path.endsWith('/claim')) return { json: world.devices[0] };
-    if (path === '/v1/devices') return { json: { devices: world.devices } };
+    const claim = /^\/v1\/pairings\/([^/]+)\/claim$/.exec(path);
+    if (claim) return { json: world.devices.find((d) => d.id === PAIRINGS[claim[1]]) ?? world.devices[0] };
+    if (path === '/v1/devices') return world.list ? world.list() : { json: { devices: world.devices } };
     return { json: {} };
   },
-  relay: (socket) => world.relay.accept(socket),
+  relay: (socket, req) => world.relay.accept(socket, req),
 });
 const cloud = await repo('services/cloud.ts');
 const api = await repo('services/api.ts');
+const chat = await repo('services/chat.ts');
 const { RelayError } = await repo('services/relay/transport.ts');
-after(() => { cloud.closeRelay(); server.close(); });
+after(() => { cloud.closeRelay(); server.close(); lan.close(); });
 
-const qr = (key, secret) => `yuos://bind?p=pair-1&k=${b64(publicKey(key))}&t=${secret}`;
+const qr = (key, secret, pairing = 'pair-1') => `yuos://bind?p=${pairing}&k=${b64(publicKey(key))}&t=${secret}`;
 const stored = async (id) => (await cloud.getComputers()).find((c) => c.id === id);
 const reset = (seen) => Object.assign(seen, { handshakes: 0, failedHandshakes: 0, payloads: [], phoneKeys: [], requests: [] });
 const WAIT = 8000;
@@ -58,6 +71,50 @@ async function earlierVersion(computers) {
 }
 /** A computer that no longer knows this phone: it ends every handshake with "scan my code". */
 const forgetful = { accept: (socket) => socket.close(4403, 'phone_authorization_required') };
+/** The relay when the computer is not connected to it. */
+const offline = { accept: (socket) => socket.close(4404, 'device_offline') };
+const meta = (id = 'dev-1') => cloud.relayRequest(id, { method: 'GET', path: '/api/meta' }, () => {});
+/** The server starts listing its own key for dev-1. Its relay still reaches the real computer. */
+function listAttackerKey() {
+  world.devices = world.devices.map((d) => (d.id === 'dev-1' ? device('dev-1', attackerKey) : d));
+  return cloud.refreshComputers(account);
+}
+/** What is written down about a computer, read from the keychain itself. */
+const record = (id) => JSON.parse(keychain.find('computers').value).find((c) => c.id === id);
+async function assertNoRelayLeftOpen(count = 0, device = undefined) {
+  await until(() => server.relayOpen(device) === count)
+    .catch(() => assert.fail(`${server.relayOpen(device)} relay connections${device ? ` to ${device}` : ''} are open, expected ${count}`));
+}
+/** The record of a computer whose key changed: known, not trusted, nothing left to hand over. */
+async function assertUntrusted() {
+  const saved = await stored('dev-1');
+  assert.equal(saved.keyChanged, true, 'the record does not say that the key changed');
+  assert.notEqual(saved.authorized, true, 'the computer is marked authorized');
+  assert.equal(saved.bindSecret, undefined, 'the bind secret is still kept');
+  assert.equal(saved.pcPublicKey, PC);
+}
+/** Adds the computer and waits until the phone talks to it over the local network. */
+async function addComputerOnLan() {
+  world.relay = pcOnLan;
+  await addComputer();
+  await until(async () => {
+    await meta();
+    return lanPc.seen.requests.length > 0;
+  }).catch(() => assert.fail('the phone never used the direct connection'));
+}
+/**
+ * Starts a connection on an Android phone and stops it at the door: the socket is still
+ * connecting, and `close()` on it does nothing. `open()` lets it in.
+ */
+async function connectingOnAndroid() {
+  phone.closeWhileConnecting = 'ignore';
+  const door = gate();
+  server.handlers.upgrade = () => door.passed;
+  const knocks = server.knocks.length;
+  const connecting = settled(cloud.connectComputer('dev-1'), WAIT);
+  await until(() => server.knocks.length > knocks);
+  return { connecting, open: door.open };
+}
 /** The server starts listing its own key for dev-1 and answers the relay itself. */
 async function swapKey() {
   world.devices = [device('dev-1', attackerKey)];
@@ -97,12 +154,19 @@ function assertKeyChanged([state, error]) {
 
 beforeEach(async () => {
   cloud.closeRelay();
+  phone.closeWhileConnecting = 'abort';
+  server.handlers.upgrade = undefined;
+  server.dropRelays();
+  lan.drop();
+  keychain.latency.ms = 0;
   keychain.reset();
+  api.setCloudComputer(null);
   account = await cloud.signIn('user@example.test', 'pw');
-  reset(pc.seen);
-  reset(attacker.seen);
+  for (const each of [pc, attacker, pc2, lanPc, pcOnLan]) reset(each.seen);
   world.devices = [device('dev-1', pcKey)];
   world.relay = pc;
+  world.list = null;
+  lanWorld.answer = lanPc;
 });
 
 test('a scanned computer connects, and the bind secret goes to the key in the QR code', async () => {
@@ -193,6 +257,70 @@ test('a scanned computer that turns the phone away is tried again with the scann
   assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved');
   assert.equal(pc.seen.handshakes, 1);
   assert.equal((await stored('dev-1')).pcPublicKey, PC);
+});
+
+test('right after a scan the phone waits for the computer to come online', async () => {
+  const secret = b64(random(32));
+  await cloud.claimComputer(account, qr(pcKey, secret));
+  // The computer starts its connector when its code is scanned: the first try finds it offline.
+  let tries = 0;
+  world.relay = { accept: (socket) => (++tries === 1 ? offline : pc).accept(socket) };
+  assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved');
+  assert.ok(tries >= 2);
+  assert.equal(JSON.parse(pc.seen.payloads[0]).bind_secret, secret);
+  assert.equal((await stored('dev-1')).authorized, true);
+});
+
+test('a computer that is offline later on is reported as offline', async () => {
+  await addComputer();
+  cloud.closeRelay();
+  world.relay = offline;
+  const [state, error] = await settled(cloud.connectComputer('dev-1'), WAIT);
+  assert.equal(state, 'rejected');
+  assert.equal(error.code, 'device_offline');
+  assert.equal((await stored('dev-1')).authorized, true);
+});
+
+test('removing a computer ends the connection to it', async () => {
+  await addComputer();
+  await assertNoRelayLeftOpen(1);
+  await cloud.removeComputer(account, 'dev-1');
+  await assertNoRelayLeftOpen();
+  assert.equal(await stored('dev-1'), undefined);
+});
+
+test("on the computer's own network the phone talks to it directly", async () => {
+  await addComputerOnLan();
+  const overRelay = pcOnLan.seen.requests.length;
+  await cloud.relayRequest('dev-1', { method: 'GET', path: '/api/notes' }, () => {});
+  assert.equal(lanPc.seen.requests.at(-1).path, '/api/notes');
+  assert.equal(pcOnLan.seen.requests.length, overRelay, 'the request went over the relay as well');
+  assert.ok(!lanPc.seen.payloads.join().includes('bind_secret'), 'a bind secret was sent over the local network');
+});
+
+test('closing a connection that has not opened yet still ends it (Android)', async () => {
+  await addComputer();
+  cloud.closeRelay();
+  await assertNoRelayLeftOpen();
+  const sockets = server.relayLog.length;
+  const { connecting, open } = await connectingOnAndroid();
+  cloud.closeRelay();                     // the user signs out or leaves the computer
+  open();
+  await connecting;
+  await until(() => server.relayLog.length > sockets);   // the socket opened all the same
+  await assertNoRelayLeftOpen();
+});
+
+test('a chat with a computer that turns the phone away fails as "not authorized"', async () => {
+  await addComputer();
+  cloud.closeRelay();
+  world.relay = forgetful;
+  api.setCloudComputer('dev-1');
+  const [state, error] = await settled(chat.streamChat({ task_id: 'task-1', prompt: 'hello' }, () => {}), WAIT);
+  assert.equal(state, 'rejected');
+  assert.ok(error instanceof chat.HttpError, `expected an HttpError, got ${error}`);
+  assert.equal(error.status, 403);
+  assert.equal(error.message, api.relayErrorMessage(new RelayError('phone_authorization_required')));
 });
 
 // Records written before the app told scanned keys from listed ones. Those versions replaced
@@ -320,6 +448,7 @@ finding('F-2', 'a computer the server lists but the user never scanned cannot be
   const [state, error] = await settled(cloud.connectComputer('dev-2'), WAIT);
   assert.equal(state, 'rejected');
   assert.ok(error instanceof RelayError);
+  assert.equal(error.code, 'phone_authorization_required', 'the user is to be told to scan the code');
   assert.equal(attacker.seen.handshakes, 0, 'a key that was never scanned completed a handshake');
   assert.equal(attacker.seen.failedHandshakes, 0, 'a handshake was sent for a computer that was never scanned');
   assert.equal(server.relayLog.length, sockets, 'a relay socket was opened for a computer that was never scanned');
@@ -346,3 +475,267 @@ finding('F-2', 'a computer saved by an earlier version of the app that was never
   assert.equal((await settled(cloud.connectComputer('dev-2'), WAIT))[0], 'rejected');
   assert.equal(attacker.seen.handshakes, 0, 'a key that was never scanned completed a handshake');
 });
+
+finding('F-2', 'the stored list tells scanned computers from listed ones', async () => {
+  world.devices = [device('dev-1', pcKey), device('dev-2', attackerKey)];
+  await cloud.claimComputer(account, qr(pcKey, b64(random(32))));
+  assert.equal(record('dev-1').scanned, true, 'a scanned computer is not written down as scanned');
+  assert.ok(!record('dev-1').keyChanged);
+  await cloud.refreshComputers(account);
+  assert.equal(record('dev-1').scanned, true);
+  assert.equal(record('dev-2').scanned, false, 'a computer that was only listed is not written down as not scanned');
+  assert.equal(record('dev-2').pcPublicKey, '');
+  // The notification extension reads this list: an array of records with `id` and `name`.
+  assert.deepEqual(JSON.parse(keychain.find('computers').value).map((c) => [c.id, c.name]).sort(), [['dev-1', 'My PC'], ['dev-2', 'My PC']]);
+});
+
+finding('F-2', 'a chat with a computer whose key changed tells the user so', async () => {
+  await addComputer();
+  await swapKey();
+  api.setCloudComputer('dev-1');
+  const [state, error] = await settled(chat.streamChat({ task_id: 'task-1', prompt: 'hello' }, () => {}), WAIT);
+  assert.equal(state, 'rejected');
+  assert.ok(error instanceof chat.HttpError, `expected an HttpError, got ${error}`);
+  assert.equal(error.status, 403);
+  assert.equal(error.message, api.relayErrorMessage(new RelayError('computer_key_changed')));
+  assertNothingLeaked();
+});
+
+finding('F-2', 'a key swap ends the direct connection on the local network too', async () => {
+  await addComputerOnLan();
+  const before = lanPc.seen.requests.length;
+  await swapKey();
+  assertKeyChanged(await settled(meta(), WAIT));
+  assertKeyChanged(await settled(cloud.connectComputer('dev-1'), WAIT));
+  assert.equal(lanPc.seen.requests.length, before, 'a request was still sent over the direct connection');
+  await until(() => lan.open() === 0).catch(() => assert.fail('the direct connection was left open'));
+  assertNothingLeaked();
+});
+
+finding('F-2', 'a direct connection still being set up when the key changes is not used', async () => {
+  const slowLan = holding(lanPc);
+  lanWorld.answer = slowLan;
+  world.relay = pcOnLan;
+  await addComputer();                    // the relay connection is up, the one on the local network is under way
+  await until(() => slowLan.sent === 1);
+  await swapKey();
+  slowLan.release();
+  await sleep(300);
+  assertKeyChanged(await settled(meta(), WAIT));
+  assert.equal(lanPc.seen.requests.length, 0, 'a request was sent over the direct connection');
+  await until(() => lan.open() === 0).catch(() => assert.fail('the direct connection was left open'));
+  assertNothingLeaked();
+});
+
+finding('F-2', 'a handshake that ends after the key changed leaves the computer untrusted', async () => {
+  await cloud.claimComputer(account, qr(pcKey, b64(random(32))));
+  const slow = holding(pc);
+  world.relay = slow;
+  const connecting = settled(cloud.connectComputer('dev-1'), WAIT);
+  await until(() => slow.sent === 1);
+  await listAttackerKey();                // the handshake under way is with the real computer
+  slow.release();
+  assertKeyChanged(await connecting);
+  await sleep(200);
+  await assertUntrusted();
+  assert.equal(pc.seen.requests.length, 0);
+  await assertNoRelayLeftOpen();
+});
+
+for (const first of ['the handshake', 'the list']) {
+  finding('F-2', `a key change and the end of a handshake at the same moment leave the computer untrusted (${first} first)`, async () => {
+    await cloud.claimComputer(account, qr(pcKey, b64(random(32))));
+    const slow = holding(pc);
+    world.relay = slow;
+    const connecting = settled(cloud.connectComputer('dev-1'), WAIT);
+    await until(() => slow.sent === 1);
+    const late = gate();
+    world.list = async () => {
+      await late.passed;
+      return { json: { devices: [device('dev-1', attackerKey)] } };
+    };
+    const requests = server.log.length;
+    const refreshing = cloud.refreshComputers(account);
+    await until(() => server.log.slice(requests).some((request) => request.path === '/v1/devices'));
+    // Both now write the list of computers, and the keychain takes its time over each step.
+    keychain.latency.ms = 25;
+    const steps = [() => slow.release(), () => late.open()];
+    if (first === 'the list') steps.reverse();
+    steps[0]();
+    await sleep(5);
+    steps[1]();
+    await refreshing;
+    await connecting;
+    await sleep(300);
+    keychain.latency.ms = 0;
+    await assertUntrusted();
+    assertKeyChanged(await settled(cloud.connectComputer('dev-1'), WAIT));
+    assert.equal(pc.seen.requests.length, 0);
+    await assertNoRelayLeftOpen();
+  });
+}
+
+finding('F-2', 'the answer to an earlier handshake does not use up a newly scanned code', async () => {
+  await addComputer();
+  cloud.closeRelay();
+  const slow = holding(forgetful);        // the computer will turn this handshake away, but not yet
+  world.relay = slow;
+  const connecting = settled(cloud.connectComputer('dev-1'), WAIT);
+  await until(() => slow.sent === 1);
+  // Meanwhile the user scans the computer's code again.
+  const secret = b64(random(32));
+  await cloud.claimComputer(account, qr(pcKey, secret));
+  slow.release();
+  await connecting;
+  await sleep(200);
+  assert.equal((await stored('dev-1')).bindSecret, secret, 'the newly scanned bind secret is gone');
+
+  world.relay = pc;
+  reset(pc.seen);
+  assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved');
+  assert.equal(JSON.parse(pc.seen.payloads[0]).bind_secret, secret);
+});
+
+finding('F-2', 'after a code is scanned the next connection is made with what was scanned', async () => {
+  await addComputer();                    // a session with the computer is open
+  const secret = b64(random(32));
+  await cloud.claimComputer(account, qr(pcKey, secret));
+  reset(pc.seen);
+  assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved');
+  assert.equal(pc.seen.handshakes, 1, 'the session from before the scan was used again');
+  assert.equal(JSON.parse(pc.seen.payloads[0]).bind_secret, secret);
+  await assertNoRelayLeftOpen(1);
+});
+
+finding('F-2', 'the phone stops trying to reach a computer once its key has changed', async () => {
+  const secret = b64(random(32));
+  await cloud.claimComputer(account, qr(pcKey, secret));
+  world.relay = offline;                  // right after a scan the phone keeps trying for a while
+  const tried = server.relayLog.length;
+  const connecting = settled(cloud.connectComputer('dev-1'), 4000);
+  await until(() => server.relayLog.length > tried);
+  await swapKey();
+  const sockets = server.relayLog.length;
+  assertKeyChanged(await connecting);
+  await sleep(2500);                      // longer than the pause between two tries
+  assert.equal(server.relayLog.length, sockets, 'the phone went on opening relay sockets');
+  assertNothingLeaked(secret);
+  assert.equal(attacker.seen.failedHandshakes, 0, 'a handshake was sent after the key changed');
+});
+
+finding('F-2', 'a key change while a connection is opening is not outrun by the connection (Android)', async () => {
+  await addComputer();
+  cloud.closeRelay();
+  await assertNoRelayLeftOpen();
+  reset(pc.seen);
+  const sockets = server.relayLog.length;
+  const { connecting, open } = await connectingOnAndroid();
+  await listAttackerKey();
+  open();
+  assertKeyChanged(await connecting);
+  await until(() => server.relayLog.length > sockets);   // the socket opened all the same
+  await assertNoRelayLeftOpen();
+  assert.equal(pc.seen.requests.length, 0);
+  await assertUntrusted();
+});
+
+finding('F-2', 'connections opened side by side are all ended when the key changes', async () => {
+  await addComputer();
+  server.dropRelays();                    // the computer went away: the phone's session is dead
+  await sleep(100);
+  reset(pc.seen);
+  const slow = holding(pc);
+  world.relay = slow;
+  const sockets = server.relayLog.length;
+  const requests = [1, 2, 3].map(() => settled(meta(), WAIT));
+  await until(() => slow.sent >= 1);
+  await sleep(100);
+  await until(() => slow.sent === server.relayLog.length - sockets);
+  await listAttackerKey();
+  slow.release();
+  for (const [state] of await Promise.all(requests)) assert.equal(state, 'rejected', 'a request went through after the key changed');
+  await sleep(200);
+  assert.equal(pc.seen.requests.length, 0, 'a request reached the computer after the key changed');
+  assertKeyChanged(await settled(meta(), WAIT));
+  await assertUntrusted();
+  await assertNoRelayLeftOpen();
+});
+
+finding('F-2', 'turning to another computer does not shield a connection from a key change', async () => {
+  world.devices = [device('dev-1', pcKey), device('dev-2', pc2Key)];
+  await cloud.claimComputer(account, qr(pcKey, b64(random(32))));
+  await cloud.claimComputer(account, qr(pc2Key, b64(random(32)), 'pair-2'));
+  const slow = holding(pc);
+  world.relay = { accept: (socket, req) => (req.url.includes('device=dev-2') ? pc2 : slow).accept(socket, req) };
+  const first = settled(cloud.connectComputer('dev-1'), WAIT);
+  await until(() => slow.sent === 1);
+  assert.equal((await settled(cloud.connectComputer('dev-2'), WAIT))[0], 'resolved');
+  await listAttackerKey();
+  slow.release();
+  assert.equal((await first)[0], 'rejected', 'the connection to the computer whose key changed went through');
+  await sleep(200);
+  await assertUntrusted();
+  assert.equal(pc.seen.requests.length, 0);
+  assertKeyChanged(await settled(meta(), WAIT));
+  // The other computer is as it was.
+  assert.equal((await settled(meta('dev-2'), WAIT))[0], 'resolved');
+  assert.equal((await stored('dev-2')).authorized, true);
+  await assertNoRelayLeftOpen(0, 'dev-1');
+});
+
+for (const [order, keys] of [['the other key first', [attackerKey, pcKey]], ['the other key last', [pcKey, attackerKey]]]) {
+  finding('F-2', `a computer the server lists twice with two keys counts as changed (${order})`, async () => {
+    await addComputer();
+    const before = pc.seen.requests.length;
+    world.devices = keys.map((key) => device('dev-1', key));
+    const listed = await cloud.refreshComputers(account);
+    assert.equal(listed.filter((c) => c.id === 'dev-1').length, 1, 'the returned list has the computer twice');
+    assert.equal((await cloud.getComputers()).filter((c) => c.id === 'dev-1').length, 1, 'the stored list has the computer twice');
+    assertKeyChanged(await settled(meta(), WAIT));
+    assertKeyChanged(await settled(cloud.connectComputer('dev-1'), WAIT));
+    assert.equal(pc.seen.requests.length, before, 'a request was still sent over the old connection');
+    await assertUntrusted();
+    assert.ok(!keychainHolds(ATTACKER_BYTES), 'the key the server listed was written to the keychain');
+    await assertNoRelayLeftOpen();
+  });
+}
+
+for (const [what, known] of [['still names the old key', true], ['does not have the computer yet', false]]) {
+  finding('F-2', `a list the server sent before a scan does not undo the scan (it ${what})`, async () => {
+    if (known) {
+      await addComputer();
+      cloud.closeRelay();
+    }
+    const late = gate();
+    const before = { json: { devices: known ? [device('dev-1', pcKey)] : [] } };
+    world.list = async () => {
+      await late.passed;
+      return before;
+    };
+    const requests = server.log.length;
+    const refreshing = settled(cloud.refreshComputers(account), WAIT);
+    await until(() => server.log.slice(requests).some((request) => request.path === '/v1/devices'));
+    // While that answer is on its way the user scans the code of the (re)installed computer.
+    const newKey = random(32);
+    const reinstalled = computer(newKey);
+    world.devices = [device('dev-1', newKey)];
+    world.relay = reinstalled;
+    world.list = null;
+    const secret = b64(random(32));
+    await cloud.claimComputer(account, qr(newKey, secret));
+    late.open();
+    assert.equal((await refreshing)[0], 'resolved');
+
+    const saved = await stored('dev-1');
+    assert.ok(saved, 'the computer that was just scanned is gone');
+    assert.equal(saved.pcPublicKey, b64(publicKey(newKey)));
+    assert.equal(saved.bindSecret, secret, 'the bind secret that was just scanned is gone');
+    assert.ok(!saved.keyChanged, 'the computer that was just scanned is marked as changed');
+    assert.equal((await settled(cloud.connectComputer('dev-1'), WAIT))[0], 'resolved');
+    assert.equal(JSON.parse(reinstalled.seen.payloads[0]).bind_secret, secret);
+    // The next list is taken as usual.
+    const [listed] = await cloud.refreshComputers(account);
+    assert.equal(listed.authorized, true);
+    assert.equal(listed.pcPublicKey, b64(publicKey(newKey)));
+  });
+}

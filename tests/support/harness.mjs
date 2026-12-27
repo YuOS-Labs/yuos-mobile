@@ -27,6 +27,10 @@ export function finding(id, title, fn) {
 /** Imports a module of this repository, for example `repo('services/cloud.ts')`. */
 export const repo = (rel) => import(pathToFileURL(path.join(REPO, rel)).href);
 
+let instances = 0;
+/** A second, separate instance of a repository module: what the app gets after a restart or a page reload. */
+export const again = (rel) => import(`${pathToFileURL(path.join(REPO, rel)).href}?instance=${++instances}`);
+
 /**
  * Replaces repository modules with the stand-ins in tests/stubs/local for this
  * test file. Call it before the first `repo()` import: `replace('stores/toastStore')`.
@@ -55,6 +59,13 @@ export const settled = (promise, ms) => {
     new Promise((resolve) => { timer = setTimeout(resolve, ms, ['pending']); }),
   ]).finally(() => clearTimeout(timer));
 };
+
+/** Something to hold back until `open()` is called: `await gate.passed`. */
+export function gate() {
+  let open;
+  const passed = new Promise((resolve) => { open = resolve; });
+  return { passed, open };
+}
 
 /** Polls `check` until it returns something truthy; rejects after `ms`. */
 export async function until(check, ms = 3000) {

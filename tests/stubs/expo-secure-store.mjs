@@ -10,9 +10,17 @@ export const WHEN_UNLOCKED = 'WHEN_UNLOCKED';
 export const WHEN_UNLOCKED_THIS_DEVICE_ONLY = 'WHEN_UNLOCKED_THIS_DEVICE_ONLY';
 export const WHEN_PASSCODE_SET_THIS_DEVICE_ONLY = 'WHEN_PASSCODE_SET_THIS_DEVICE_ONLY';
 
-export async function getItemAsync(key, options) { return items.get(slot(key, options))?.value ?? null; }
+/** A real keychain takes a moment to answer. A test sets `ms` to make reads and writes overlap. */
+export const latency = { ms: 0 };
+const moment = () => (latency.ms ? new Promise((resolve) => setTimeout(resolve, latency.ms)) : undefined);
+
+export async function getItemAsync(key, options) {
+  await moment();
+  return items.get(slot(key, options))?.value ?? null;
+}
 export async function setItemAsync(key, value, options) {
   if (typeof value !== 'string') throw new Error('SecureStore values must be strings');
+  await moment();
   items.set(slot(key, options), { service: options?.keychainService ?? '', key, value, options });
 }
 export async function deleteItemAsync(key, options) { items.delete(slot(key, options)); }
