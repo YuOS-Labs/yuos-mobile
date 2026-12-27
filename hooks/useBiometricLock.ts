@@ -10,9 +10,14 @@ import { detectBiometricLabel } from '../lib/biometricLabel';
 
 const LAST_BACKGROUND_KEY = 'yu_lock_last_backgrounded_at';
 
-// A return that requires fresh auth can precede the previous prompt's result.
-// Both the hook and the imperative retry must reject that stale result.
-let authGeneration = 0;
+type LockTimestamp = { wall: number; monotonic: number };
+
+// Shared by all three prompt paths and valid only in this process.
+let lastAuthenticatedAt: LockTimestamp | null = null;
+
+function readClocks(): LockTimestamp {
+  return { wall: Date.now(), monotonic: performance.now() };
+}
 
 function userScopedKey(base: string, userId: string): string {
   return `${base}_${userId.replace(/[^A-Za-z0-9._-]/g, '_')}`;
@@ -72,7 +77,9 @@ async function runAuthPrompt(): Promise<boolean> {
       fallbackLabel: 'Use Passcode',
       disableDeviceFallback: false,
     });
-    return Boolean(result?.success);
+    if (!result?.success) return false;
+    lastAuthenticatedAt = readClocks();
+    return true;
   } catch {
     return false;
   }
@@ -105,8 +112,7 @@ export function useBiometricLock() {
   const settingsUserId = useSettingsStore((s) => s.settingsUserId);
 
   // Keep both readings together. The monotonic clock is local to this process.
-  const lastBgRef = useRef<{ wall: number; monotonic: number } | null>(null);
-  const backgroundAtPromptRef = useRef<typeof lastBgRef.current>(null);
+  const lastBgRef = useRef<LockTimestamp | null>(null);
   // True iff AppState has passed through 'background' since the last 'active'.
   // The Face ID system overlay produces active→inactive→active and NEVER
   // 'background'; gating policy evaluation on this flag is what stops the
@@ -227,17 +233,15 @@ export function useBiometricLock() {
       // re-evaluate the lock policy.
       if (state === 'background') {
         if (biometricEnabled) lockStore.setPrivacyShield(true);
-        const ts = Date.now();
-        lastBgRef.current = { wall: ts, monotonic: performance.now() };
+        lastBgRef.current = readClocks();
         wentBackgroundRef.current = true;
-        writeLastBackgroundedAt(user.id, ts);
+        writeLastBackgroundedAt(user.id, lastBgRef.current.wall);
         return;
       }
 
       // didBecomeActive equivalent.
       if (state === 'active') {
         lockStore.setPrivacyShield(false);
-        if (!biometricEnabled) return;
 
         // Pure flicker (active→inactive→active) — Face ID overlay, Control
         // Center, banners. No policy evaluation; the lock state machine is
@@ -245,23 +249,26 @@ export function useBiometricLock() {
         if (!wentBackgroundRef.current) return;
 
         wentBackgroundRef.current = false;
+        // A prompt still on screen decides the outcome when its result arrives.
+        if (!biometricEnabled || useLockStore.getState().status !== 'unlocked') return;
 
         const background = lastBgRef.current;
+        if (!background) return;
+        // The system passcode screen can background the app. Count only time
+        // after successful authentication if it happened during this absence.
+        const since = lastAuthenticatedAt && lastAuthenticatedAt.monotonic >= background.monotonic
+          ? lastAuthenticatedAt
+          : background;
         const lock = shouldRequireAuth({
           enabled: true,
           timeoutMs: biometricLockTimeoutMs,
-          lastBackgroundedAt: background?.wall ?? null,
-          monotonicElapsedMs: background ? performance.now() - background.monotonic : undefined,
+          lastBackgroundedAt: since.wall,
+          monotonicElapsedMs: performance.now() - since.monotonic,
           now: Date.now(),
           isColdStart: false,
         });
 
-        const currentStatus = useLockStore.getState().status;
-        if (lock && currentStatus === 'unlocked') {
-          useLockStore.getState().setStatus('locked');
-        } else if (lock && currentStatus === 'unlocking' && background !== backgroundAtPromptRef.current) {
-          authGeneration++;
-        }
+        if (lock) useLockStore.getState().setStatus('locked');
       }
     };
 
@@ -273,20 +280,7 @@ export function useBiometricLock() {
   useEffect(() => {
     if (Platform.OS === 'web') return;
 
-    const unsub = useLockStore.subscribe(async (state, prev) => {
-      // Snapshot once for either prompt. Privacy shield changes also notify us.
-      if (state.status === 'unlocking') {
-        if (prev.status !== 'unlocking') backgroundAtPromptRef.current = lastBgRef.current;
-        return;
-      }
-      if (prev.status === 'unlocking') {
-        // A new background event replaces the object, even at the same time.
-        if (state.status === 'unlocked' && lastBgRef.current === backgroundAtPromptRef.current) {
-          lastBgRef.current = null;
-          wentBackgroundRef.current = false;
-        }
-        backgroundAtPromptRef.current = null;
-      }
+    const unsub = useLockStore.subscribe(async (state) => {
       if (state.status === 'unlocked') {
         // Fresh session next time we lock.
         promptedThisSessionRef.current = false;
@@ -308,7 +302,6 @@ export function useBiometricLock() {
 
       promptedThisSessionRef.current = true;
       authInFlightRef.current = true;
-      const generation = authGeneration;
       useLockStore.getState().setStatus('unlocking');
 
       const ok = await runAuthPrompt();
@@ -326,7 +319,7 @@ export function useBiometricLock() {
         return;
       }
 
-      if (ok && generation === authGeneration) {
+      if (ok) {
         clearLastBackgroundedAt(activeUserId);
         useLockStore.getState().setStatus('unlocked');
       } else {
@@ -343,7 +336,6 @@ export function useBiometricLock() {
  */
 export async function requestBiometricUnlock(): Promise<boolean> {
   if (useLockStore.getState().status === 'unlocking') return false;
-  const generation = authGeneration;
   useLockStore.getState().setStatus('unlocking');
   const ok = await runAuthPrompt();
   const { biometricEnabled } = useSettingsStore.getState();
@@ -354,9 +346,8 @@ export async function requestBiometricUnlock(): Promise<boolean> {
     return true;
   }
   if (ok) await clearLastBackgroundedAt(activeUserId);
-  const unlocked = ok && generation === authGeneration;
-  useLockStore.getState().setStatus(unlocked ? 'unlocked' : 'locked');
-  return unlocked;
+  useLockStore.getState().setStatus(ok ? 'unlocked' : 'locked');
+  return ok;
 }
 
 /**
