@@ -69,6 +69,9 @@ finding is fixed its tests are marked "todo": they run and their failures are
 printed, but they do not fail the run. `fixed.json` lists the findings whose
 tests are enforced. When a fix lands, its finding is added there. A test for a
 finding is written with `finding('F-<n>', title, fn)` from `support/harness.mjs`.
+Numbers from 101 on are not from the audit: they are findings of the reviews
+that look at a whole stage of fixes at once (F-105 is the fifth finding of the
+review of the first stage).
 
 A "todo" test that fails today shows the problem; the same test passing is the
 check that a fix works.
@@ -77,7 +80,16 @@ The tests say what the app must do, not how. Where a number had to be chosen
 it is an outer bound (connecting to a computer that never answers the handshake
 must fail within 25 seconds). Where the app shows a message, the tests only
 rule out what must not be in it; whether the words tell the user what to do
-next is read in code review.
+next is read in code review. The exception is `transfers-target.test.mjs`: what
+a transfer says when it stops because the user left its computer is checked
+word for word.
+
+`transfers-target.test.mjs` does not sit through the pauses of a transfer that
+is trying again (up to a minute): while it watches one, timers of 400 ms or
+more are kept back and then run at once. `downloads.test.mjs` runs the
+transfers against a stand-in for `services/api.ts`
+(`stubs/local/services__api.mjs`), which has to offer whatever
+`services/transfers.ts` imports from it.
 
 For F-2, records written by earlier versions of the app follow a decision of
 the project owner, written down in `cloud-trust.test.mjs`: a computer the phone
