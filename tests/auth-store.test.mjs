@@ -30,6 +30,7 @@ const server = await startCloud({
     if (waiting) {
       waiting.reached = true;
       await waiting.gate.passed;
+      if (waiting.answer) return waiting.answer;
     }
     if (path === '/v1/sessions' && method === 'POST') {
       const account = JSON.parse(body).email === B.email ? B : A;
@@ -65,11 +66,11 @@ function holdList(account) {
   world.hold = hold;
   return { get reached() { return hold.reached; }, release(answer = null) { hold.answer = answer; hold.gate.open(); } };
 }
-/** Holds the next `method` request for `path` back until `release()`. A second hold takes the request after that. */
+/** Holds the next `method` request for `path` back until `release(answer?)`. A second hold takes the request after that. */
 function holdNext(method, path) {
-  const hold = { method, path, gate: gate(), reached: false };
+  const hold = { method, path, gate: gate(), reached: false, answer: null };
   world.holds.push(hold);
-  return { get reached() { return hold.reached; }, release: () => hold.gate.open() };
+  return { get reached() { return hold.reached; }, release(answer = null) { hold.answer = answer; hold.gate.open(); } };
 }
 
 // A computer on the local network.
@@ -446,6 +447,96 @@ test('signing out can be tried again after it failed', async () => {
   assert.equal(auth().account, null);
   assert.equal(await app.cloud.getAccount(), null);
   assertNoCurrent('a signed-out account still has a current computer');
+});
+
+// ── Deleting the account ─────────────────────────────────────────────────────
+
+test('deleting the account signs it out and leaves its computer', async () => {
+  await use('dev-1');
+  assert.equal((await settled(auth().deleteAccount(), 3000))[0], 'resolved');
+  assert.equal(auth().account, null);
+  assert.deepEqual(auth().computers, []);
+  assert.equal(await app.cloud.getAccount(), null);
+  assert.deepEqual(await app.cloud.getComputers(), []);
+  assertNoCurrent('a deleted account still has a current computer');
+  await relaunch();
+  assertNoCurrent('a deleted account has a current computer again after a restart');
+});
+
+test('a deletion the server refuses leaves the account signed in, and the caller is told', async () => {
+  await use('dev-1');
+  const held = holdNext('DELETE', '/v1/accounts/me');
+  const deletion = auth().deleteAccount();
+  deletion.catch(() => {});
+  await until(() => held.reached);
+  held.release({ status: 500, json: { error: 'The server is busy.' } });
+  assert.equal((await settled(deletion, 3000))[0], 'rejected');
+  assert.equal(auth().account?.email, A.email);
+  assert.equal((await app.cloud.getAccount())?.email, A.email);
+  assertCurrent('dev-1');
+});
+
+/**
+ * The request that deletes A's account is under way; A is signed out (`leave`) and B
+ * signs in. Returns the deletion and how to answer it.
+ */
+async function deletionOutlivesAccount(leave = () => auth().signOut()) {
+  await use('dev-1');
+  const held = holdNext('DELETE', '/v1/accounts/me');
+  const deletion = auth().deleteAccount();
+  deletion.catch(() => {});
+  await until(() => held.reached);
+  await leave();
+  assert.equal(auth().account, null);
+  await auth().signIn(B.email, 'pw');
+  await use('dev-9');
+  return { held, deletion };
+}
+
+finding('F-106', 'an account deletion that ends after the next account signed in leaves that account alone', async () => {
+  const { held, deletion } = await deletionOutlivesAccount();
+  held.release();
+  assert.equal((await settled(deletion, 3000))[0], 'resolved');
+  await idle();
+  await assertSignedInAsB();
+  await relaunch();
+  await idle();
+  await assertSignedInAsB();
+});
+
+// The server has already ended the session, so a list request answers 401 and signs A out.
+finding('F-106', 'the same when a 401 signed the account out before the deletion ended', async () => {
+  const { held, deletion } = await deletionOutlivesAccount(async () => {
+    world.status[A.email] = 401;
+    await auth().refreshComputers();
+  });
+  held.release();
+  assert.equal((await settled(deletion, 3000))[0], 'resolved');
+  await idle();
+  await assertSignedInAsB();
+});
+
+finding('F-106', 'a deletion the server refuses after the account signed out is dropped without a word', async () => {
+  const { held, deletion } = await deletionOutlivesAccount();
+  held.release({ status: 401, json: { error: 'The session has ended.' } });
+  assert.equal((await settled(deletion, 3000))[0], 'resolved', 'an answer for an account that is gone was reported as a failure');
+  await idle();
+  await assertSignedInAsB();
+});
+
+test('a deletion that ends after signing out, with nobody signed in, changes nothing', async () => {
+  await use('dev-1');
+  const held = holdNext('DELETE', '/v1/accounts/me');
+  const deletion = auth().deleteAccount();
+  deletion.catch(() => {});
+  await until(() => held.reached);
+  await auth().signOut();
+  held.release();
+  assert.equal((await settled(deletion, 3000))[0], 'resolved');
+  assert.equal(auth().account, null);
+  assert.deepEqual(auth().computers, []);
+  assert.equal(await app.cloud.getAccount(), null);
+  assertNoCurrent('nobody is signed in');
 });
 
 test('an answer that comes after signing out, with nobody signed in, changes nothing', async () => {
