@@ -32,6 +32,10 @@ modules with the stand-ins in `stubs/`:
 | `stubs/expo-*.mjs` | the few other calls the tested modules make |
 | `stubs/local/*.mjs` | stand-ins for modules of this repository; a test opts in with `replace()` |
 
+`again()` in `support/harness.mjs` loads a second instance of a module of this
+repository: what the app has after a restart or a page reload, with the stored
+data still there and nothing in memory.
+
 `support/fake-cloud.mjs` is a cloud server and a computer for the phone to talk
 to over real local sockets. `support/noise-ref.mjs` is a second implementation
 of the Noise handshakes, written from the specification.

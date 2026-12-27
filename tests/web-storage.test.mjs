@@ -3,7 +3,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import ts from 'typescript';
-import { finding, repo, REPO } from './support/harness.mjs';
+import { again, finding, repo, REPO } from './support/harness.mjs';
 
 /**
  * A browser Storage that remembers everything ever written to it, also what was
@@ -88,6 +88,59 @@ finding('F-9', 'the browser build never writes the pairing code to browser stora
   const outsideSession = [...local.written, ...cookies].join('\n');
   assert.ok(!/access-token-[12]/.test(outsideSession), 'an access token was written to localStorage or a cookie');
   assert.ok(!/access-token-[12]/.test(Object.values({ ...session.storage }).join('\n')), 'an access token is left in sessionStorage after the pairing was removed');
+});
+
+/** What a page finds after a reload: the same browser storage, nothing in memory. */
+const reloaded = () => again('services/tokenStorage.web.ts');
+const stored = () => [...Object.values({ ...local.storage }), ...Object.values({ ...session.storage }), ...cookies].join('\n');
+
+finding('F-9', 'a reloaded page still has its token while the token is valid, and no pairing code', async () => {
+  const fresh = { ...pairing, token: 'access-token-1', expiresAt: Date.now() + 30 * 60_000 };
+  await web.savePairing(fresh);
+  const after = await (await reloaded()).getPairing();
+  assert.ok(after, 'the reloaded page has no pairing');
+  assert.equal(after.baseUrl, fresh.baseUrl);
+  assert.equal(after.token, fresh.token);
+  assert.equal(after.expiresAt, fresh.expiresAt);
+  assert.equal(after.code, '', 'a reloaded page cannot know the pairing code');
+  await web.removePairing();
+  assert.equal(await (await reloaded()).getPairing(), null, 'a removed pairing came back after a reload');
+});
+
+finding('F-9', 'a reloaded page does not come back with a token it can no longer use', async () => {
+  const unusable = [
+    ['expired', { ...pairing, token: 'access-token-1', expiresAt: Date.now() - 1000 }],
+    ['without a token', { ...pairing, token: null, expiresAt: null }],
+    ['without an expiry time', { ...pairing, token: 'access-token-1', expiresAt: null }],
+  ];
+  for (const [what, saved] of unusable) {
+    await web.savePairing(saved);
+    const page = await reloaded();
+    assert.equal(await page.getPairing(), null, `a pairing ${what} was restored after a reload`);
+    assert.ok(!stored().includes('access-token-1'), `the token of a pairing ${what} is still in browser storage after the reloaded page looked at it`);
+    await web.removePairing();
+  }
+});
+
+finding('F-9', 'a pairing that an earlier version left in localStorage is taken out of it', async () => {
+  // Earlier versions kept the whole pairing, code included, under this key.
+  const legacy = { ...pairing, token: 'access-token-1', expiresAt: Date.now() - 1000 };
+  localStorage.setItem('yu_pairing', JSON.stringify(legacy));
+  const page = await reloaded();
+  // The user stays paired on the page that finds it...
+  assert.deepEqual(await page.getPairing(), legacy);
+  // ...but the code is gone from the browser's storage.
+  assert.ok(!stored().includes(CODE), 'the pairing code is still in browser storage');
+  assert.ok(!/access-token-1/.test(Object.values({ ...local.storage }).join('\n')), 'the token is still in localStorage');
+  assert.deepEqual(await page.getPairing(), legacy);
+  await page.removePairing();
+  assert.equal(await page.getPairing(), null);
+  assert.equal(stored().includes('access-token-1'), false);
+
+  // Removing the pairing clears an old record too, also when it was never read.
+  localStorage.setItem('yu_pairing', JSON.stringify(legacy));
+  await (await reloaded()).removePairing();
+  assert.ok(!stored().includes(CODE), 'removePairing left the old record in localStorage');
 });
 
 finding('F-28', 'the browser module and the native module export the same names', async () => {

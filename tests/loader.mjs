@@ -41,7 +41,7 @@ registerHooks({
     return next(spec, ctx);
   },
   load(url, ctx, next) {
-    if (!url.startsWith('file:') || !/\.tsx?$/.test(url)) return next(url, ctx);
+    if (!url.startsWith('file:') || !/\.tsx?(\?|$)/.test(url)) return next(url, ctx);
     const file = fileURLToPath(url);
     if (!ours(slash(file))) return next(url, ctx);
     const out = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
