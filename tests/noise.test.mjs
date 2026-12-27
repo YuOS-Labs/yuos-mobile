@@ -114,6 +114,29 @@ for (const v of IK) {
   }
 }
 
+test("F-24: the app's IK initiator accepts a reply with no payload, and its ciphers carry empty and many messages", () => {
+  const v = IK[0];
+  const keys = { s: unhex(v.init_static), e: unhex(v.init_ephemeral), rs: unhex(v.init_remote_static) };
+  const app = noise.initiate(keys.s, keys.rs, keys.e, new Uint8Array(0));
+  const responder = ikResponder({ s: unhex(v.resp_static), e: unhex(v.resp_ephemeral) });
+  responder.read(app.message);
+  const reply = responder.write();
+  assert.equal(reply.length, 48, 'a reply with no payload is a key and a tag');
+  const session = app.finish(reply);
+  assert.equal(session.payload.length, 0);
+
+  const [fromInitiator, fromResponder] = responder.split();
+  const computerReceive = cipher(fromInitiator);
+  const computerSend = cipher(fromResponder);
+  // Empty messages, and enough messages for the counter to pass one byte.
+  for (let i = 0; i < 600; i++) {
+    const out = i % 7 === 0 ? new Uint8Array(0) : utf8(`request ${i}`);
+    assert.equal(hex(computerReceive.decrypt(session.send.encrypt(out))), hex(out), `message ${i} to the computer`);
+    const back = i % 5 === 0 ? new Uint8Array(0) : utf8(`reply ${i}`);
+    assert.equal(hex(session.recv.decrypt(computerSend.encrypt(back))), hex(back), `message ${i} from the computer`);
+  }
+});
+
 test("F-24: the app's CipherState reproduces the published transport messages", () => {
   for (const v of IK) {
     const prologue = unhex(v.init_prologue);

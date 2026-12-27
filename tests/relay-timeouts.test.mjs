@@ -1,46 +1,66 @@
 // F-12: a relay connection that stops answering.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { finding, repo, b64, random, settled } from './support/harness.mjs';
-import { startCloud, computer } from './support/fake-cloud.mjs';
+import { finding, repo, b64, random, settled, until } from './support/harness.mjs';
+import { startCloud, computer, silentComputer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 
 const pcKey = random(32);
 const pc = computer(pcKey);
-const silent = { opened: 0, accept() { this.opened++; } };   // takes the socket and never answers
+const device = { id: 'dev-1', name: 'My PC', online: true, pc_public_key: b64(publicKey(pcKey)) };
 const world = { relay: pc };
-const server = await startCloud({ relay: (socket) => world.relay.accept(socket) });
+const server = await startCloud({
+  api: ({ path }) => (path === '/v1/sessions' ? { json: ACCOUNT } : path.endsWith('/claim') ? { json: device } : { json: { devices: [device] } }),
+  relay: (socket) => world.relay.accept(socket),
+});
 const cloud = await repo('services/cloud.ts');
 const { RelayError } = await repo('services/relay/transport.ts');
 after(() => { cloud.closeRelay(); server.close(); });
 
+// A computer the user added the normal way: scanned, connected once, then the connection was closed.
 beforeEach(async () => {
   cloud.closeRelay();
   keychain.reset();
-  await keychain.setItemAsync('account', JSON.stringify({ token: 'account-token', accountId: 'acc-1', email: 'user@example.test' }));
-  await keychain.setItemAsync('computers', JSON.stringify([{ id: 'dev-1', name: 'My PC', pcPublicKey: b64(publicKey(pcKey)), online: true, authorized: true }]));
-  silent.opened = 0;
   world.relay = pc;
+  const account = await cloud.signIn('user@example.test', 'pw');
+  await cloud.claimComputer(account, `yuos://bind?p=pair-1&k=${device.pc_public_key}&t=${b64(random(32))}`);
+  await cloud.connectComputer('dev-1');
+  cloud.closeRelay();
 });
 
 test('a computer that answers is connected at once', async () => {
-  const [state] = await settled(cloud.connectComputer('dev-1'), 5000);
-  assert.equal(state, 'resolved');
+  assert.equal((await settled(cloud.connectComputer('dev-1'), 5000))[0], 'resolved');
 });
 
-finding('F-12', 'a handshake that gets no answer fails within 20 seconds, and the next attempt starts over', async () => {
+// The limit itself is the implementation's choice; this test allows up to 20 seconds
+// for one handshake, and a request that was waiting on it one more handshake after that.
+finding('F-12', 'a handshake that gets no answer fails in bounded time, closes its socket, and the next attempt starts over', async () => {
+  const silent = silentComputer();
   world.relay = silent;
+  const started = Date.now();
   const waiting = cloud.connectComputer('dev-1');
-  // A request made meanwhile waits on the same handshake; it must end too.
   const request = cloud.relayRequest('dev-1', { method: 'GET', path: '/api/meta' }, () => {});
+  // If this test stops early, what is still waiting must not outlive it.
+  waiting.catch(() => {});
+  request.catch(() => {});
   const [state, error] = await settled(waiting, 20_000);
   assert.equal(state, 'rejected', 'connectComputer is still waiting after 20 s');
-  assert.ok(error instanceof RelayError);
-  assert.equal((await settled(request, 1000))[0], 'rejected', 'the request is still waiting');
-  assert.equal(silent.opened, 1);
+  assert.ok(error instanceof RelayError, `got ${error}`);
+  const one = Date.now() - started;
 
-  // The computer is reachable again: the phone opens a new socket instead of waiting on the dead one.
+  // A request made meanwhile ends too. It may have tried one more handshake of its own.
+  const [requestState, requestError] = await settled(request, one + 5000);
+  assert.equal(requestState, 'rejected', 'the request is still waiting');
+  assert.ok(requestError instanceof RelayError, `got ${requestError}`);
+
+  // No socket is left open to a computer that never answered.
+  assert.ok(silent.seen.opened >= 1);
+  await until(() => silent.seen.closed === silent.seen.opened, 5000).catch(() => {});
+  assert.equal(silent.seen.closed, silent.seen.opened, 'a socket that got no handshake answer was left open');
+
+  // The computer is reachable again: the phone opens a new socket instead of waiting on a dead one.
   world.relay = pc;
   assert.equal((await settled(cloud.connectComputer('dev-1'), 5000))[0], 'resolved');
+  assert.equal((await cloud.relayRequest('dev-1', { method: 'GET', path: '/api/meta' }, () => {})).status, 200);
 });

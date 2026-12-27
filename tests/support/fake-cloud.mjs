@@ -6,7 +6,14 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { ikResponder, cipher } from './noise-ref.mjs';
 
 // The app opens sockets with React Native's `new WebSocket(url, protocols, { headers })`; `ws` takes the same arguments.
-globalThis.WebSocket = WebSocket;
+// On a phone a socket error with no `onerror` handler is dropped and `onclose` follows. `ws` would
+// throw it as an uncaught exception instead, so the stand-in listens for it.
+globalThis.WebSocket = class extends WebSocket {
+  constructor(...args) {
+    super(...args);
+    this.on('error', () => {});
+  }
+};
 
 /**
  * Starts the server and points the app at it. Call before importing services/cloud.ts.
@@ -96,3 +103,20 @@ export function computer(staticKey, { reply = '{}', respond = () => ({ status: 2
   };
   return { accept, seen };
 }
+
+/** A relay socket handler that takes the socket and never answers; counts sockets opened and closed. */
+export function silentComputer() {
+  const seen = { opened: 0, closed: 0, messages: 0 };
+  return {
+    seen,
+    accept(socket) {
+      seen.opened++;
+      socket.on('message', () => { seen.messages++; });
+      socket.on('close', () => { seen.closed++; });
+    },
+  };
+}
+
+/** The account the fake server signs in. */
+export const ACCOUNT = { token: 'account-token', account_id: 'acc-1', email: 'user@example.test' };
+

@@ -5,11 +5,14 @@ import { PathUtilities } from '../../node_modules/expo-file-system/src/pathUtili
 
 /** uri -> bytes for files, uri -> null for directories. */
 export const disk = new Map();
+/** Directories the app made by calling Directory.create() on them, as opposed to ones made on the way to something else. */
+export const made = new Set();
 export const CACHE = 'file:///data/user/0/os.yu.mobile/cache/';
 export const DOCUMENT = 'file:///data/user/0/os.yu.mobile/files/';
 /** For tests: empties the disk, leaving the two app folders every phone has. */
 export function reset() {
   disk.clear();
+  made.clear();
   disk.set(CACHE, null);
   disk.set(DOCUMENT, null);
 }
@@ -19,25 +22,37 @@ const uriOf = (part) => (typeof part === 'string' ? part : part.uri);
 const withSlash = (uri) => (uri.endsWith('/') ? uri : `${uri}/`);
 const parentOf = (uri) => new Directory(uri.replace(/\/+$/, '').replace(/[^/]*$/, ''));
 const nameOf = (uri) => decodeURIComponent(uri.replace(/\/+$/, '').split('/').pop());
+function makeParents(directory) {
+  if (directory.exists) return;
+  const parent = directory.parentDirectory;
+  if (parent.uri === directory.uri) throw new Error(`Cannot create ${directory.uri}`);
+  makeParents(parent);
+  disk.set(directory.uri, null);
+}
 
 export class Directory {
   constructor(...parts) { this.uri = withSlash(PathUtilities.join(...parts.map(uriOf))); }
   get name() { return nameOf(this.uri); }
   get exists() { return disk.get(this.uri) === null; }
   get parentDirectory() { return parentOf(this.uri); }
+  /** Options as in expo-file-system 19: intermediates, overwrite, idempotent. */
   create(options = {}) {
+    if (disk.get(this.uri.slice(0, -1)) instanceof Uint8Array) throw new Error(`A file is in the way: ${this.uri}`);
     if (this.exists) {
-      if (options.idempotent) return;
-      throw new Error('Directory already exists');
+      if (options.overwrite) this.delete();
+      else if (options.idempotent) { made.add(this.uri); return; }
+      else throw new Error('Directory already exists');
     }
-    const parent = this.parentDirectory;
-    if (!parent.exists) {
-      if (!options.intermediates || parent.uri === this.uri) throw new Error(`No such directory: ${parent.uri}`);
-      parent.create({ intermediates: true });
+    if (!this.parentDirectory.exists) {
+      if (!options.intermediates) throw new Error(`No such directory: ${this.parentDirectory.uri}`);
+      makeParents(this.parentDirectory);
     }
     disk.set(this.uri, null);
+    made.add(this.uri);
   }
-  delete() { for (const uri of [...disk.keys()]) if (uri.startsWith(this.uri)) disk.delete(uri); }
+  delete() {
+    for (const uri of [...disk.keys()]) if (uri.startsWith(this.uri)) { disk.delete(uri); made.delete(uri); }
+  }
   list() {
     const names = new Set();
     for (const uri of disk.keys()) {
@@ -75,10 +90,14 @@ export class File {
   get exists() { return disk.get(this.uri) instanceof Uint8Array; }
   get size() { return this.exists ? disk.get(this.uri).length : 0; }
   get parentDirectory() { return parentOf(this.uri); }
-  create() {
-    if (this.exists) throw new Error('File already exists');
-    if (disk.get(this.uri) === null || disk.get(`${this.uri}/`) === null) throw new Error(`Is a directory: ${this.uri}`);
-    if (!this.parentDirectory.exists) throw new Error(`No such directory: ${this.parentDirectory.uri}`);
+  /** Options as in expo-file-system 19: intermediates, overwrite. */
+  create(options = {}) {
+    if (this.uri.endsWith('/') || disk.get(`${this.uri}/`) === null) throw new Error(`Is a directory: ${this.uri}`);
+    if (this.exists && !options.overwrite) throw new Error('File already exists');
+    if (!this.parentDirectory.exists) {
+      if (!options.intermediates) throw new Error(`No such directory: ${this.parentDirectory.uri}`);
+      makeParents(this.parentDirectory);
+    }
     disk.set(this.uri, new Uint8Array(0));
   }
   delete() { disk.delete(this.uri); }

@@ -14,10 +14,12 @@ test('the lock follows the timeout the user chose', () => {
   assert.equal(decide({ timeoutMs: 10 * MINUTE, now: backgrounded + 5 * MINUTE }), false);
   assert.equal(decide({ timeoutMs: 10 * MINUTE, now: backgrounded + 10 * MINUTE }), true);
   assert.equal(decide({ timeoutMs: 10 * MINUTE, now: backgrounded + 2 * HOUR, isColdStart: true }), true);
+  assert.equal(decide({ timeoutMs: 10 * MINUTE, now: backgrounded + 5 * MINUTE, isColdStart: true }), false);
   assert.equal(decide({ timeoutMs: 10 * MINUTE, now: backgrounded + 5 * MINUTE, enabled: false }), false);
 });
 
 test('a flicker shorter than 800 ms does not lock a running app', () => {
+  assert.equal(decide({ timeoutMs: 0, now: backgrounded }), false);
   assert.equal(decide({ timeoutMs: 0, now: backgrounded + 300 }), false);
   assert.equal(decide({ timeoutMs: 0, now: backgrounded + 800 }), true);
 });
@@ -27,9 +29,16 @@ test('with no record of leaving the app, a cold start locks and a running app do
   assert.equal(decide({ timeoutMs: 0, now: backgrounded, lastBackgroundedAt: null }), false);
 });
 
+test('the lock stays off when it is disabled, whatever the clock says', () => {
+  assert.equal(decide({ timeoutMs: 0, now: backgrounded - HOUR, enabled: false }), false);
+  assert.equal(decide({ timeoutMs: 0, now: backgrounded - HOUR, enabled: false, isColdStart: true }), false);
+});
+
+// "Now" earlier than the moment the app was left means the clock was set back:
+// the time away is unknown, so the app must ask. There is no smallest step.
 for (const timeoutMs of [0, 10 * MINUTE, 4 * HOUR]) {
   for (const isColdStart of [false, true]) {
-    for (const [what, back] of [['one hour', HOUR], ['two seconds', 2000]]) {
+    for (const [what, back] of [['1 ms', 1], ['500 ms', 500], ['799 ms', 799], ['two seconds', 2000], ['one hour', HOUR], ['a year', 365 * 24 * HOUR]]) {
       // With "Immediately" a cold start already locks; the other cases are the finding.
       const check = timeoutMs === 0 && isColdStart ? test : (title, fn) => finding('F-8', title, fn);
       check(`a clock set back ${what} locks (timeout ${timeoutMs / MINUTE} min, ${isColdStart ? 'cold start' : 'running'})`, () => {

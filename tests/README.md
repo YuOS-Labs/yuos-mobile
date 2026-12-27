@@ -7,7 +7,14 @@ npm test -- --strict F-2,F-4      # also enforce the tests for these findings
 npm test -- --strict all          # enforce every test
 ```
 
-Needs Node 22.15 or newer and `npm ci`. No device, emulator or Expo build is involved.
+Needs `npm ci`. No device, emulator or Expo build is involved. The loader uses
+`module.registerHooks`, which Node has from 22.15; the tests have only been run
+on Node 24.
+
+`--strict` takes finding ids that have tests among the files of the run. A
+wrong id, a missing value, an unknown option or a file that is not a test file
+stops the run with exit code 2. One test may take two minutes and the whole run
+fifteen; after that it is stopped and counted as failed.
 
 ## How it works
 
@@ -17,8 +24,8 @@ modules with the stand-ins in `stubs/`:
 
 | Stand-in | What it does |
 |---|---|
-| `stubs/expo-secure-store.mjs` | keychain kept in memory; records the options of each write |
-| `stubs/expo-file-system.mjs` | files kept in memory; joins paths with the library's own code |
+| `stubs/expo-secure-store.mjs` | keychain kept in memory, one set of items per `keychainService`; records the options of each write |
+| `stubs/expo-file-system.mjs` | files kept in memory; joins paths with the library's own code; a file or folder needs its parent folder unless it is created with `intermediates` |
 | `stubs/react-native.mjs` | `Platform` and `Share` (records what was shared) |
 | `stubs/expo-*.mjs` | the few other calls the tested modules make |
 | `stubs/local/*.mjs` | stand-ins for modules of this repository; a test opts in with `replace()` |
@@ -26,6 +33,11 @@ modules with the stand-ins in `stubs/`:
 `support/fake-cloud.mjs` is a cloud server and a computer for the phone to talk
 to over real local sockets. `support/noise-ref.mjs` is a second implementation
 of the Noise handshakes, written from the specification.
+
+Tests put the app into a state through the app's own functions (sign in, claim
+a computer, connect) and not by writing stored records by hand, so they do not
+depend on how the app lays out what it stores. The exceptions are the tests
+about records written by earlier versions of the app.
 
 What this cannot show: how screens look, what the real keychain or file system
 does, and anything in the Swift and Kotlin code.
@@ -35,7 +47,8 @@ does, and anything in the Swift and Kotlin code.
 Tests named `F-<n>: …` belong to a finding of the security audit. Until a
 finding is fixed its tests are marked "todo": they run and their failures are
 printed, but they do not fail the run. `fixed.json` lists the findings whose
-tests are enforced. When a fix lands, its finding is added there.
+tests are enforced. When a fix lands, its finding is added there. A test for a
+finding is written with `finding('F-<n>', title, fn)` from `support/harness.mjs`.
 
 A "todo" test that fails today shows the problem; the same test passing is the
 check that a fix works.

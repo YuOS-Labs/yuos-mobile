@@ -28,7 +28,8 @@ registerHooks({
     if (!ours(parent)) return next(spec, ctx);
     if (spec.startsWith('.')) {
       const base = slash(path.resolve(path.dirname(parent), spec));
-      const replaced = state.local.get(base.slice(REPO.length + 1));
+      // 'stores/toastStore', with or without the extension in the import.
+      const replaced = state.local.get(base.slice(REPO.length + 1).replace(/\.tsx?$/, ''));
       if (replaced) return { url: replaced, shortCircuit: true };
       const found = [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`, base].find(isFile);
       return found ? { url: pathToFileURL(found).href, shortCircuit: true } : next(spec, ctx);
@@ -42,6 +43,7 @@ registerHooks({
   load(url, ctx, next) {
     if (!url.startsWith('file:') || !/\.tsx?$/.test(url)) return next(url, ctx);
     const file = fileURLToPath(url);
+    if (!ours(slash(file))) return next(url, ctx);
     const out = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
       fileName: file,
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },

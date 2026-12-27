@@ -15,7 +15,9 @@ const strict = new Set((process.env.YU_TEST_STRICT ?? '').split(',').filter(Bool
  * but a failure does not fail the run.
  */
 export function finding(id, title, fn) {
-  const enforced = strict.has('all') || id.split('+').every((one) => strict.has(one));
+  if (!/^F-\d+$/.test(id)) throw new Error(`finding(): ${JSON.stringify(id)} is not a finding id like 'F-2'`);
+  if (typeof title !== 'string' || typeof fn !== 'function') throw new Error(`finding('${id}'): needs a title and a function`);
+  const enforced = strict.has('all') || strict.has(id);
   test(`${id}: ${title}`, { todo: enforced ? false : 'not fixed yet' }, fn);
 }
 
@@ -43,11 +45,13 @@ export const random = (n) => new Uint8Array(crypto.randomBytes(n));
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** How a promise stands after at most `ms`: ['resolved', value], ['rejected', error] or ['pending']. */
-export const settled = (promise, ms) =>
-  Promise.race([
+export const settled = (promise, ms) => {
+  let timer;
+  return Promise.race([
     promise.then((value) => ['resolved', value], (error) => ['rejected', error]),
-    sleep(ms).then(() => ['pending']),
-  ]);
+    new Promise((resolve) => { timer = setTimeout(resolve, ms, ['pending']); }),
+  ]).finally(() => clearTimeout(timer));
+};
 
 /** Polls `check` until it returns something truthy; rejects after `ms`. */
 export async function until(check, ms = 3000) {

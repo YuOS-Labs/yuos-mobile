@@ -1,13 +1,28 @@
-// In-memory stand-in for the keychain. Options are recorded, not enforced.
-export const store = new Map();
-export const options = new Map();
+// In-memory stand-in for the keychain. As on a phone, an item is found only
+// under the `keychainService` it was written with. The other options are
+// recorded, not enforced.
+const items = new Map();   // `${service}\n${key}` -> { service, key, value, options }
+const slot = (key, options) => `${options?.keychainService ?? ''}\n${key}`;
+
 export const AFTER_FIRST_UNLOCK = 'AFTER_FIRST_UNLOCK';
 export const AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY = 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY';
 export const WHEN_UNLOCKED = 'WHEN_UNLOCKED';
 export const WHEN_UNLOCKED_THIS_DEVICE_ONLY = 'WHEN_UNLOCKED_THIS_DEVICE_ONLY';
 export const WHEN_PASSCODE_SET_THIS_DEVICE_ONLY = 'WHEN_PASSCODE_SET_THIS_DEVICE_ONLY';
-export async function getItemAsync(key) { return store.has(key) ? store.get(key) : null; }
-export async function setItemAsync(key, value, opts) { store.set(key, value); options.set(key, opts); }
-export async function deleteItemAsync(key) { store.delete(key); options.delete(key); }
-/** For tests: empties the keychain. */
-export function reset() { store.clear(); options.clear(); }
+
+export async function getItemAsync(key, options) { return items.get(slot(key, options))?.value ?? null; }
+export async function setItemAsync(key, value, options) {
+  if (typeof value !== 'string') throw new Error('SecureStore values must be strings');
+  items.set(slot(key, options), { service: options?.keychainService ?? '', key, value, options });
+}
+export async function deleteItemAsync(key, options) { items.delete(slot(key, options)); }
+
+// For tests.
+/** Empties the keychain. */
+export function reset() { items.clear(); }
+/** Every item: { service, key, value, options }. */
+export const all = () => [...items.values()];
+/** The item stored under `key` in any service, or undefined. */
+export const find = (key) => all().find((item) => item.key === key);
+/** Everything in the keychain as one string, to search for a value that must not be there. */
+export const dump = () => all().map((item) => `${item.service} ${item.key} ${item.value}`).join('\n');

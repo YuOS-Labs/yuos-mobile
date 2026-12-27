@@ -10,29 +10,71 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 
+const fail = (message) => {
+  console.error(`tests/run.mjs: ${message}`);
+  process.exit(2);
+};
+
 const [major, minor] = process.versions.node.split('.').map(Number);
-if (major < 22 || (major === 22 && minor < 15)) {
-  console.error(`The tests need Node 22.15 or newer (found ${process.versions.node}).`);
-  process.exit(1);
-}
+if (major < 22 || (major === 22 && minor < 15)) fail(`the tests need Node 22.15 or newer (found ${process.versions.node}).`);
 
 const tests = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.dirname(tests);
+
+/**
+ * The findings that have tests in a file: every `finding('F-n', …)` in it.
+ * The Noise tests are named F-24 and are ordinary tests, enforced from the start.
+ */
+const findingsIn = (file) => {
+  const ids = new Set([...fs.readFileSync(file, 'utf8').matchAll(/\bfinding\(\s*'(F-\d+)'/g)].map((m) => m[1]));
+  if (path.basename(file) === 'noise.test.mjs') ids.add('F-24');
+  return ids;
+};
+const allFiles = fs.readdirSync(tests).filter((name) => name.endsWith('.test.mjs')).sort().map((name) => path.join(tests, name));
+const known = new Set(allFiles.flatMap((file) => [...findingsIn(file)]));
+
+const fixed = JSON.parse(fs.readFileSync(path.join(tests, 'fixed.json'), 'utf8'));
+if (!Array.isArray(fixed)) fail('tests/fixed.json must be an array of finding ids.');
+for (const id of fixed) if (!known.has(id)) fail(`tests/fixed.json lists ${JSON.stringify(id)}, which no test belongs to.`);
+
 const args = process.argv.slice(2);
-const strict = new Set(JSON.parse(fs.readFileSync(path.join(tests, 'fixed.json'), 'utf8')));
+const asked = new Set();
 const files = [];
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--strict') for (const id of (args[++i] ?? '').split(',')) strict.add(id.trim());
-  else files.push(args[i]);
+  if (args[i] === '--strict') {
+    const value = args[++i];
+    if (value === undefined || value.startsWith('-') || value.endsWith('.mjs')) fail('--strict needs finding ids, for example --strict F-2,F-4 or --strict all.');
+    for (const id of value.split(',')) {
+      if (id !== 'all' && !known.has(id)) fail(`--strict ${JSON.stringify(id)}: no test belongs to that finding. Known: all, ${[...known].sort((a, b) => a.slice(2) - b.slice(2)).join(', ')}.`);
+      asked.add(id);
+    }
+  } else if (args[i].startsWith('-')) {
+    fail(`unknown option ${args[i]}.`);
+  } else {
+    const file = path.resolve(repo, args[i]);
+    if (!fs.existsSync(file) || !file.endsWith('.test.mjs')) fail(`${args[i]} is not a test file.`);
+    files.push(file);
+  }
+}
+// A finding asked for by name must have tests among the files of this run.
+const selected = new Set((files.length ? files : allFiles).flatMap((file) => [...findingsIn(file)]));
+for (const id of asked) {
+  if (id !== 'all' && !selected.has(id)) fail(`--strict ${id}: none of the chosen files has tests for it.`);
 }
 
-console.log(`Findings whose tests must pass: ${[...strict].filter(Boolean).join(', ') || 'none'}. Tests marked "todo" are for findings not fixed yet; they do not fail the run.\n`);
+const strict = [...new Set([...fixed, ...asked])];
+console.log(`Findings whose tests must pass: ${strict.join(', ') || 'none'}. Tests marked "todo" are for findings not fixed yet; they do not fail the run.\n`);
+
+const TEST_TIMEOUT_MS = 120_000;   // one test
+const RUN_TIMEOUT_MS = 15 * 60_000; // everything
 const result = spawnSync(
   process.execPath,
   [
     '--import', pathToFileURL(path.join(tests, 'loader.mjs')).href,
-    '--test', '--test-force-exit',
-    ...(files.length ? files : ['tests/**/*.test.mjs']),
+    '--test', `--test-timeout=${TEST_TIMEOUT_MS}`,
+    ...(files.length ? files : allFiles),
   ],
-  { cwd: path.dirname(tests), stdio: 'inherit', env: { ...process.env, YU_TEST_STRICT: [...strict].filter(Boolean).join(',') } },
+  { cwd: repo, stdio: 'inherit', timeout: RUN_TIMEOUT_MS, env: { ...process.env, YU_TEST_STRICT: strict.join(','), YU_TEST_KNOWN: [...known].join(',') } },
 );
+if (result.error) fail(`the test run did not finish: ${result.error.message}`);
 process.exit(result.status ?? 1);
