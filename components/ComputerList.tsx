@@ -36,8 +36,11 @@ export function ComputerList({ back, footer }: { back?: Href; footer?: ReactNode
     } catch (e) {
       const name = useAuthStore.getState().computers.find((c) => c.id === id)?.name ?? 'Computer';
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      if (e instanceof RelayError && e.code === 'phone_authorization_required') {
-        Alert.alert(name, 'Open Connect phone on this computer, then scan its code.', [
+      if (e instanceof RelayError && (e.code === 'phone_authorization_required' || e.code === 'computer_key_changed')) {
+        const message = e.code === 'computer_key_changed'
+          ? relayErrorMessage(e)
+          : 'Open Connect phone on this computer, then scan its code.';
+        Alert.alert(name, message, [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Scan', onPress: startScan },
         ]);
@@ -111,7 +114,9 @@ export function ComputerList({ back, footer }: { back?: Href; footer?: ReactNode
                   key={c.id}
                   strokeIcon={icon(c.online)}
                   title={c.name}
-                  subtitle={c.authorized || c.bindSecret ? undefined : 'Not authorized on this phone'}
+                  subtitle={c.keyChanged
+                    ? 'Key changed. Scan its code again.'
+                    : c.authorized || c.bindSecret ? undefined : 'Not authorized on this phone'}
                   onPress={() => open(c.id)}
                   onHold={() => confirmRemove(c.id, c.name)}
                   right={busy === c.id ? <ActivityIndicator color={colors.ink.muted} /> : current?.id === c.id ? tick : null}

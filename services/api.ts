@@ -33,6 +33,7 @@ export function getCloudComputer(): string | null {
 export function relayErrorMessage(err: RelayError): string {
   if (err.code === 'device_offline') return 'Your computer is offline.';
   if (err.code === 'phone_authorization_required') return 'This phone is not authorized on this computer yet.';
+  if (err.code === 'computer_key_changed') return "This computer's key has changed. Scan its code again to keep using it.";
   if (err.code === 'cloud_server_not_configured') {
     return 'Cloud access is not configured in this build. Set YUOS_CLOUD_SERVER and rebuild.';
   }

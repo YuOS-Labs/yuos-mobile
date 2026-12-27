@@ -16,7 +16,7 @@ const MAX_CHUNK = 60 * 1024 - 5;
 
 const encoder = new TextEncoder();
 
-/** `code` is `phone_authorization_required`, `device_offline`, `handshake_failed` or `network`. */
+/** `code` is `phone_authorization_required`, `computer_key_changed`, `device_offline`, `handshake_failed` or `network`. */
 export class RelayError extends Error {
   constructor(public code: string) {
     super(code);

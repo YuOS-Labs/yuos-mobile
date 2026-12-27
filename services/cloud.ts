@@ -38,6 +38,10 @@ export interface CloudComputer {
   name: string;
   pcPublicKey: string;
   online: boolean;
+  /** The phone learned this key from a scanned code. */
+  scanned?: boolean;
+  /** The server listed a different key from the scanned one. */
+  keyChanged?: boolean;
   /** This phone completed the encrypted handshake with the computer. */
   authorized: boolean;
   /** One-time secret from the scanned QR, kept until the first handshake. */
@@ -82,16 +86,32 @@ export async function getAccount(): Promise<CloudAccount | null> {
 
 export async function getComputers(): Promise<CloudComputer[]> {
   const raw = await SecureStore.getItemAsync(COMPUTERS_KEY, SHARED);
-  return raw ? JSON.parse(raw) : [];
+  const computers: CloudComputer[] = raw ? JSON.parse(raw) : [];
+  // Capture legacy scan evidence before a handshake can clear it.
+  for (const c of computers) {
+    if (c.scanned === undefined) c.scanned = c.authorized === true || !!c.bindSecret;
+  }
+  return computers;
 }
 
-async function saveComputers(computers: CloudComputer[]) {
-  await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(computers), SHARED);
+// Serialize list edits so a handshake cannot overwrite a concurrent key change.
+let computerWrites = Promise.resolve();
+function editComputers(change: (current: CloudComputer[]) => CloudComputer[]) {
+  const result = computerWrites.then(async () => {
+    const computers = change(await getComputers());
+    await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(computers), SHARED);
+    return computers;
+  });
+  computerWrites = result.then(() => {}, () => {});
+  return result;
 }
 
-async function updateComputer(id: string, change: Partial<CloudComputer>) {
-  const computers = await getComputers();
-  await saveComputers(computers.map((c) => (c.id === id ? { ...c, ...change } : c)));
+function updateAuthorization(computer: CloudComputer, authorized: boolean, attempt: RelayAttempt) {
+  return editComputers((computers) => computers.map((c) => {
+    if (attempt.cancelled || c.id !== computer.id || !c.scanned || c.keyChanged) return c;
+    if (c.pcPublicKey !== computer.pcPublicKey || c.bindSecret !== computer.bindSecret) return c;
+    return { ...c, authorized, bindSecret: undefined };
+  }));
 }
 
 /** The phone's static X25519 key; it identifies this phone to every computer. */
@@ -168,6 +188,7 @@ export async function registerPush(account: CloudAccount) {
 
 async function clearAccount() {
   closeRelay();
+  lastScan.clear();
   await SecureStore.deleteItemAsync(ACCOUNT_KEY, SHARED);
   await SecureStore.deleteItemAsync(COMPUTERS_KEY, SHARED);
 }
@@ -192,22 +213,45 @@ interface ServerDevice {
   online: boolean;
 }
 
+// A list already in flight cannot invalidate a newer scan, even by omitting it.
+let scanVersion = 0;
+const lastScan = new Map<string, number>();
+
 /** Server list merged with what this phone knows about each computer. */
 export async function refreshComputers(account: CloudAccount): Promise<CloudComputer[]> {
+  const version = scanVersion;
   const { devices } = await call<{ devices: ServerDevice[] }>('GET', '/v1/devices', undefined, account.token);
-  const known = new Map((await getComputers()).map((c) => [c.id, c]));
-  const computers = devices.map((d) => {
-    const local = known.get(d.id);
-    return {
-      id: d.id,
-      name: d.name,
-      pcPublicKey: d.pc_public_key,
-      online: d.online,
-      authorized: !!local?.authorized && local.pcPublicKey === d.pc_public_key,
-      bindSecret: local?.bindSecret,
-    };
+  const computers = await editComputers((current) => {
+    const known = new Map(current.map((c) => [c.id, c]));
+    const merged = new Map<string, CloudComputer>();
+    for (const d of devices) {
+      // One mismatching entry wins over any matching duplicates.
+      if (merged.get(d.id)?.keyChanged) continue;
+      const local = known.get(d.id);
+      const info = { id: d.id, name: d.name, online: d.online };
+      if (local?.scanned !== true) {
+        merged.set(d.id, { ...info, scanned: false, pcPublicKey: '', authorized: false });
+        continue;
+      }
+      // The server can report a mismatch but only a new scan can replace the key.
+      const pinned = { ...info, scanned: true, pcPublicKey: local.pcPublicKey };
+      if (local.pcPublicKey !== d.pc_public_key) {
+        merged.set(d.id, { ...pinned, keyChanged: true, authorized: false });
+      } else {
+        merged.set(d.id, { ...pinned, authorized: local.authorized, bindSecret: local.bindSecret });
+      }
+    }
+    for (const c of current) {
+      if ((lastScan.get(c.id) ?? 0) > version) merged.set(c.id, c);
+    }
+    return [...merged.values()];
   });
-  await saveComputers(computers);
+  const listed = new Map(computers.map((c) => [c.id, c]));
+  for (const id of connections.keys()) {
+    const c = listed.get(id);
+    if (c?.keyChanged) cancelRelay(id, 'computer_key_changed');
+    else if (!c?.scanned) cancelRelay(id, 'phone_authorization_required');
+  }
   return computers;
 }
 
@@ -228,42 +272,117 @@ export async function claimComputer(account: CloudAccount, uri: string): Promise
     name: device.name,
     pcPublicKey,
     online: device.online,
+    scanned: true,
     authorized: false,
     bindSecret: secret,
   };
-  await saveComputers([...(await getComputers()).filter((c) => c.id !== device.id), computer]);
+  await editComputers((current) => [...current.filter((c) => c.id !== device.id), computer]);
+  lastScan.set(device.id, ++scanVersion);
+  closeRelay(device.id);
   return computer;
 }
 
 export async function removeComputer(account: CloudAccount, id: string) {
-  if (connection?.deviceId === id) closeRelay();
+  closeRelay(id);
   await call('DELETE', `/v1/devices/${encodeURIComponent(id)}`, undefined, account.token);
-  await saveComputers((await getComputers()).filter((c) => c.id !== id));
+  await editComputers((current) => current.filter((c) => c.id !== id));
+  lastScan.delete(id);
+  // A new attempt could have started while the deletion was in flight.
+  closeRelay(id);
 }
 
 // ── Relay ────────────────────────────────────────────────────────────────
 
-let connection: { deviceId: string; relay: Promise<RelayConnection> } | null = null;
-/** A direct connection on the local network, preferred while it is open. */
-let lan: { deviceId: string; relay: RelayConnection } | null = null;
-let lanCheckedAt = 0;
+// Keep one shared handshake per computer, including while another computer is selected.
+const connections = new Map<string, RelayAttempt>();
 
-export function closeRelay() {
-  connection?.relay.then((r) => r.close()).catch(() => {});
-  connection = null;
-  lan?.relay.close();
-  lan = null;
+class RelayAttempt {
+  private readonly ready: Promise<RelayConnection>;
+  cancelled?: RelayError;
+  private reject!: (error: RelayError) => void;
+  socket?: RelayConnection;
+  established = false;
+  lan?: RelayConnection;
+  pendingLan?: RelayConnection;
+  private lanCheckedAt = 0;
+  private checkingLan = false;
+
+  constructor(private readonly deviceId: string) {
+    // Wake waiters even if a socket never answers or an offline retry is sleeping.
+    const cancellation = new Promise<never>((_, reject) => { this.reject = reject; });
+    this.ready = Promise.race([openRelay(deviceId, this), cancellation]);
+  }
+
+  async connect(): Promise<RelayConnection> {
+    if (this.lan && !this.lan.closed) return this.lan;
+    let relay: RelayConnection;
+    try {
+      relay = await this.ready;
+    } catch (err) {
+      if (connections.get(this.deviceId) === this) closeRelay(this.deviceId);
+      throw err;
+    }
+    if (this.cancelled) throw this.cancelled;
+    if (relay.lan.length && !this.checkingLan && Date.now() - this.lanCheckedAt >= 30_000) {
+      this.lanCheckedAt = Date.now();
+      this.checkingLan = true;
+      connectLan(this.deviceId, relay.lan, this).catch(() => {}).finally(() => { this.checkingLan = false; });
+    }
+    return relay;
+  }
+
+  async request(...args: Parameters<RelayConnection['request']>) {
+    const relay = await this.connect();
+    if (this.cancelled) throw this.cancelled;
+    try {
+      return await relay.request(...args);
+    } catch (err) {
+      // Closing an active request for a key change otherwise looks like a network failure.
+      throw this.cancelled ?? err;
+    }
+  }
+
+  cancel(code: string) {
+    this.cancelled = new RelayError(code);
+    this.reject(this.cancelled);
+    if (this.established) this.socket?.close();
+    else if (this.socket) closePendingSocket(this.socket);
+    if (this.pendingLan) closePendingSocket(this.pendingLan);
+    this.lan?.close();
+  }
 }
 
-async function openRelay(deviceId: string): Promise<RelayConnection> {
+function closePendingSocket(relay: RelayConnection) {
+  relay.close();
+  if (relay.closed) return;
+  // Android ignores close() until open. Retry even if the peer never answers the handshake.
+  const retry = Platform.OS === 'android' ? setInterval(() => relay.close(), 1000) : undefined;
+  relay.ready.then(() => relay.close()).catch(() => {}).finally(() => clearInterval(retry));
+}
+
+function cancelRelay(deviceId: string, code: string) {
+  const attempt = connections.get(deviceId);
+  connections.delete(deviceId);
+  attempt?.cancel(code);
+}
+
+export function closeRelay(deviceId?: string) {
+  if (deviceId !== undefined) return cancelRelay(deviceId, 'network');
+  for (const id of connections.keys()) cancelRelay(id, 'network');
+}
+
+async function openRelay(deviceId: string, attempt: RelayAttempt): Promise<RelayConnection> {
   const account = await getAccount();
   const computer = (await getComputers()).find((c) => c.id === deviceId);
   if (!account || !computer) throw new RelayError('phone_authorization_required');
+  if (computer.scanned !== true) throw new RelayError('phone_authorization_required');
+  if (computer.keyChanged) throw new RelayError('computer_key_changed');
   if (!CLOUD_SERVER) throw new RelayError('cloud_server_not_configured');
   const phoneKey = await getPhoneKey();
   // Right after a QR claim the computer starts its connector; give it a moment to come online.
   const deadline = Date.now() + (computer.bindSecret ? 30_000 : 0);
   for (;;) {
+    if (attempt.cancelled) throw attempt.cancelled;
     const relay = new RelayConnection({
       url: `${CLOUD_SERVER.replace(/^http/, 'ws')}/v1/relay/connect?device=${encodeURIComponent(deviceId)}`,
       headers: { Authorization: `Bearer ${account.token}` },
@@ -272,16 +391,20 @@ async function openRelay(deviceId: string): Promise<RelayConnection> {
       ephemeralKey: getRandomBytes(32),
       bindSecret: computer.bindSecret,
     });
+    attempt.socket = relay;
     try {
       await relay.ready;
+      if (attempt.cancelled) throw attempt.cancelled;
       if (!computer.authorized || computer.bindSecret) {
-        await updateComputer(deviceId, { authorized: true, bindSecret: undefined });
+        await updateAuthorization(computer, true, attempt);
       }
-      lanCheckedAt = 0;
+      if (attempt.cancelled) throw attempt.cancelled;
+      attempt.established = true;
       return relay;
     } catch (err) {
+      if (attempt.cancelled) throw attempt.cancelled;
       if (err instanceof RelayError && err.code === 'phone_authorization_required') {
-        await updateComputer(deviceId, { authorized: false, bindSecret: undefined });
+        await updateAuthorization(computer, false, attempt);
       }
       if (!(err instanceof RelayError) || err.code !== 'device_offline' || Date.now() > deadline) throw err;
       await new Promise((r) => setTimeout(r, 2000));
@@ -290,50 +413,39 @@ async function openRelay(deviceId: string): Promise<RelayConnection> {
 }
 
 /** Opens a direct connection when the phone is on the computer's network. */
-async function connectLan(deviceId: string, addresses: string[]) {
+async function connectLan(deviceId: string, addresses: string[], attempt: RelayAttempt) {
   const computer = (await getComputers()).find((c) => c.id === deviceId);
-  if (!computer) return;
+  if (computer?.scanned !== true || computer.keyChanged) return;
   const pcPublicKey = unb64(computer.pcPublicKey);
   const phoneKey = await getPhoneKey();
   for (const address of addresses) {
+    if (attempt.cancelled) return;
     const relay = new RelayConnection({ url: `ws://${address}`, pcPublicKey, phoneKey, ephemeralKey: getRandomBytes(32) });
+    attempt.pendingLan = relay;
     const ok = await Promise.race([
       relay.ready.then(() => true, () => false),
       new Promise<boolean>((resolve) => setTimeout(resolve, 3000, false)),
     ]);
-    if (ok && connection?.deviceId === deviceId) {
-      lan?.relay.close();
-      lan = { deviceId, relay };
+    attempt.pendingLan = undefined;
+    if (attempt.cancelled) return;
+    if (ok) {
+      attempt.lan?.close();
+      attempt.lan = relay;
       return;
     }
-    relay.close();
+    closePendingSocket(relay);
   }
 }
 
-function checkLan(deviceId: string, relay: RelayConnection) {
-  if (!relay.lan.length || Date.now() - lanCheckedAt < 30_000) return;
-  lanCheckedAt = Date.now();
-  connectLan(deviceId, relay.lan).catch(() => {});
-}
-
-async function cloudRelay(deviceId: string): Promise<RelayConnection> {
-  if (connection?.deviceId === deviceId) {
-    const relay = await connection.relay.catch(() => null);
-    if (relay && !relay.closed) return relay;
+function relayFor(deviceId: string): RelayAttempt {
+  let attempt = connections.get(deviceId);
+  if (attempt?.lan && !attempt.lan.closed) return attempt;
+  if (!attempt || (attempt.established && attempt.socket?.closed)) {
+    if (attempt) closeRelay(deviceId);
+    attempt = new RelayAttempt(deviceId);
+    connections.set(deviceId, attempt);
   }
-  const relay = openRelay(deviceId);
-  connection = { deviceId, relay };
-  relay.catch(() => {
-    if (connection?.relay === relay) connection = null;
-  });
-  return relay;
-}
-
-async function relayFor(deviceId: string): Promise<RelayConnection> {
-  if (lan?.deviceId === deviceId && !lan.relay.closed) return lan.relay;
-  const relay = await cloudRelay(deviceId);
-  checkLan(deviceId, relay);
-  return relay;
+  return attempt;
 }
 
 /** One HTTP exchange with the computer's agent API, streamed as text. */
@@ -344,7 +456,7 @@ export async function relayRequest(
   signal?: AbortSignal,
 ): Promise<{ status: number; headers: Record<string, string> }> {
   const decoder = new TextDecoder();
-  const result = await (await relayFor(deviceId)).request(
+  const result = await relayFor(deviceId).request(
     req,
     (bytes) => onChunk(decoder.decode(bytes, { stream: true })),
     signal,
@@ -360,7 +472,7 @@ export async function relayRequestBytes(
   req: RelayRequest,
 ): Promise<{ status: number; body: Uint8Array }> {
   const chunks: Uint8Array[] = [];
-  const { status } = await (await relayFor(deviceId)).request(req, (bytes) => chunks.push(bytes.slice()));
+  const { status } = await relayFor(deviceId).request(req, (bytes) => chunks.push(bytes.slice()));
   const body = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
   let offset = 0;
   for (const chunk of chunks) {
@@ -372,5 +484,5 @@ export async function relayRequestBytes(
 
 /** Makes sure the phone can reach and is authorized on the computer. */
 export async function connectComputer(deviceId: string): Promise<void> {
-  await relayFor(deviceId);
+  await relayFor(deviceId).connect();
 }
