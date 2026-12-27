@@ -21,10 +21,16 @@ const device = (id, key = keys[id]) => ({ id, name: `PC ${id}`, online: true, pc
 const PAIRINGS = { 'pair-1': 'dev-1', 'pair-2': 'dev-2', 'pair-9': 'dev-9' };
 // `lists` is what the server lists for each account (by email). `status`, when set for an
 // account, is the HTTP status its list requests get instead. `hold`, when set, keeps the
-// answer to the next list request of that account back until the gate opens.
-const world = { lists: {}, status: {}, hold: null };
+// answer to the next list request of that account back until the gate opens. `holds`
+// does the same for other requests, one request each.
+const world = { lists: {}, status: {}, hold: null, holds: [] };
 const server = await startCloud({
   api: async ({ method, path, auth, body }) => {
+    const waiting = world.holds.find((hold) => !hold.reached && hold.method === method && hold.path === path);
+    if (waiting) {
+      waiting.reached = true;
+      await waiting.gate.passed;
+    }
     if (path === '/v1/sessions' && method === 'POST') {
       const account = JSON.parse(body).email === B.email ? B : A;
       const token = `token-${sessions.size + 1}`;
@@ -58,6 +64,12 @@ function holdList(account) {
   const hold = { email: account.email, gate: gate(), reached: false, answer: null };
   world.hold = hold;
   return { get reached() { return hold.reached; }, release(answer = null) { hold.answer = answer; hold.gate.open(); } };
+}
+/** Holds the next `method` request for `path` back until `release()`. A second hold takes the request after that. */
+function holdNext(method, path) {
+  const hold = { method, path, gate: gate(), reached: false };
+  world.holds.push(hold);
+  return { get reached() { return hold.reached; }, release: () => hold.gate.open() };
 }
 
 // A computer on the local network.
@@ -117,14 +129,18 @@ function assertNoCurrent(why) {
   assert.equal(app.api.getCloudComputer(), null, 'requests still go to the computer the app has left');
 }
 
-beforeEach(async () => {
+/** A phone on which A has just signed in. */
+async function fresh() {
   keychain.reset();
   keychain.failing.writes = 0;
-  Object.assign(world, { lists: { [A.email]: [device('dev-1'), device('dev-2')], [B.email]: [device('dev-9')] }, status: {}, hold: null });
+  keychain.latency.ms = 0;
+  for (const hold of world.holds) hold.gate.open();
+  Object.assign(world, { lists: { [A.email]: [device('dev-1'), device('dev-2')], [B.email]: [device('dev-9')] }, status: {}, hold: null, holds: [] });
   await launch();
   await auth().signIn(A.email, 'pw');
   await idle();
-});
+}
+beforeEach(fresh);
 
 // ── After a restart ──────────────────────────────────────────────────────────
 
@@ -224,6 +240,72 @@ test('a computer that can be used again after a new scan becomes the current one
   assertCurrent('dev-1');
 });
 
+// The key change is found while the computer is being opened: the list request was under
+// way when the user tapped the computer. Whichever of the two finishes first, the app must
+// not end up using a computer it has learned it cannot trust. The keychain is slow here, as
+// on a phone, so that the two overlap; the tap comes at different moments before and after
+// the list is sent.
+finding('F-102', 'a key change found while the computer is being opened does not leave it the current one', async () => {
+  for (let delay = -60; delay <= 60; delay += 4) {
+    await fresh();
+    // The computer was in use before and is still connected; the user is on the computers page.
+    await use('dev-1');
+    await auth().disconnect();
+    keychain.latency.ms = 15;
+    const held = holdList(A);
+    const refresh = auth().refreshComputers();
+    refresh.catch(() => {});
+    await until(() => held.reached);
+    world.lists[A.email] = [device('dev-1', random(32)), device('dev-2')];
+    let tap;
+    if (delay < 0) {
+      tap = auth().selectComputer('dev-1');
+      tap.catch(() => {});
+      await sleep(-delay);
+      held.release();
+    } else {
+      held.release();
+      await sleep(delay);
+      tap = auth().selectComputer('dev-1');
+    }
+    await settled(tap, 3000);
+    await settled(refresh, 3000);
+    keychain.latency.ms = 0;
+    await idle();
+    assert.equal(listed('dev-1')?.keyChanged, true);
+    assertNoCurrent(`tapped ${delay} ms after the list was sent: the app uses a computer whose key changed`);
+  }
+});
+
+test('signing out leaves a computer on the local network the current one', async () => {
+  await use('dev-1');
+  await auth().pair(LAN, 'pairing-code');
+  await auth().signOut();
+  assert.equal(auth().account, null);
+  assert.equal(auth().computer?.kind, 'lan');
+  assert.equal(auth().isAuthenticated, true);
+});
+
+finding('F-102', 'a computer opened while the account is signing out is not left the current one', async () => {
+  await use('dev-1');
+  await use('dev-2');
+  // Signing out tells the server first, and that can take a while. The computers page is
+  // on screen meanwhile.
+  const held = holdNext('DELETE', '/v1/phones/me');
+  const out = auth().signOut();
+  await until(() => held.reached);
+  await settled(auth().selectComputer('dev-1'), 3000);
+  held.release();
+  await out;
+  await idle();
+  assert.equal(auth().account, null);
+  assert.deepEqual(auth().computers, []);
+  assertNoCurrent('nobody is signed in, yet a computer of the account is the current one');
+  await relaunch();
+  await idle();
+  assertNoCurrent('nobody is signed in, yet a computer of the account is the current one after a restart');
+});
+
 // ── When the list cannot be fetched or written down ──────────────────────────
 
 finding('F-109', 'a key change that could not be written down still shows, and the app leaves that computer', async () => {
@@ -314,6 +396,56 @@ finding('F-106', 'a failure for an account that has signed out is dropped withou
   held.release({ status: 500, json: { error: 'The server is busy.' } });
   assert.equal((await settled(request, 3000))[0], 'resolved', 'an answer for an account that is gone was reported as a failure');
   await assertSignedInAsB();
+});
+
+// The server ends the session as part of signing out, so a list request still under way
+// is answered 401 while the app is still signing out. That must not start a second
+// signing-out that finishes after someone else has signed in.
+finding('F-106', 'a 401 that comes while the account is signing out does not sign the next account out', async () => {
+  await use('dev-1');
+  const list = holdList(A);
+  const request = auth().refreshComputers();
+  request.catch(() => {});
+  await until(() => list.reached);
+  const first = holdNext('DELETE', '/v1/phones/me');
+  const second = holdNext('DELETE', '/v1/phones/me');
+  const out = auth().signOut();
+  await until(() => first.reached);
+  list.release({ status: 401, json: { error: 'The session has ended.' } });
+  await sleep(100); // the app has dealt with the 401
+  first.release();
+  await out;
+  await auth().signIn(B.email, 'pw');
+  await use('dev-9');
+  second.release();
+  assert.equal((await settled(request, 3000))[0], 'resolved');
+  await idle();
+  await assertSignedInAsB();
+});
+
+finding('F-106', 'signing out twice at once signs out once, and both calls end when it is done', async () => {
+  await use('dev-1');
+  const held = holdNext('DELETE', '/v1/phones/me');
+  const one = auth().signOut();
+  await until(() => held.reached);
+  const two = auth().signOut();
+  assert.equal((await settled(two, 100))[0], 'pending', 'the second call ended before the account was signed out');
+  held.release();
+  await Promise.all([one, two]);
+  assert.equal(auth().account, null);
+  assert.equal(await app.cloud.getAccount(), null);
+  assertNoCurrent('a signed-out account still has a current computer');
+});
+
+test('signing out can be tried again after it failed', async () => {
+  await use('dev-1');
+  keychain.failing.deletes = Infinity;
+  assert.equal((await settled(auth().signOut(), 3000))[0], 'rejected');
+  keychain.failing.deletes = 0;
+  assert.equal((await settled(auth().signOut(), 3000))[0], 'resolved');
+  assert.equal(auth().account, null);
+  assert.equal(await app.cloud.getAccount(), null);
+  assertNoCurrent('a signed-out account still has a current computer');
 });
 
 test('an answer that comes after signing out, with nobody signed in, changes nothing', async () => {

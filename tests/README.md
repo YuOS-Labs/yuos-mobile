@@ -42,7 +42,8 @@ keeps an HTTP answer back (`gate()` in `support/harness.mjs` makes one), and
 `phone.closeWhileConnecting = 'ignore'` makes the phone's sockets behave as on
 Android, where `close()` does nothing until a socket has opened. The keychain
 stand-in has a `latency` setting for tests in which two writers must overlap, and
-`failing.writes` to make writes fail as a locked or full keychain does.
+`failing.writes` and `failing.deletes` to make writes and deletions fail as a
+locked or full keychain does.
 `phone.closing = 'stuck'` makes an open socket's close event stay away after
 `close()`, as on a network where the other end never completes the closing.
 
