@@ -220,8 +220,11 @@ export async function signOut(account: CloudAccount) {
   await clearAccount();
 }
 
-export async function deleteAccount(account: CloudAccount) {
+export async function deleteAccount(account: CloudAccount, isCurrent?: () => boolean) {
+  const session = accountVersion;
   await call('DELETE', '/v1/accounts/me', undefined, account.token);
+  // A new sign-in can replace the account even without a local clear.
+  if (session !== accountVersion || (isCurrent && !isCurrent())) return;
   await clearAccount();
 }
 

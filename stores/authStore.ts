@@ -235,8 +235,14 @@ export const useAuthStore = create<AuthState>((set, get) => {
     deleteAccount: async () => {
       const account = get().account;
       if (!account) return;
-      await cloud.deleteAccount(account);
-      await finishSignOut();
+      const isCurrent = () => get().account === account;
+      try {
+        await cloud.deleteAccount(account, isCurrent);
+      } catch (err) {
+        if (!isCurrent()) return;
+        throw err;
+      }
+      if (isCurrent()) await finishSignOut();
     },
 
     refreshComputers: async () => {
