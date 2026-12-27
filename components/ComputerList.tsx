@@ -114,7 +114,9 @@ export function ComputerList({ back, footer }: { back?: Href; footer?: ReactNode
                   key={c.id}
                   strokeIcon={icon(c.online)}
                   title={c.name}
-                  subtitle={c.keyChanged ? 'Key changed. Scan its code again.' : c.scanned ? undefined : 'Not authorized on this phone'}
+                  subtitle={c.keyChanged
+                    ? 'Key changed. Scan its code again.'
+                    : c.authorized || c.bindSecret ? undefined : 'Not authorized on this phone'}
                   onPress={() => open(c.id)}
                   onHold={() => confirmRemove(c.id, c.name)}
                   right={busy === c.id ? <ActivityIndicator color={colors.ink.muted} /> : current?.id === c.id ? tick : null}
