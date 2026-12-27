@@ -10,7 +10,7 @@ export const WHEN_UNLOCKED = 'WHEN_UNLOCKED';
 export const WHEN_UNLOCKED_THIS_DEVICE_ONLY = 'WHEN_UNLOCKED_THIS_DEVICE_ONLY';
 export const WHEN_PASSCODE_SET_THIS_DEVICE_ONLY = 'WHEN_PASSCODE_SET_THIS_DEVICE_ONLY';
 
-/** A real keychain takes a moment to answer. A test sets `ms` to make reads and writes overlap. */
+/** A real keychain takes a moment to answer. A test sets `ms` to make reads, writes and deletions overlap. */
 export const latency = { ms: 0 };
 const moment = () => (latency.ms ? new Promise((resolve) => setTimeout(resolve, latency.ms)) : undefined);
 
@@ -31,6 +31,7 @@ export async function setItemAsync(key, value, options) {
   items.set(slot(key, options), { service: options?.keychainService ?? '', key, value, options });
 }
 export async function deleteItemAsync(key, options) {
+  await moment();
   if (failing.deletes > 0) {
     failing.deletes -= 1;
     throw new Error('the keychain refused the deletion');

@@ -68,6 +68,34 @@ async function open() {
   await eventually(() => !['pending', 'unlocking'].includes(app.status()), 'the app never decided whether to lock');
   return app;
 }
+/**
+ * Starts the app's process in the order the app itself does: the lock is mounted first,
+ * then the app finds out who is signed in, then it reads that computer's settings.
+ * Returns the lock's states from the start on, as they come.
+ */
+async function start({ signedIn = true } = {}) {
+  appKilled();
+  clock.process = 40;
+  const load = restart();
+  const { useAuthStore } = await load('stores/authStore.ts');
+  const { useSettingsStore } = await load('stores/settingsStore.ts');
+  const { useLockStore } = await load('stores/lockStore.ts');
+  const lock = await load('hooks/useBiometricLock.ts');
+  const seen = [useLockStore.getState().status];
+  useLockStore.subscribe((state) => { if (state.status !== seen.at(-1)) seen.push(state.status); });
+  app = {
+    status: () => useLockStore.getState().status,
+    settings: () => useSettingsStore.getState(),
+    retry: lock.requestBiometricUnlock,
+    prove: lock.attemptBiometricAuth,
+  };
+  mount(lock.useBiometricLock);
+  await real(5);
+  useAuthStore.setState(signedIn ? { isAuthenticated: true, isLoading: false, computer: COMPUTER } : { isAuthenticated: false, isLoading: false, computer: null });
+  await real(5);
+  await useSettingsStore.getState().loadSettings({ userId: signedIn ? COMPUTER.id : null });
+  return seen;
+}
 /** A phone on which the user switched the lock on some time ago, the app closed. */
 async function phoneWithLock(timeoutMs) {
   await open();
@@ -103,6 +131,7 @@ async function openAndUnlock() {
 
 beforeEach(() => {
   keychain.reset();
+  keychain.latency.ms = 0;
   resetDevice();
   clock.wall = RealDate.parse('2026-12-27T12:00:00Z');
 });
@@ -275,6 +304,85 @@ for (const [what, away, back] of [
     await eventually(() => app.status() === 'locked', 'the app is not locked after the prompt was dismissed');
   });
 }
+
+// F-8, from the review of its fix. Passing a prompt answers for the absence that led to
+// it. An absence that began while the prompt was up, or while the app was still tidying up
+// after it, is a new one.
+finding('F-8', 'leaving the app while the prompt is up starts a new absence', async () => {
+  await phoneWithLock(0);
+  // The answer reaches the app after the person has left it for another app.
+  device.answer = async () => { await leave(); return 'success'; };
+  await open();
+  await eventually(() => app.status() === 'unlocked', 'the app did not open after the prompt was passed');
+  device.answer = 'user_cancel';
+  pass(5 * HOUR);
+  await comeBack();
+  await assertAsks(1, 'the app stayed open after five hours away');
+});
+
+finding('F-8', 'leaving the app while the unlock button\'s prompt is up starts a new absence', async () => {
+  await phoneWithLock(0);
+  device.answer = 'user_cancel';
+  await open();
+  await eventually(() => app.status() === 'locked', 'the app is not locked after the prompt was dismissed');
+  device.answer = async () => { await leave(); return 'success'; };
+  assert.equal(await app.retry(), true);
+  device.answer = 'user_cancel';
+  pass(5 * HOUR);
+  await comeBack();
+  await assertAsks(2, 'the app stayed open after five hours away');
+});
+
+finding('F-8', 'leaving the app right after the unlock button\'s prompt was passed starts a new absence', async () => {
+  await phoneWithLock(0);
+  device.answer = 'user_cancel';
+  await open();
+  await eventually(() => app.status() === 'locked', 'the app is not locked after the prompt was dismissed');
+  device.answer = 'success';
+  // The keychain takes its time, as on a phone: the app is still tidying up when it is left.
+  keychain.latency.ms = 15;
+  const retry = app.retry();
+  await eventually(() => prompts.length === 2, 'the unlock button did not ask');
+  await real(5);
+  await leave();
+  assert.equal(await retry, true);
+  keychain.latency.ms = 0;
+  device.answer = 'user_cancel';
+  pass(5 * HOUR);
+  await comeBack();
+  await assertAsks(2, 'the app stayed open after five hours away');
+});
+
+// F-8, from the review of its fix. As the app starts, it knows which computer it is on
+// before it has read that computer's settings. Until it has, it cannot know whether the
+// lock is on, and must not say "unlocked": the page behind would be drawn.
+for (const slow of [0, 15]) {
+  finding('F-8', `starting the app with the lock on never passes through "unlocked" (keychain answers in ${slow} ms)`, async () => {
+    await phoneWithLock(0);
+    device.answer = 'user_cancel';
+    keychain.latency.ms = slow;
+    const seen = await start();
+    await eventually(() => prompts.length === 1 && app.status() === 'locked', 'the app did not ask and lock');
+    keychain.latency.ms = 0;
+    assert.ok(!seen.includes('unlocked'), `the app was unlocked on the way: ${seen.join(' → ')}`);
+  });
+}
+
+test('starting the app with the lock off opens it once the settings are read', async () => {
+  await open();
+  keychain.latency.ms = 15;
+  const seen = await start();
+  await eventually(() => app.status() === 'unlocked', 'the app did not open');
+  keychain.latency.ms = 0;
+  assert.equal(prompts.length, 0);
+  assert.ok(!seen.includes('locked'));
+});
+
+test('starting the app with nobody signed in opens it', async () => {
+  const seen = await start({ signedIn: false });
+  await eventually(() => app.status() === 'unlocked', 'the app did not open');
+  assert.ok(!seen.includes('locked'));
+});
 
 // F-23. A lock that is on asks for something. Without a face or fingerprint that is
 // the phone's passcode; with no screen lock at all there is nothing to ask, so the app
