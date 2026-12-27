@@ -60,6 +60,13 @@ export const settled = (promise, ms) => {
   ]).finally(() => clearTimeout(timer));
 };
 
+/** Something to hold back until `open()` is called: `await gate.passed`. */
+export function gate() {
+  let open;
+  const passed = new Promise((resolve) => { open = resolve; });
+  return { passed, open };
+}
+
 /** Polls `check` until it returns something truthy; rejects after `ms`. */
 export async function until(check, ms = 3000) {
   const deadline = Date.now() + ms;

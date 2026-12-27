@@ -37,22 +37,68 @@ const cookies = [];
 globalThis.document = { get cookie() { return cookies.join('; '); }, set cookie(value) { cookies.push(String(value)); } };
 // In a browser the same things are reached through `window` too.
 globalThis.window = globalThis;
+// The other places a page can keep things. Nothing in this module has a reason to go there.
+const elsewhere = [];
+for (const name of ['indexedDB', 'caches']) {
+  globalThis[name] = new Proxy({}, {
+    get: (target, property) => {
+      elsewhere.push(`${name}.${String(property)}`);
+      return () => { throw new Error(`${name} is not available in this test`); };
+    },
+  });
+}
 
 const web = await repo('services/tokenStorage.web.ts');
 const native = await repo('services/tokenStorage.ts');
 
 const CODE = 'serve-token-0123456789abcdef';
 const pairing = { baseUrl: 'https://192.168.1.20:7878', code: CODE, token: 'access-token-1', expiresAt: 1_900_000_000_000 };
+const otherPairing = { baseUrl: 'https://192.168.1.31:7878', code: 'serve-token-of-the-other-one', token: 'access-token-9', expiresAt: 1_900_000_000_000 };
+const task = { taskId: 't1', prompt: 'p', sessionId: null, cursor: 3 };
 
-beforeEach(() => {
+beforeEach(async () => {
+  await web.removePairing();
+  await native.removePairing();
   local.reset();
   session.reset();
   cookies.length = 0;
+  elsewhere.length = 0;
 });
+
+/** What a page finds after a reload: the same browser storage, nothing in memory. */
+const reloaded = () => again('services/tokenStorage.web.ts');
+/** The same after the browser was closed: sessionStorage is gone as well. */
+const reopened = () => {
+  session.reset();
+  return reloaded();
+};
+/** Everything the browser holds for the page right now. */
+const stored = () => [...Object.values({ ...local.storage }), ...Object.values({ ...session.storage }), ...cookies].join('\n');
+/** Everything the page ever wrote, also what it took back since. */
+const everWritten = () => [...local.written, ...session.written, ...cookies].join('\n');
+/** Whether `text` holds `secret` as it is or in one of the usual encodings. */
+function holds(text, secret) {
+  const buffer = Buffer.from(secret, 'utf8');
+  const spellings = [
+    secret,
+    encodeURIComponent(secret),
+    buffer.toString('base64'),
+    buffer.toString('base64').replace(/=+$/, ''),
+    buffer.toString('base64url'),
+    buffer.toString('hex'),
+    buffer.toString('hex').toUpperCase(),
+    [...buffer].join(','),
+    [...secret].reverse().join(''),
+  ];
+  return spellings.some((spelling) => text.includes(spelling));
+}
+const SECRETS = [CODE, 'access-token-1', 'access-token-2'];
+function assertNoSecretIn(text, where) {
+  for (const secret of SECRETS) assert.ok(!holds(text, secret), `${secret === CODE ? 'the pairing code' : 'an access token'} is ${where}`);
+}
 
 for (const [name, storage] of [['browser', web], ['native', native]]) {
   test(`the ${name} module keeps the chat session, the hand-off and the selected computer`, async () => {
-    const task = { taskId: 't1', prompt: 'p', sessionId: null, cursor: 3 };
     await storage.saveChatSessionId('chat-1');
     await storage.savePendingTask(task);
     await storage.saveSelectedComputer('lan');
@@ -73,53 +119,48 @@ for (const [name, storage] of [['browser', web], ['native', native]]) {
     await storage.removePairing();
     assert.equal(await storage.getPairing(), null);
   });
+
+  test(`removing the pairing from the ${name} module ends the chat session and the hand-off`, async () => {
+    await storage.savePairing(pairing);
+    await storage.saveChatSessionId('chat-1');
+    await storage.savePendingTask(task);
+    await storage.removePairing();
+    assert.equal(await storage.getChatSessionId(), null);
+    assert.equal(await storage.getPendingTask(), null);
+  });
 }
 
-finding('F-9', 'the browser build never writes the pairing code to browser storage, and the token at most to sessionStorage', async () => {
+test('the browser module finds what an earlier version stored under its keys', async () => {
+  localStorage.setItem('yu_chat_session', 'chat-9');
+  localStorage.setItem('yu_pending_task', JSON.stringify(task));
+  localStorage.setItem('yu_selected_computer', 'lan');
+  const page = await reloaded();
+  assert.equal(await page.getChatSessionId(), 'chat-9');
+  assert.deepEqual(await page.getPendingTask(), task);
+  assert.equal(await page.getSelectedComputer(), 'lan');
+});
+
+finding('F-9', 'the browser build never writes the pairing code or the token to browser storage', async () => {
   await web.savePairing(pairing);
   // The page that paired keeps working until it is closed or reloaded.
   assert.deepEqual(await web.getPairing(), pairing);
-  await web.savePairing({ ...pairing, token: 'access-token-2' });
+  const renewed = { ...pairing, token: 'access-token-2' };
+  await web.savePairing(renewed);
+  assert.deepEqual(await web.getPairing(), renewed);
+  assertNoSecretIn(everWritten(), 'written to localStorage, sessionStorage or a cookie');
+  assert.deepEqual(elsewhere, [], 'the page reached for another kind of browser storage');
   await web.removePairing();
   assert.equal(await web.getPairing(), null);
-
-  const everywhere = [...local.written, ...session.written, ...cookies].join('\n');
-  assert.ok(!everywhere.includes(CODE), 'the pairing code was written to localStorage, sessionStorage or a cookie');
-  const outsideSession = [...local.written, ...cookies].join('\n');
-  assert.ok(!/access-token-[12]/.test(outsideSession), 'an access token was written to localStorage or a cookie');
-  assert.ok(!/access-token-[12]/.test(Object.values({ ...session.storage }).join('\n')), 'an access token is left in sessionStorage after the pairing was removed');
+  assertNoSecretIn(everWritten(), 'written to localStorage, sessionStorage or a cookie');
 });
 
-/** What a page finds after a reload: the same browser storage, nothing in memory. */
-const reloaded = () => again('services/tokenStorage.web.ts');
-const stored = () => [...Object.values({ ...local.storage }), ...Object.values({ ...session.storage }), ...cookies].join('\n');
-
-finding('F-9', 'a reloaded page still has its token while the token is valid, and no pairing code', async () => {
-  const fresh = { ...pairing, token: 'access-token-1', expiresAt: Date.now() + 30 * 60_000 };
-  await web.savePairing(fresh);
-  const after = await (await reloaded()).getPairing();
-  assert.ok(after, 'the reloaded page has no pairing');
-  assert.equal(after.baseUrl, fresh.baseUrl);
-  assert.equal(after.token, fresh.token);
-  assert.equal(after.expiresAt, fresh.expiresAt);
-  assert.equal(after.code, '', 'a reloaded page cannot know the pairing code');
-  await web.removePairing();
-  assert.equal(await (await reloaded()).getPairing(), null, 'a removed pairing came back after a reload');
-});
-
-finding('F-9', 'a reloaded page does not come back with a token it can no longer use', async () => {
-  const unusable = [
-    ['expired', { ...pairing, token: 'access-token-1', expiresAt: Date.now() - 1000 }],
-    ['without a token', { ...pairing, token: null, expiresAt: null }],
-    ['without an expiry time', { ...pairing, token: 'access-token-1', expiresAt: null }],
-  ];
-  for (const [what, saved] of unusable) {
-    await web.savePairing(saved);
-    const page = await reloaded();
-    assert.equal(await page.getPairing(), null, `a pairing ${what} was restored after a reload`);
-    assert.ok(!stored().includes('access-token-1'), `the token of a pairing ${what} is still in browser storage after the reloaded page looked at it`);
-    await web.removePairing();
-  }
+finding('F-9', 'a reloaded page has no pairing', async () => {
+  await web.savePairing(pairing);
+  const page = await reloaded();
+  assert.equal(await page.getPairing(), null, 'a pairing came back after a reload');
+  assert.equal(await page.getPairing(), null);
+  assert.equal(await (await reopened()).getPairing(), null, 'a pairing came back after the browser was closed');
+  assertNoSecretIn(stored(), 'in browser storage');
 });
 
 finding('F-9', 'a pairing that an earlier version left in localStorage is taken out of it', async () => {
@@ -129,18 +170,98 @@ finding('F-9', 'a pairing that an earlier version left in localStorage is taken 
   const page = await reloaded();
   // The user stays paired on the page that finds it...
   assert.deepEqual(await page.getPairing(), legacy);
-  // ...but the code is gone from the browser's storage.
-  assert.ok(!stored().includes(CODE), 'the pairing code is still in browser storage');
-  assert.ok(!/access-token-1/.test(Object.values({ ...local.storage }).join('\n')), 'the token is still in localStorage');
   assert.deepEqual(await page.getPairing(), legacy);
+  // ...but nothing of it is left in the browser's storage, so the next page has to pair.
+  assertNoSecretIn(stored(), 'still in browser storage');
+  assertNoSecretIn(session.written.join('\n') + cookies.join('\n'), 'written to sessionStorage or a cookie');
+  assert.equal(await (await reloaded()).getPairing(), null);
   await page.removePairing();
   assert.equal(await page.getPairing(), null);
-  assert.equal(stored().includes('access-token-1'), false);
 
   // Removing the pairing clears an old record too, also when it was never read.
   localStorage.setItem('yu_pairing', JSON.stringify(legacy));
   await (await reloaded()).removePairing();
-  assert.ok(!stored().includes(CODE), 'removePairing left the old record in localStorage');
+  assertNoSecretIn(stored(), 'left in browser storage by removePairing');
+
+  // So does pairing anew.
+  localStorage.setItem('yu_pairing', JSON.stringify(legacy));
+  const fresh = await reloaded();
+  await fresh.savePairing(otherPairing);
+  assert.deepEqual(await fresh.getPairing(), otherPairing);
+  assertNoSecretIn(stored(), 'left in browser storage after pairing anew');
+});
+
+finding('F-9', 'an old record that cannot be used is removed and not taken over', async () => {
+  const unusable = [
+    ['is not JSON', '{oops'],
+    ['is not a record', '"a string"'],
+    ['is null', 'null'],
+    ['is a list', '[]'],
+    ['has no address', JSON.stringify({ code: CODE, token: null, expiresAt: null })],
+    ['has an address that is not a URL', JSON.stringify({ ...pairing, baseUrl: 'garbage' })],
+    ['has a code that is not text', JSON.stringify({ ...pairing, code: 42 })],
+    ['has no code', JSON.stringify({ baseUrl: pairing.baseUrl, token: 'access-token-1', expiresAt: 1 })],
+  ];
+  for (const [what, value] of unusable) {
+    localStorage.setItem('yu_pairing', value);
+    const page = await reloaded();
+    assert.equal(await page.getPairing(), null, `an old record that ${what} was taken over`);
+    assert.equal(localStorage.getItem('yu_pairing'), null, `an old record that ${what} was left in localStorage`);
+  }
+});
+
+// The chat session and the hand-off belong to the computer they were made with. They outlive
+// the pairing now (a reload ends it), so pairing is where they have to be told apart.
+async function chatWith(page, paired) {
+  await page.savePairing(paired);
+  await page.saveChatSessionId('chat-1');
+  await page.savePendingTask(task);
+}
+async function assertChatKept(page, kept, why) {
+  assert.equal(await page.getChatSessionId(), kept ? 'chat-1' : null, why);
+  assert.deepEqual(await page.getPendingTask(), kept ? task : null, why);
+}
+
+for (const [when, next] of [['on the same page', async () => web], ['after a reload', reloaded], ['after the browser was closed', reopened]]) {
+  finding('F-9', `pairing with another computer ${when} starts without the first one's chat`, async () => {
+    await chatWith(web, pairing);
+    const page = await next();
+    await page.savePairing(otherPairing);
+    await assertChatKept(page, false, 'the chat of the first computer is used with the second');
+  });
+
+  finding('F-9', `pairing with the same computer again ${when} keeps its chat`, async () => {
+    await chatWith(web, pairing);
+    const page = await next();
+    await page.savePairing({ ...pairing, token: 'access-token-2' });
+    await assertChatKept(page, true, 'the chat with the computer was dropped');
+  });
+}
+
+finding('F-9', 'the chat of a pairing taken over from an earlier version stays with its computer', async () => {
+  localStorage.setItem('yu_pairing', JSON.stringify(pairing));
+  localStorage.setItem('yu_chat_session', 'chat-1');
+  localStorage.setItem('yu_pending_task', JSON.stringify(task));
+  const page = await reloaded();
+  assert.deepEqual(await page.getPairing(), pairing);
+  await assertChatKept(page, true, 'taking over the old pairing dropped its chat');
+  await page.savePairing({ ...pairing, token: 'access-token-2' });
+  await assertChatKept(page, true, 'renewing the token dropped the chat');
+  const later = await reopened();
+  await later.savePairing(otherPairing);
+  await assertChatKept(later, false, 'the chat of the first computer is used with the second');
+});
+
+finding('F-28', 'the browser has nothing to do for the calls that are about one computer', async () => {
+  await chatWith(web, pairing);
+  await web.saveSelectedComputer('lan');
+  const before = JSON.stringify({ ...local.storage });
+  assert.equal(await web.removeComputerState('dev-1'), undefined);
+  assert.equal(web.setComputerScope('dev-1'), undefined);
+  assert.equal(web.setComputerScope(null), undefined);
+  assert.equal(JSON.stringify({ ...local.storage }), before, 'the stored values changed');
+  assert.deepEqual(await web.getPairing(), pairing);
+  await assertChatKept(web, true);
 });
 
 finding('F-28', 'the browser module and the native module export the same names', async () => {
