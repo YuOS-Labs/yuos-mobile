@@ -14,7 +14,6 @@ test('the lock follows the timeout the user chose', () => {
   assert.equal(decide({ timeoutMs: 10 * MINUTE, now: backgrounded + 5 * MINUTE }), false);
   assert.equal(decide({ timeoutMs: 10 * MINUTE, now: backgrounded + 10 * MINUTE }), true);
   assert.equal(decide({ timeoutMs: 10 * MINUTE, now: backgrounded + 2 * HOUR, isColdStart: true }), true);
-  assert.equal(decide({ timeoutMs: 10 * MINUTE, now: backgrounded + 5 * MINUTE, isColdStart: true }), false);
   assert.equal(decide({ timeoutMs: 10 * MINUTE, now: backgrounded + 5 * MINUTE, enabled: false }), false);
 });
 
@@ -33,6 +32,16 @@ test('the lock stays off when it is disabled, whatever the clock says', () => {
   assert.equal(decide({ timeoutMs: 0, now: backgrounded - HOUR, enabled: false }), false);
   assert.equal(decide({ timeoutMs: 0, now: backgrounded - HOUR, enabled: false, isColdStart: true }), false);
 });
+
+// A process that has just started cannot tell how long the app was away: the stored moment
+// is compared with a clock that whoever holds the phone can set. With the lock on it asks.
+for (const timeoutMs of [10 * MINUTE, 4 * HOUR]) {
+  for (const [what, away] of [['at once', 0], ['a second later', 1000], ['five minutes later', 5 * MINUTE]]) {
+    finding('F-8', `a cold start ${what} locks (timeout ${timeoutMs / MINUTE} min)`, () => {
+      assert.equal(decide({ timeoutMs, now: backgrounded + away, isColdStart: true }), true);
+    });
+  }
+}
 
 // "Now" earlier than the moment the app was left means the clock was set back:
 // the time away is unknown, so the app must ask. There is no smallest step.
