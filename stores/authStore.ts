@@ -42,6 +42,7 @@ export interface Computer {
 
 interface AuthState {
   computer: Computer | null;
+  activation: number;
   isAuthenticated: boolean;
   isLoading: boolean;
   account: CloudAccount | null;
@@ -82,6 +83,10 @@ function cloudComputer(c: CloudComputer): Computer {
   return { id: c.id, kind: 'cloud', baseUrl: '', hostname: c.name, model: '', provider: '', version: '' };
 }
 
+function usableComputer(computers: CloudComputer[], id: string | null) {
+  return computers.find((c) => c.id === id && c.scanned === true && !c.keyChanged);
+}
+
 export const useAuthStore = create<AuthState>((set, get) => {
   /** Points every API client and per-computer store at `computer`. */
   const activate = (computer: Computer | null) => {
@@ -94,7 +99,14 @@ export const useAuthStore = create<AuthState>((set, get) => {
     useWorkspaceStore.setState({ workspaces: [], sessions: null, workspaceId: null });
     closeAgentChat();
     useAgentStore.getState().reset();
-    set({ computer, isAuthenticated: !!computer });
+    // Reopening the same computer also clears its views.
+    set((s) => ({ computer, isAuthenticated: !!computer, activation: computer ? s.activation + 1 : s.activation }));
+  };
+
+  const applyRefreshedComputers = (computers: CloudComputer[]) => {
+    set({ computers });
+    const current = get().computer;
+    if (current?.kind === 'cloud' && !usableComputer(computers, current.id)) activate(null);
   };
 
   const loadMeta = async () => {
@@ -116,6 +128,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
   return {
     computer: null,
+    activation: 0,
     isAuthenticated: false,
     isLoading: true,
     account: null,
@@ -161,9 +174,10 @@ export const useAuthStore = create<AuthState>((set, get) => {
       ]);
       if (pairing) setPairing(pairing);
       set({ account, computers });
-      const chosen = account ? computers.find((c) => c.id === selected) : undefined;
+      const chosen = account ? usableComputer(computers, selected) : undefined;
       if (chosen) activate(cloudComputer(chosen));
       else if (pairing && (selected === 'lan' || !account)) activate(lanComputer(pairing.baseUrl));
+      else if (get().computer) activate(null);
       set({ isLoading: false, lanAddress: pairing?.baseUrl ?? null });
       loadMeta();
       if (account) {
@@ -203,15 +217,22 @@ export const useAuthStore = create<AuthState>((set, get) => {
     refreshComputers: async () => {
       const account = get().account;
       if (!account) return;
+      let computers: CloudComputer[];
       try {
-        set({ computers: await cloud.refreshComputers(account) });
+        computers = await cloud.refreshComputers(account);
       } catch (err) {
+        if (get().account !== account) return;
         if (err instanceof cloud.CloudError && err.status === 401) {
           await get().signOut();
           return;
         }
+        // A key change can be known in memory even if the keychain write failed.
+        const local = await cloud.getComputers().catch(() => null);
+        if (get().account !== account) return;
+        if (local) applyRefreshedComputers(local);
         throw err;
       }
+      if (get().account === account) applyRefreshedComputers(computers);
     },
 
     addComputer: async (qr) => {

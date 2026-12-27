@@ -14,6 +14,7 @@ import { useThemeColors } from '../hooks/useThemeColors';
 import { relayErrorMessage } from '../services/api';
 import { RelayError } from '../services/relay/transport';
 import { useAuthStore } from '../stores/authStore';
+import { useToastStore } from '../stores/toastStore';
 
 /** The page of the account's computers and the one on the local network: tap to switch, hold to remove. */
 export function ComputerList({ back, footer }: { back?: Href; footer?: ReactNode }) {
@@ -26,7 +27,9 @@ export function ComputerList({ back, footer }: { back?: Href; footer?: ReactNode
   const [scanning, setScanning] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
 
-  const refresh = useCallback(() => refreshComputers().catch(() => {}), [refreshComputers]);
+  const refresh = useCallback(() => refreshComputers().catch(() => {
+    useToastStore.getState().show('Could not update the list of computers.', 'error');
+  }), [refreshComputers]);
   useFocusEffect(useCallback(() => { refresh(); }, [refresh]));
 
   const open = async (id: string) => {

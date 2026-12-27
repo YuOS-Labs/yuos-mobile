@@ -118,6 +118,7 @@ export default function ChatScreen() {
 
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const computerId = useAuthStore((s) => s.computer?.id ?? null);
+  const activation = useAuthStore((s) => s.activation);
   const cacheLoaded = useChatStore((s) => s.cacheLoaded);
   const remoteSyncResolved = useChatStore((s) => s.remoteSyncResolved);
 
@@ -139,7 +140,7 @@ export default function ChatScreen() {
       useWorkspaceStore.getState().refresh().catch((err) => console.warn('[Chat] Workspaces load failed:', err));
       useAgentStore.getState().refresh().catch((err) => console.warn('[Chat] Agents load failed:', err));
     }
-  }, [isAuthenticated, computerId, loadHistory]);
+  }, [isAuthenticated, computerId, activation, loadHistory]);
 
   // Refresh chat when Action Button intent completes — force bypass the
   // freshness gate so the action's server-side response is fetched even if
