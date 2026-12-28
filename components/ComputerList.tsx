@@ -3,6 +3,7 @@ import { ActivityIndicator, Alert, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useCameraPermissions } from 'expo-camera';
 import { useFocusEffect, type Href } from 'expo-router';
+import { FormPage } from './layout/FormPage';
 import { BarButton, Page } from './layout/Page';
 import { QrScanner } from './QrScanner';
 import { Button } from './ui/button';
@@ -11,6 +12,7 @@ import { Icon } from './ui/Icon';
 import { Appear, Tick } from './ui/motion';
 import { ListRow, RowGroup } from './ui/quiet';
 import { useThemeColors } from '../hooks/useThemeColors';
+import { parsePairingScan } from '../lib/pairingScan';
 import { relayErrorMessage } from '../services/api';
 import { RelayError } from '../services/relay/transport';
 import { useAuthStore } from '../stores/authStore';
@@ -25,6 +27,7 @@ export function ComputerList({ back, footer }: { back?: Href; footer?: ReactNode
   const { refreshComputers, addComputer, removeComputer, selectComputer, selectLan } = useAuthStore.getState();
   const [busy, setBusy] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [pending, setPending] = useState<{ pairingId: string; uri: string } | null>(null);
   const [permission, requestPermission] = useCameraPermissions();
 
   const refresh = useCallback(() => refreshComputers().catch(() => {
@@ -61,12 +64,34 @@ export function ComputerList({ back, footer }: { back?: Href; footer?: ReactNode
   };
 
   const onScan = (data: string) => {
-    if (!data.startsWith('yuos://bind?')) return false;
-    addComputer(data)
-      .then((computer) => open(computer.id))
-      .catch((e) => Alert.alert('Add computer', e instanceof Error ? e.message : String(e)));
+    const scan = parsePairingScan(data);
+    if (scan?.kind !== 'cloud') return false;
+    setPending({ pairingId: scan.pairingId, uri: data });
     return true;
   };
+
+  if (pending && !scanning) {
+    const confirm = () => {
+      setPending(null);
+      addComputer(pending.uri)
+        .then((computer) => open(computer.id))
+        .catch((e) => Alert.alert('Add computer', e instanceof Error ? e.message : String(e)));
+    };
+    return (
+      <FormPage title="Add computer?" busy={false}>
+        <Text className="pt-4 text-[15px] text-ink-secondary dark:text-dark-ink-secondary">Pairing ID</Text>
+        <Text selectable className="pt-2 font-mono text-ink-primary dark:text-dark-ink-primary">
+          {pending.pairingId}
+        </Text>
+        <Button variant="secondary" className="mt-7 h-[52px]" onPress={() => setPending(null)}>
+          Cancel
+        </Button>
+        <Button className="mt-3 h-[52px]" onPress={confirm}>
+          Add computer
+        </Button>
+      </FormPage>
+    );
+  }
 
   const confirmRemove = (id: string, name: string) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
