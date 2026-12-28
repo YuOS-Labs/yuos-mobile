@@ -77,6 +77,7 @@ export class RelayConnection {
   private ws!: WebSocket;
   private session: Session | null = null;
   private pending = new Map<number, Pending>();
+  private lastReceivedAt = -Infinity;
   private nextId = 1;
 
   constructor(target: RelayTarget) {
@@ -119,6 +120,7 @@ export class RelayConnection {
   }
 
   private receive(plain: Uint8Array) {
+    this.lastReceivedAt = Date.now();
     if (plain[0] === RES_HEAD) {
       const head = JSON.parse(new TextDecoder().decode(plain.subarray(1)));
       this.pending.get(head.id)?.onHead(head.status, head.headers ?? {});
@@ -155,8 +157,16 @@ export class RelayConnection {
       if (!request) return;
       this.pending.delete(id);
       request.reject(new RelayError('request_timeout'));
-      // Other requests on this socket lose their connection, even if still active.
-      this.close();
+      // Another response proves the shared socket is still carrying traffic.
+      if (Date.now() - this.lastReceivedAt >= RESPONSE_IDLE_MS) {
+        this.close();
+      } else {
+        try {
+          this.send(withId(CANCEL, id));
+        } catch {
+          this.close();
+        }
+      }
     };
     const progress = () => {
       clearTimeout(timer);
