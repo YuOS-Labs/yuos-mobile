@@ -117,7 +117,8 @@ function rethrowRelayError(err: unknown): never {
   if (err.code === 'computer_key_changed' || err.code === 'phone_authorization_required') {
     throw Object.assign(error, { status: 403 });
   }
-  throw error;
+  // Several relay failures share a display message. Keep the code for transfer retries.
+  throw Object.assign(error, { relayCode: err.code });
 }
 
 async function cloudRequest<T>(deviceId: string, path: string, init: RequestInit): Promise<T> {
