@@ -1,0 +1,180 @@
+// F-17: what the iOS notification extension can read. It needs the phone key, to open a push, and
+// the names of the computers, to say which one sent it. The account and the full computer records,
+// with their one-time binding secrets, are for the app alone.
+// The records are written by `services/cloud.ts` itself. The keychain stand-in records the access
+// group of each write and does not enforce it, and it has one slot per service and key whatever the
+// group. So these tests show which group the app asks for, not that iOS keeps the groups apart or
+// that the app and the extension are entitled to them.
+import test, { after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { finding, restart, b64, random } from './support/harness.mjs';
+import { startCloud, ACCOUNT } from './support/fake-cloud.mjs';
+import { publicKey } from './support/noise-ref.mjs';
+import * as keychain from './stubs/expo-secure-store.mjs';
+
+/** The app's own group. iOS uses it when a write names no group. */
+const APP_GROUP = 'TEAMID0000.os.yu.mobile';
+/** The group the extension shares, `keychainGroup` in stubs/expo-constants.mjs. */
+const NOTIFICATION_GROUP = 'TEAMID0000.os.yu.mobile.notifications';
+
+// ── The account and its two computers ────────────────────────────────────────
+const IDS = ['dev-1', 'dev-2'];
+const publicKeys = Object.fromEntries(IDS.map((id) => [id, b64(publicKey(random(32)))]));
+const device = (id) => ({ id, name: `PC ${id}`, online: true, pc_public_key: publicKeys[id] });
+const server = await startCloud({
+  api: ({ method, path }) => {
+    if (method === 'POST' && path === '/v1/sessions') return { json: ACCOUNT };
+    const claimed = /^\/v1\/pairings\/pair-([^/]+)\/claim$/.exec(path)?.[1];
+    return { json: claimed ? device(claimed) : {} };
+  },
+});
+after(() => server.close());
+
+// ── The app ──────────────────────────────────────────────────────────────────
+beforeEach(() => {
+  keychain.reset();
+  globalThis.__yuTest.os = 'ios';
+});
+after(() => { delete globalThis.__yuTest.os; });
+
+/** The app after a start: only what it stored is left from before. */
+const startApp = () => restart()('services/cloud.ts');
+
+const SIGNED_IN = { token: ACCOUNT.token, accountId: ACCOUNT.account_id, email: ACCOUNT.email };
+
+/** Signs in and scans both computers, without connecting to them, so their secrets are still kept. */
+async function setUp() {
+  const cloud = await startApp();
+  const account = await cloud.signIn(ACCOUNT.email, 'pw');
+  const phoneKey = b64(await cloud.getPhoneKey());
+  const computers = [];
+  for (const id of IDS) {
+    const bindSecret = b64(random(32));
+    await cloud.claimComputer(account, `yuos://bind?p=pair-${id}&k=${publicKeys[id]}&t=${bindSecret}`);
+    computers.push({ id, name: `PC ${id}`, pcPublicKey: publicKeys[id], online: true, scanned: true, authorized: false, bindSecret });
+  }
+  const state = { cloud, account, phoneKey, computers };
+  await assertReads(cloud, state);
+  return state;
+}
+
+/** The app reads all of it back. */
+async function assertReads(cloud, { phoneKey, computers }) {
+  assert.deepEqual(await cloud.getAccount(), SIGNED_IN, 'the app does not read its account');
+  assert.deepEqual(await cloud.getComputers(), computers, 'the app does not read its computers');
+  assert.equal(b64(await cloud.getPhoneKey()), phoneKey, 'the phone key is not the one from before');
+}
+
+// ── What is stored where ─────────────────────────────────────────────────────
+const groupOf = (item) => item.options?.accessGroup ?? APP_GROUP;
+const where = (item) => `${groupOf(item)} / ${item.service} / ${item.key}`;
+/** What the extension can find, by key. */
+const forExtension = () => keychain.all().filter((item) => groupOf(item) === NOTIFICATION_GROUP);
+const extensionItem = (key) => forExtension().find((item) => item.service === 'yu.cloud' && item.key === key);
+
+/** The items that hold all of `values` exist, and every item that holds one of them is the app's own. */
+function assertPrivate(what, values) {
+  const items = keychain.all();
+  assert.ok(items.some((item) => values.every((value) => item.value.includes(value))), `${what} is not stored`);
+  const outside = items.filter((item) => groupOf(item) !== APP_GROUP && values.some((value) => item.value.includes(value)));
+  assert.deepEqual(outside.map(where), [], `${what} is stored outside the app's own group`);
+}
+
+/** The extension's list has these computers, each with its id and name and nothing else. */
+function assertNames(computers) {
+  const item = extensionItem('computers');
+  assert.ok(item, 'the extension has no list of computers');
+  const byId = (a, b) => a.id.localeCompare(b.id);
+  assert.deepEqual(JSON.parse(item.value).sort(byId), computers.map(({ id, name }) => ({ id, name })).sort(byId),
+    'the extension must have the id and name of each computer and nothing else');
+}
+
+/** Runs `check` on what the first run of the app stored, and again after a restart. */
+async function beforeAndAfterRestart(state, check) {
+  check();
+  await assertReads(await startApp(), state);
+  check();
+}
+
+// ── What works today ─────────────────────────────────────────────────────────
+
+for (const os of ['ios', 'android']) {
+  test(`${os}: the account and computers waiting to be paired are read back, also after a restart`, async () => {
+    globalThis.__yuTest.os = os;
+    const state = await setUp();
+    await assertReads(await startApp(), state);
+  });
+
+  test(`${os}: a removed computer is gone and the other one stays, also after a restart`, async () => {
+    globalThis.__yuTest.os = os;
+    const { cloud, account, phoneKey, computers: [removed, kept] } = await setUp();
+    await cloud.removeComputer(account, removed.id);
+    await assertReads(cloud, { phoneKey, computers: [kept] });
+    await assertReads(await startApp(), { phoneKey, computers: [kept] });
+    for (const value of [removed.name, removed.pcPublicKey, removed.bindSecret]) {
+      assert.ok(!keychain.dump().includes(value), 'the removed computer is still stored');
+    }
+  });
+
+  test(`${os}: signing out leaves no account and no computers, also after a restart`, async () => {
+    globalThis.__yuTest.os = os;
+    const { cloud, account, computers } = await setUp();
+    await cloud.signOut(account);
+    for (const app of [cloud, await startApp()]) {
+      assert.equal(await app.getAccount(), null);
+      assert.deepEqual(await app.getComputers(), []);
+    }
+    const values = [...Object.values(SIGNED_IN), ...computers.flatMap((c) => [c.name, c.pcPublicKey, c.bindSecret])];
+    for (const value of values) assert.ok(!keychain.dump().includes(value), `${value} is still stored after signing out`);
+  });
+}
+
+// ── What the extension can read ──────────────────────────────────────────────
+
+finding('F-17', 'the account is stored for the app alone', async () => {
+  const state = await setUp();
+  await beforeAndAfterRestart(state, () => assertPrivate('the account', Object.values(SIGNED_IN)));
+});
+
+finding('F-17', 'full computer records with their binding secrets are stored for the app alone', async () => {
+  const state = await setUp();
+  await beforeAndAfterRestart(state, () => {
+    for (const { id, pcPublicKey, bindSecret } of state.computers) {
+      // The id is in the extension's list too, so it is not among the values that must stay private.
+      assertPrivate(`the record of ${id}`, [pcPublicKey, bindSecret]);
+    }
+  });
+});
+
+finding('F-17', 'the extension has the phone key and the names of the computers and nothing else', async () => {
+  const state = await setUp();
+  await beforeAndAfterRestart(state, () => {
+    assert.deepEqual(forExtension().map((item) => `${item.service} / ${item.key}`).sort(), ['yu.cloud / computers', 'yu.cloud / phone_key'],
+      'the extension must have the phone key and the list of computers and nothing else');
+    assert.equal(extensionItem('phone_key').value, state.phoneKey);
+    assertNames(state.computers);
+  });
+});
+
+finding('F-17', 'the phone key can be read after the first unlock and stays on this device', async () => {
+  const { phoneKey } = await setUp();
+  const item = extensionItem('phone_key');
+  assert.equal(item?.value, phoneKey, 'the extension does not have the phone key');
+  assert.equal(item.options.keychainAccessible, keychain.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY);
+});
+
+finding('F-17', 'removing a computer takes it off the list of the extension', async () => {
+  const { cloud, account, computers } = await setUp();
+  assertNames(computers);
+  await cloud.removeComputer(account, computers[0].id);
+  assertNames([computers[1]]);
+});
+
+finding('F-17', 'signing out leaves the extension no account and no computers', async () => {
+  const { cloud, account, computers } = await setUp();
+  assertNames(computers);
+  await cloud.signOut(account);
+  // The phone key belongs to the device and may stay. An empty list is as good as none.
+  const left = forExtension().filter((item) => item.key !== 'phone_key' && !(item.key === 'computers' && item.value === '[]'));
+  assert.deepEqual(left.map(where), [], 'the extension still has something of the account');
+});
