@@ -162,9 +162,12 @@ test('a cancelled request ends at once as cancelled and leaves the connection us
   assert.equal(pc.seen.handshakes, 1, 'the connection was replaced');
 });
 
-/** A computer that answers /stream piece by piece, as the test says, and anything else at once. */
+/**
+ * A computer that answers /stream piece by piece, as the test says, leaves /silent
+ * unanswered, and answers anything else at once.
+ */
 function streamingComputer() {
-  const seen = { handshakes: 0 };
+  const seen = { handshakes: 0, requests: [] };
   let stream = null;
   return {
     seen,
@@ -187,6 +190,8 @@ function streamingComputer() {
         const plain = channel.receive.decrypt(bytes);
         if (plain[0] !== 1) return; // request heads only
         const { id, path } = JSON.parse(text(plain.subarray(1)));
+        seen.requests.push(path);
+        if (path === '/silent') return;
         const number = new Uint8Array(4);
         new DataView(number.buffer).setUint32(0, id);
         const send = (...frame) => socket.send(channel.send.encrypt(Uint8Array.from(frame)));
@@ -226,6 +231,51 @@ test('a stream that keeps receiving data is not cut off, however long it takes',
   assert.ok(await holds(() => request.state !== 'pending'), 'the stream did not end');
   assert.equal(request.state, 'resolved', `${request.value}`);
   assert.equal(request.value.status, 200);
+  assert.equal(received, sent);
+
+  await answered();
+  assert.equal(pc.seen.handshakes, 1, 'the connection was replaced');
+});
+
+finding('F-12', 'a request that is never answered times out within 60 s next to an active stream, which goes on', async (t) => {
+  const pc = streamingComputer();
+  const pass = await connected(t, pc);
+  let received = '';
+  let sent = '';
+  const stream = follow(get('/stream', (chunk) => { received += chunk; }));
+  assert.ok(await holds(() => pc.streaming), 'setup: the stream request did not reach the computer');
+  const piece = async (when) => {
+    const data = `${when};`;
+    sent += data;
+    pc.piece(data);
+    assert.ok(await holds(() => received === sent || stream.state !== 'pending'), `the data sent ${when} did not arrive`);
+    assert.equal(stream.state, 'pending', `the stream ended ${when}: ${stream.value}`);
+    assert.equal(received, sent, `the data sent ${when} did not arrive`);
+  };
+  await piece('at the start');
+
+  const silent = follow(get('/silent'));
+  assert.ok(await holds(() => pc.seen.requests.includes('/silent')), 'setup: the silent request did not reach the computer');
+  const ended = () => silent.state !== 'pending';
+  // Data for the stream every five seconds: it must not count as an answer to the other request.
+  for (let gone = 5000; gone <= REQUEST_LIMIT_MS && !ended(); gone += 5000) {
+    await pass(5000, ended);
+    if (!ended()) await piece(`within ${gone / 1000} s`);
+  }
+  await holds(ended, 500);
+  assert.equal(silent.state, 'rejected', 'the silent request is still waiting after 60 s without an answer');
+  assert.ok(silent.value instanceof RelayError, `got ${silent.value}`);
+  assert.match(`${silent.value.code} ${silent.value.message}`, /time[-_ ]?out|timed[-_ ]?out/i, 'the error does not say that the request timed out');
+
+  await piece('right after the timeout');
+  for (let i = 1; i <= 3; i++) {
+    await pass(5000);
+    await piece(`${i * 5} s after the timeout`);
+  }
+  pc.end();
+  assert.ok(await holds(() => stream.state !== 'pending'), 'the stream did not end');
+  assert.equal(stream.state, 'resolved', `${stream.value}`);
+  assert.equal(stream.value.status, 200);
   assert.equal(received, sent);
 
   await answered();
