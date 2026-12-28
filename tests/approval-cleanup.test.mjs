@@ -19,6 +19,8 @@ replace('modules/approval-key', 'stores/toastStore');
 
 // ── What each computer knows about phones that may approve ───────────────────
 let serial = 0;
+/** What /api/meta says: these computers know the current way to set up approvals. */
+const META = { hostname: 'PC', model: 'm', provider: 'p', version: '1', features: { enrollment_code: 2 } };
 /** The computer's end of setting up approvals. `confirm()` is its user allowing the phone. */
 function approvalsOf(name) {
   let phones = [];
@@ -32,10 +34,11 @@ function approvalsOf(name) {
     },
     /** The answer to a request, or undefined when it is not about approvals. */
     answer(method, path) {
+      if (path === '/api/meta' && method === 'GET') return META;
       if (path === '/api/phone-approvals' && method === 'GET') return { phones, enrollment };
       if (path === '/api/phone-approvals' && method === 'POST') {
-        enrollment = { id: `record-${++serial}-${name}`, status: 'pending' };
-        return { id: enrollment.id };
+        enrollment = { id: `ph-${(++serial).toString(16).padStart(32, '0')}`, status: 'pending' };
+        return { id: enrollment.id, expires_at: Math.floor(Date.now() / 1000) + 300 };
       }
       const removed = method === 'DELETE' && /^\/api\/phone-approvals\/([^/]+)$/.exec(path)?.[1];
       if (!removed) return undefined;
@@ -80,7 +83,7 @@ async function startLanComputer(name) {
     if (req.url === '/api/auth/token') {
       return res.end(JSON.stringify({ access_token: `token-${name}`, expires_at: Math.floor(Date.now() / 1000) + 3600 }));
     }
-    res.end(JSON.stringify(known.answer(req.method, req.url) ?? { hostname: name, model: 'm', provider: 'p', version: '1' }));
+    res.end(JSON.stringify(known.answer(req.method, req.url) ?? {}));
   });
   await new Promise((resolve) => lan.listen(0, '127.0.0.1', resolve));
   lanServers.push(lan);
