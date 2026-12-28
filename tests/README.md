@@ -120,7 +120,9 @@ had connected to, or had scanned and not connected to yet, is not scanned again.
 
 F-12 covers handshake timeouts, unanswered text and file requests, closure and
 reconnection, normal completion, cancellation and streams with ongoing data.
-It does not cover idle heartbeats or long pauses in a chat stream.
+F-122 covers periodic idle GET /api/meta checks, healthy connection reuse,
+closure within three minutes of silence and reconnection on demand. Long
+pauses in a chat stream remain outside this coverage.
 
 ## Noise test vectors
 

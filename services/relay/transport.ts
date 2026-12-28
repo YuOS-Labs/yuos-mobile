@@ -14,6 +14,8 @@ const RES_END = 6;
 const CANCEL = 7;
 const MAX_CHUNK = 60 * 1024 - 5;
 const RESPONSE_IDLE_MS = 60_000;
+const HEARTBEAT_IDLE_MS = 60_000;
+const HEARTBEAT: RelayRequest = { method: 'GET', path: '/api/meta' };
 
 const encoder = new TextEncoder();
 
@@ -77,6 +79,7 @@ export class RelayConnection {
   private ws!: WebSocket;
   private session: Session | null = null;
   private pending = new Map<number, Pending>();
+  private heartbeatTimer?: ReturnType<typeof setTimeout>;
   private lastReceivedAt = -Infinity;
   private nextId = 1;
 
@@ -102,21 +105,38 @@ export class RelayConnection {
           } else {
             this.session = handshake.finish(data);
             this.lan = lanAddresses(this.session.payload);
+            this.scheduleHeartbeat();
             resolve();
           }
         } catch {
           if (!this.session) reject(new RelayError('handshake_failed'));
-          ws.close();
+          this.close();
         }
       };
       ws.onclose = (event) => {
         const code = event.code === 4403 && event.reason ? event.reason : event.code === 4404 ? 'device_offline' : 'network';
         const error = new RelayError(code);
         this.closed = true;
+        clearTimeout(this.heartbeatTimer);
         reject(error);
         this.rejectPending(error);
       };
     });
+  }
+
+  private scheduleHeartbeat() {
+    clearTimeout(this.heartbeatTimer);
+    if (this.disconnected || this.pending.size) return;
+    this.heartbeatTimer = setTimeout(() => {
+      if (this.disconnected || this.pending.size) return;
+      // Stay on this socket. Only a subsequent business request may reconnect.
+      this.request(HEARTBEAT, () => {}).catch((error) => {
+        // The request timeout already handled a silent peer or concurrent traffic.
+        if (!this.disconnected && !(error instanceof RelayError && error.code === 'request_timeout')) {
+          this.close();
+        }
+      });
+    }, HEARTBEAT_IDLE_MS);
   }
 
   private receive(plain: Uint8Array) {
@@ -158,7 +178,9 @@ export class RelayConnection {
       this.pending.delete(id);
       request.reject(new RelayError('request_timeout'));
       // Another response proves the shared socket is still carrying traffic.
-      if (Date.now() - this.lastReceivedAt >= RESPONSE_IDLE_MS) {
+      // A newer business request must get its own full timeout window.
+      const yieldToBusiness = req === HEARTBEAT && this.pending.size > 0;
+      if (!yieldToBusiness && Date.now() - this.lastReceivedAt >= RESPONSE_IDLE_MS) {
         this.close();
       } else {
         try {
@@ -181,6 +203,7 @@ export class RelayConnection {
     };
     await new Promise<void>((resolve, reject) => {
       if (signal?.aborted) return reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      clearTimeout(this.heartbeatTimer);
       this.pending.set(id, {
         onHead: (s, h) => { progress(); status = s; headers = h; },
         onChunk: (chunk) => { progress(); onData(chunk); },
@@ -203,6 +226,7 @@ export class RelayConnection {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       this.pending.delete(id);
+      this.scheduleHeartbeat();
     });
     return { status, headers };
   }
@@ -215,6 +239,7 @@ export class RelayConnection {
   close(error = new RelayError('network')) {
     // The peer may never finish closing the socket.
     this.closing = true;
+    clearTimeout(this.heartbeatTimer);
     this.rejectPending(error);
     this.ws.close();
   }
