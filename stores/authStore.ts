@@ -219,14 +219,16 @@ export const useAuthStore = create<AuthState>((set, get) => {
       const account = get().account;
       const pending = signOuts.get(account);
       if (pending) return pending;
+      const isCurrent = () => get().account === account;
       // Register before changing state so a concurrent 401 joins this sign-out.
       const operation = Promise.resolve().then(async () => {
+        if (!isCurrent()) return;
         if (get().computer?.kind === 'cloud') {
           activate(null);
           await saveSelectedComputer(null);
         }
-        if (account) await cloud.signOut(account);
-        await finishSignOut();
+        if (account && isCurrent()) await cloud.signOut(account, isCurrent);
+        if (isCurrent()) await finishSignOut();
       }).finally(() => signOuts.delete(account));
       signOuts.set(account, operation);
       return operation;

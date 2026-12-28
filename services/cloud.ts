@@ -214,9 +214,13 @@ async function clearAccount() {
   });
 }
 
-export async function signOut(account: CloudAccount) {
+export async function signOut(account: CloudAccount, isCurrent?: () => boolean) {
+  const session = accountVersion;
+  const isStale = () => session !== accountVersion || (isCurrent && !isCurrent());
   await call('DELETE', '/v1/phones/me', { public_key: await getPhonePublicKey() }, account.token).catch(() => {});
+  if (isStale()) return;
   await call('DELETE', '/v1/sessions/current', undefined, account.token).catch(() => {});
+  if (isStale()) return;
   await clearAccount();
 }
 
