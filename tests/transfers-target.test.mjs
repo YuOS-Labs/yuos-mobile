@@ -688,7 +688,7 @@ finding('F-113', 'a transfer names its computer: an account\'s computer by its i
   assert.equal(api.requestsForCurrentComputer().computer, `lan:${lanFirst.pairing.baseUrl}`);
 });
 
-finding('F-113', 'what is shown for a download says which computer it is from, from the first moment to the last', async () => {
+finding('F-121', 'what is shown for a download says which computer it is from, from the first moment to the last', async () => {
   const seen = [];
   const stop = useTransferStore.subscribe((s) => seen.push(s.downloads[PATH]));
   await download();
@@ -707,7 +707,7 @@ finding('F-113', 'what is shown for a download says which computer it is from, f
   assert.equal(state(ALIKE).computer, `lan:${lanFirst.pairing.baseUrl}`);
 });
 
-finding('F-113', 'a download that stopped because the user left is shown as a failed download from the computer it was started on', async () => {
+finding('F-121', 'a download that stopped because the user left is shown as a failed download from the computer it was started on', async () => {
   const held = first.holdNext(isThirdPiece);
   const running = download(ALIKE);
   await until(() => held.reached);
@@ -750,6 +750,15 @@ test('a file that changed on the computer is fetched anew, whether its size or o
 });
 
 finding('F-113', 'of three downloads of one path, from one computer, then another, then the first again, only the last one counts', async () => {
+  await switchBackDuringDownload();
+});
+
+finding('F-121', 'the file card identifies the computer after switching back', async () => {
+  const shown = await switchBackDuringDownload();
+  assert.equal(shown.computer, 'cloud:dev-1');
+});
+
+async function switchBackDuringDownload() {
   const heldFirst = first.holdNext(isThirdPiece);
   const one = download(ALIKE);
   await until(() => heldFirst.reached);
@@ -761,7 +770,6 @@ finding('F-113', 'of three downloads of one path, from one computer, then anothe
   // The first computer's half is here; the third download finishes it.
   await download(ALIKE);
   assert.equal(state(ALIKE).done, true, `asking the first computer again did nothing: ${JSON.stringify(toasts)}`);
-  assert.equal(state(ALIKE).computer, 'cloud:dev-1');
   assert.equal(shared.length, 1);
   assert.equal(offered(), ALIKE_FIRST);
   const shown = state(ALIKE);
@@ -774,7 +782,8 @@ finding('F-113', 'of three downloads of one path, from one computer, then anothe
   assert.equal(shared.length, 1, 'a download that was replaced offered a file for sharing');
   assert.equal(offered(), ALIKE_FIRST);
   assert.deepEqual([first.transfers().length, second.transfers().length], sent, 'a download that was replaced went on asking for the file');
-});
+  return shown;
+}
 
 finding('F-113', 'a download that was replaced while it was asking about the file does not go on to fetch it', async () => {
   const held = first.holdNext((method, url) => url.pathname === '/api/transfers/file/stat');

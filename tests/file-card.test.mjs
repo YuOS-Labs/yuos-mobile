@@ -1,4 +1,4 @@
-// F-113: what the card of a file shows after the user changes computers.
+// F-121: what the card of a file shows after the user changes computers.
 // (Finding 13 of the second review of stage M1, and what the review of its fix found.)
 // A message names a file by its path, and the same path is another file on another
 // computer. `components/chat/FileCard.tsx` shows a ring while the file is on its way and
@@ -98,7 +98,7 @@ const shows = (view, expected) => until(() => {
   try { assert.deepEqual(view.current, expected); return true; } catch { return false; }
 }).catch(() => assert.deepEqual(view.current, expected));
 
-finding('F-113', 'the card of a file shows the download from the selected computer', async () => {
+finding('F-121', 'the card of a file shows the download from the selected computer', async () => {
   await auth().selectComputer('dev-1');
   assert.equal(selected(), 'cloud:dev-1');
   const view = card();
@@ -124,7 +124,7 @@ const states = [
   ['failed', { progress: 0, error: true }],
 ];
 for (const [what, download] of states) {
-  finding('F-113', `a download that is ${what} on the computer the user left does not show on the card of another computer`, async () => {
+  finding('F-121', `a download that is ${what} on the computer the user left does not show on the card of another computer`, async () => {
     await auth().selectComputer('dev-1');
     const left = { ...download, computer: selected() };
     put(left);
@@ -143,7 +143,7 @@ for (const [what, download] of states) {
     await shows(view, undefined);
   });
 
-  finding('F-113', `a download that is ${what} on a computer of the account does not show on the card of a computer on the local network, nor the other way round`, async () => {
+  finding('F-121', `a download that is ${what} on a computer of the account does not show on the card of a computer on the local network, nor the other way round`, async () => {
     await auth().selectComputer('dev-1');
     const left = { ...download, computer: selected() };
     put(left);
@@ -163,7 +163,7 @@ for (const [what, download] of states) {
   });
 }
 
-finding('F-113', 'no card shows a download when no computer is selected', async () => {
+finding('F-121', 'no card shows a download when no computer is selected', async () => {
   await auth().pair(LAN, 'pairing-code');
   const left = { progress: 0.4, computer: selected() };
   put(left);
