@@ -34,6 +34,7 @@ const server = await startCloud({
 });
 const cloud = await repo('services/cloud.ts');
 const { useAuthStore } = await repo('stores/authStore.ts');
+const { useLockStore } = await repo('stores/lockStore.ts');
 const { ApprovalTaps } = await repo('components/notifications/ApprovalTaps.tsx');
 const auth = () => useAuthStore.getState();
 let view = null;
@@ -62,6 +63,8 @@ beforeEach(async () => {
   pushed.length = 0;
   replaced.length = 0;
   alerts.length = 0;
+  // The app is open: what a tap does while it is locked is in global-lock.test.mjs.
+  useLockStore.getState().setStatus('unlocked');
   view = mount(ApprovalTaps);
 });
 

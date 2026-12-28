@@ -16,14 +16,19 @@ const moment = () => (latency.ms ? new Promise((resolve) => setTimeout(resolve, 
 
 export async function getItemAsync(key, options) {
   await moment();
+  if (failing.reads > 0) {
+    failing.reads -= 1;
+    throw new Error('the keychain refused the read');
+  }
   return items.get(slot(key, options))?.value ?? null;
 }
 /**
  * A test sets `writes` (or `deletes`) to make that many of the next writes (or deletions) fail, as a
  * keychain that is locked or full does. An item whose key is in `keys` can be neither written nor
- * deleted, whatever the counts say.
+ * deleted, whatever the counts say. `reads` does the same for reads; `Infinity` makes all of them
+ * fail until it is set back to 0.
  */
-export const failing = { writes: 0, deletes: 0, keys: new Set() };
+export const failing = { reads: 0, writes: 0, deletes: 0, keys: new Set() };
 
 /** Keeps the next write of `key` back, as a slow keychain does, until `release()`. */
 let held = null;
@@ -62,7 +67,7 @@ export async function deleteItemAsync(key, options) {
 
 // For tests.
 /** Empties the keychain. */
-export function reset() { items.clear(); failing.writes = 0; failing.deletes = 0; failing.keys.clear(); held = null; }
+export function reset() { items.clear(); failing.reads = 0; failing.writes = 0; failing.deletes = 0; failing.keys.clear(); held = null; }
 /** Every item: { service, key, value, options }. */
 export const all = () => [...items.values()];
 /** The item stored under `key` in any service, or undefined. */
