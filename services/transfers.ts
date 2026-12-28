@@ -5,9 +5,8 @@
  */
 import { Alert, Share } from 'react-native';
 import { create } from 'zustand';
-import { Directory, File, Paths } from 'expo-file-system';
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import { File } from 'expo-file-system';
+import { downloadDirectory } from './transferCache';
 import { ComputerChangedError, requestsForCurrentComputer } from './api';
 import { useToastStore } from '../stores/toastStore';
 
@@ -123,7 +122,7 @@ async function downloadFile(
   const stat = await retry(() => request<FileStat>(`/api/transfers/file/stat?${query}`), transientDownload);
   if (!isCurrent()) return;
   const key = JSON.stringify([computer, path, stat.size, stat.modified ?? null]);
-  const dir = new Directory(Paths.cache, 'transfers', bytesToHex(sha256(utf8ToBytes(key))));
+  const dir = downloadDirectory(computer, key);
   // Keep the computer's file name from directing writes outside this transfer folder.
   const name = stat.name.split(/[\\/]/).pop();
   const file = new File(dir, !name || name === '.' || name === '..' ? 'download' : name);
