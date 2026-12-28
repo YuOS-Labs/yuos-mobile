@@ -11,6 +11,7 @@ import {
 import {
   exchangeToken,
   getMeta,
+  getPairingState,
   parsePairingAddress,
   resetAppViews,
   setCloudComputer,
@@ -163,17 +164,26 @@ export const useAuthStore = create<AuthState>((set, get) => {
         throw new Error('Confirm the unencrypted connection before pairing.');
       }
       const pairing = await exchangeToken(baseUrl, code.trim());
+      const previous = getPairingState();
       setPairing(pairing);
       setCloudComputer(null);
       try {
         const computer = withMeta(lanComputer(baseUrl), await getMeta());
-        await savePairing(pairing);
+        const selected = await getSelectedComputer();
         await saveSelectedComputer('lan');
+        try {
+          await savePairing(pairing, previous);
+        } catch (err) {
+          await saveSelectedComputer(selected);
+          throw err;
+        }
         activate(computer);
         set({ lanAddress: baseUrl });
         return computer;
       } catch (err) {
-        setPairing(null);
+        setPairing(previous);
+        const current = get().computer;
+        setCloudComputer(current?.kind === 'cloud' ? current.id : null);
         throw err;
       }
     },

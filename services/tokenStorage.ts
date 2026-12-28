@@ -34,8 +34,22 @@ export interface Pairing {
   expiresAt: number | null;
 }
 
-export async function savePairing(pairing: Pairing): Promise<void> {
+async function clearLanChat(): Promise<void> {
+  await SecureStore.deleteItemAsync(CHAT_SESSION_KEY);
+  await SecureStore.deleteItemAsync(PENDING_TASK_KEY);
+}
+
+export async function savePairing(pairing: Pairing, previous?: Pairing | null): Promise<void> {
   await SecureStore.setItemAsync(PAIRING_KEY, JSON.stringify(pairing));
+  // Only an explicit replacement owns the LAN chat keys. Token refreshes do not.
+  if (previous && previous.baseUrl !== pairing.baseUrl) {
+    try {
+      await clearLanChat();
+    } catch (err) {
+      await SecureStore.setItemAsync(PAIRING_KEY, JSON.stringify(previous));
+      throw err;
+    }
+  }
 }
 
 export async function getPairing(): Promise<Pairing | null> {
@@ -45,8 +59,7 @@ export async function getPairing(): Promise<Pairing | null> {
 
 export async function removePairing(): Promise<void> {
   await SecureStore.deleteItemAsync(PAIRING_KEY);
-  await SecureStore.deleteItemAsync(CHAT_SESSION_KEY);
-  await SecureStore.deleteItemAsync(PENDING_TASK_KEY);
+  await clearLanChat();
 }
 
 export async function saveChatSessionId(id: string | null): Promise<void> {
