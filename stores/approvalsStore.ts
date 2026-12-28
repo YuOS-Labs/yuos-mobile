@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import * as SecureStore from 'expo-secure-store';
+import { forgetKey, loadKeys, saveKey, type PhoneKey } from '../services/approvalKeys';
 import * as Haptics from 'expo-haptics';
 import { randomUUID } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -9,14 +9,7 @@ import type { AgentPermission, ApprovalReview, SignedChoice } from '../services/
 import { useAuthStore } from './authStore';
 import { useToastStore } from './toastStore';
 
-/** Approval keys this phone holds, one for each computer that accepted it. */
-const KEYS = 'approval_keys';
-
-export interface PhoneKey {
-  id: string;
-  tag: string;
-  method: UnlockMethod;
-}
+export type { PhoneKey } from '../services/approvalKeys';
 
 interface ApprovalsState {
   reviews: ApprovalReview[];
@@ -39,15 +32,6 @@ interface ApprovalsState {
   turnOff: () => Promise<void>;
 }
 
-async function loadKeys(): Promise<PhoneKey[]> {
-  return JSON.parse((await SecureStore.getItemAsync(KEYS)) ?? '[]');
-}
-
-async function forgetKey(key: PhoneKey) {
-  await approvalKey?.deleteKey(key.tag);
-  await SecureStore.setItemAsync(KEYS, JSON.stringify((await loadKeys()).filter((k) => k.id !== key.id)));
-}
-
 /** The code the computer shows for this public key. */
 function matchCode(publicKey: string): string {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -64,6 +48,10 @@ function decodeStatement(text: string): Record<string, unknown> {
 }
 
 const computerId = () => useAuthStore.getState().computer?.id;
+function approvalOwner() {
+  const computer = useAuthStore.getState().computer;
+  return computer && `${computer.kind}:${computer.id}`;
+}
 const toast = (message: string, type: 'success' | 'error' = 'error') =>
   useToastStore.getState().show(message, type);
 
@@ -116,10 +104,11 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
     },
 
     loadPhone: async () => {
-      const computer = computerId();
+      const owner = approvalOwner();
       const [{ phones }, keys] = await Promise.all([api.getPhoneApprovals(), loadKeys()]);
-      const phone = keys.find((k) => phones.some((p) => p.id === k.id)) ?? null;
-      if (computerId() === computer) set({ phone });
+      const phone = keys.find((k) =>
+        (k.owner === undefined || k.owner === owner) && phones.some((p) => p.id === k.id)) ?? null;
+      if (approvalOwner() === owner) set({ phone });
       return phone;
     },
 
@@ -159,14 +148,15 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
     }),
 
     enroll: async () => {
+      const owner = approvalOwner();
       const method = approvalKey?.method();
-      if (!approvalKey || !method) return;
+      if (!owner || !approvalKey || !method) return;
       const tag = `yu.approval.${randomUUID()}`;
       try {
         const publicKey = await approvalKey.createKey(tag, method);
         const { id } = await api.enrollPhone({ name: approvalKey.deviceName(), public_key: publicKey, method });
-        const key = { id, tag, method };
-        await SecureStore.setItemAsync(KEYS, JSON.stringify([...(await loadKeys()), key]));
+        const key = { id, tag, method, owner };
+        await saveKey(key);
         set({ enrollment: { key, code: matchCode(publicKey), ended: false } });
       } catch (error) {
         await approvalKey.deleteKey(tag);

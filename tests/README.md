@@ -124,6 +124,11 @@ F-122 covers periodic idle GET /api/meta checks, healthy connection reuse,
 closure within three minutes of silence and reconnection on demand. Long
 pauses in a chat stream remain outside this coverage.
 
+F-14 covers cleanup when a computer is removed or forgotten. Its chat state
+is covered by `computer-cleanup.test.mjs`, downloads by F-123 in
+`download-cleanup.test.mjs`, and phone approval records and native entries
+by F-124 in `approval-cleanup.test.mjs`.
+
 ## Noise test vectors
 
 `vectors/noise-official.json` holds the published vectors for
