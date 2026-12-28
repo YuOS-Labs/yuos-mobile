@@ -11,7 +11,7 @@
 // - Settings that earlier versions kept per computer need not be carried over.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { finding, restart, b64, random, sleep, until } from './support/harness.mjs';
+import { finding, restart, b64, random, until, gate } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
 import { mount } from './support/hooks.mjs';
@@ -27,7 +27,8 @@ const TASKS = '/(tabs)/today/tasks';
 
 // Two computers of one account.
 const keys = { 'dev-1': random(32), 'dev-2': random(32) };
-const pcs = Object.fromEntries(Object.entries(keys).map(([id, key]) => [id, computer(key)]));
+const META = JSON.stringify({ hostname: 'pc', model: 'model', provider: 'provider', version: '1.0' });
+const pcs = Object.fromEntries(Object.entries(keys).map(([id, key]) => [id, computer(key, { respond: () => ({ status: 200, body: META }) })]));
 const PAIRINGS = { 'pair-1': 'dev-1', 'pair-2': 'dev-2' };
 const listed = (id) => ({ id, name: `PC ${id}`, online: true, pc_public_key: b64(publicKey(keys[id])) });
 const qr = (pairing) => `yuos://bind?p=${pairing}&k=${b64(publicKey(keys[PAIRINGS[pairing]]))}&t=${b64(random(32))}`;
@@ -48,12 +49,55 @@ const server = await startCloud({
 });
 
 let app = null;
-function kill() {
+
+// These tests do not wait for a length of time to see whether something happens. The calls that
+// take the app to the network or the keychain are followed from the moment they are made: a tap that
+// is acted on too early is seen when it asks for the computer, however long the connection takes.
+const running = new Set();
+/** The computers the app asked for since the start, as `selectComputer` was called. */
+const asked = [];
+function follow(store, name, called = () => {}) {
+  const real = store.getState()[name];
+  store.setState({
+    [name]: (...args) => {
+      called(...args);
+      const call = Promise.resolve(real(...args));
+      const done = () => running.delete(call);
+      running.add(call);
+      call.then(done, done);
+      return call;
+    },
+  });
+}
+/** Every promise that can go on has gone on: the next turn of the event loop comes after them. */
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+/**
+ * The app has nothing left to do until the user, or the test, does something. The keychain and the
+ * screen lock answer at once here, so what hangs on them is done within a turn. What takes longer is
+ * followed (choosing a computer, refreshing the list, reading the settings), or shows when it is done:
+ * a chosen computer has its version once its details have come.
+ */
+async function settle() {
+  await turn();
+  for (;;) {
+    while (running.size) {
+      await Promise.allSettled([...running]);
+      await turn();
+    }
+    const details = () => !app?.auth().computer || app.auth().computer.version;
+    if (details()) return;
+    await until(details, 30_000).catch(() => assert.fail("the computer's details did not come"));
+    await turn();
+  }
+}
+
+async function kill() {
+  await settle();
   app?.end();
   app = null;
   appKilled();
 }
-after(() => { kill(); server.close(); });
+after(async () => { await kill(); server.close(); });
 
 /**
  * Starts the app's process, with what the keychain holds, in the order of app/_layout.tsx: the
@@ -62,7 +106,7 @@ after(() => { kill(); server.close(); });
  * they are read for the first time.
  */
 async function start({ beforeSettings } = {}) {
-  kill();
+  await kill();
   const load = restart();
   const cloud = await load('services/cloud.ts');
   const { useAuthStore } = await load('stores/authStore.ts');
@@ -70,6 +114,10 @@ async function start({ beforeSettings } = {}) {
   const { useLockStore } = await load('stores/lockStore.ts');
   const lock = await load('hooks/useBiometricLock.ts');
   const { ApprovalTaps } = await load('components/notifications/ApprovalTaps.tsx');
+  asked.length = 0;
+  follow(useAuthStore, 'selectComputer', (id) => asked.push(id));
+  follow(useAuthStore, 'refreshComputers');
+  follow(useSettingsStore, 'loadSettings');
   const seen = [useLockStore.getState().status];
   const stops = [useLockStore.subscribe(({ status }) => { if (status !== seen.at(-1)) seen.push(status); })];
   const auth = () => useAuthStore.getState();
@@ -95,11 +143,20 @@ async function start({ beforeSettings } = {}) {
   stops.push(useAuthStore.subscribe((now, before) => {
     if (now.computer?.id !== before.computer?.id) void reload();
   }));
+  await settle();
 }
 
-/** Long enough for the app to have done whatever it does without waiting for anything. */
-const aMoment = () => sleep(150);
-const becomes = (status, why) => until(() => app.status() === status).catch(() => assert.fail(`${why} (it is "${app.status()}")`));
+/** Once the app has nothing left to do, its lock is `status`. */
+async function becomes(status, why) {
+  await settle();
+  assert.equal(app.status(), status, `${why} (it is "${app.status()}")`);
+}
+/** The user chooses a computer; its settings, if it has any, have been read when this returns. */
+async function choose(id) {
+  await app.auth().selectComputer(id);
+  await settle();
+  assert.equal(app.auth().computer.id, id);
+}
 
 /** The app is started on dev-1 with the lock on, and the person holding the phone dismisses the prompt. */
 async function startLocked() {
@@ -110,16 +167,28 @@ async function startLocked() {
   await becomes('locked', 'the app is not locked after the prompt was dismissed');
   assert.equal(app.auth().computer.id, 'dev-1');
 }
-/** The lock screen's button is pressed and the prompt passed. */
+/** The lock screen's button is pressed and the prompt, if there is one, passed. */
 async function unlock() {
   phone.answer = 'success';
   await app.pressUnlock();
   await becomes('unlocked', 'the app did not open after the prompt was passed');
 }
+/** With the lock on, the button asks: dismissing the prompt leaves the app locked, passing it opens the app. */
+async function unlockByAsking() {
+  let before = prompts.length;
+  phone.answer = 'user_cancel';
+  await app.pressUnlock();
+  await becomes('locked', 'the app is not locked after the prompt was dismissed');
+  assert.ok(prompts.length > before, 'the unlock button did not ask');
+  assert.ok(!app.seen.includes('unlocked'), `the app opened although the prompt was dismissed: ${app.seen.join(' → ')}`);
+  before = prompts.length;
+  await unlock();
+  assert.ok(prompts.length > before, 'the app opened without asking');
+}
 
 // The user has two computers, is using dev-1, and the lock is off.
 beforeEach(async () => {
-  kill();
+  await kill();
   keychain.reset();
   resetPhone();
   clearLastNotificationResponse();
@@ -128,10 +197,9 @@ beforeEach(async () => {
   await app.auth().signIn('user@example.test', 'pw');
   for (const pairing of ['pair-2', 'pair-1']) {
     await app.auth().addComputer(qr(pairing));
-    await app.auth().selectComputer(PAIRINGS[pairing]);
+    await choose(PAIRINGS[pairing]);
   }
   await becomes('unlocked', 'the app did not open with the lock off');
-  await aMoment();
   pushed.length = 0;
   replaced.length = 0;
   alerts.length = 0;
@@ -142,8 +210,7 @@ beforeEach(async () => {
 finding('F-6', 'the lock and its timeout stay as they were set when another computer is chosen', async () => {
   await app.settings().setBiometricEnabled(true);
   await app.settings().setBiometricLockTimeoutMs(TEN_MINUTES);
-  await app.auth().selectComputer('dev-2');
-  await aMoment();
+  await choose('dev-2');
   assert.equal(app.auth().computer.id, 'dev-2');
   assert.equal(app.settings().biometricEnabled, true, 'the lock went off with the change of computer');
   assert.equal(app.settings().biometricLockTimeoutMs, TEN_MINUTES);
@@ -152,8 +219,7 @@ finding('F-6', 'the lock and its timeout stay as they were set when another comp
 finding('F-6', 'a lock switched on at one computer asks when the app is started on another', async () => {
   await app.settings().setBiometricEnabled(true);
   await app.settings().setBiometricLockTimeoutMs(TEN_MINUTES);
-  await app.auth().selectComputer('dev-2');
-  await aMoment();
+  await choose('dev-2');
   prompts.length = 0;
   phone.answer = 'user_cancel';
   await start();
@@ -166,12 +232,10 @@ finding('F-6', 'a lock switched on at one computer asks when the app is started 
 finding('F-6', 'what is changed at the second computer holds at the first, also after a restart', async () => {
   await app.settings().setBiometricEnabled(true);
   await app.settings().setBiometricLockTimeoutMs(TEN_MINUTES);
-  await app.auth().selectComputer('dev-2');
-  await aMoment();
+  await choose('dev-2');
   await app.settings().setBiometricLockTimeoutMs(HALF_AN_HOUR);
   await app.settings().setBiometricEnabled(false);
-  await app.auth().selectComputer('dev-1');
-  await aMoment();
+  await choose('dev-1');
   assert.equal(app.settings().biometricEnabled, false, 'the lock came back on with the change of computer');
   assert.equal(app.settings().biometricLockTimeoutMs, HALF_AN_HOUR);
   prompts.length = 0;
@@ -194,8 +258,7 @@ test('the other settings are left alone by the lock, a change of computer and a 
   app.settings().setSpeechLanguage('zh');
   await app.settings().setBiometricEnabled(true);
   await app.settings().setBiometricLockTimeoutMs(TEN_MINUTES);
-  await app.auth().selectComputer('dev-2');
-  await aMoment();
+  await choose('dev-2');
   await app.settings().setBiometricEnabled(false);
   assert.equal(app.settings().colorScheme, 'dark');
   assert.equal(app.settings().speechLanguage, 'zh');
@@ -207,9 +270,9 @@ test('the other settings are left alone by the lock, a change of computer and a 
 
 finding('F-6', 'a locked app stays locked when another computer becomes the current one', async () => {
   await startLocked();
-  await app.auth().selectComputer('dev-2');
+  await choose('dev-2');
   await app.reload();
-  await aMoment();
+  await settle();
   assert.equal(app.auth().computer.id, 'dev-2');
   assert.ok(!app.seen.includes('unlocked'), `the app opened by itself: ${app.seen.join(' → ')}`);
   await becomes('locked', 'the app is not locked');
@@ -219,7 +282,7 @@ finding('F-6', 'a locked app stays locked when another computer becomes the curr
 test('a locked app stays locked when its settings are read again', async () => {
   await startLocked();
   await app.reload();
-  await aMoment();
+  await settle();
   assert.ok(!app.seen.includes('unlocked'), `the app opened by itself: ${app.seen.join(' → ')}`);
   await becomes('locked', 'the app is not locked');
 });
@@ -234,14 +297,13 @@ test('switching the lock off opens a locked app', async () => {
 
 finding('F-6', 'a locked app stays locked when reading its settings again fails, and can be unlocked later', async () => {
   await startLocked();
-  await aMoment();
   keychain.failing.reads = Infinity;
   await app.reload();
-  await aMoment();
+  await settle();
   assert.ok(!app.seen.includes('unlocked'), `the app opened by itself: ${app.seen.join(' → ')}`);
   await becomes('locked', 'the app is not locked');
   keychain.failing.reads = 0;
-  await unlock();
+  await unlockByAsking();
   assert.equal(app.settings().biometricEnabled, true, 'the lock was lost with the failed read');
   assert.equal(app.settings().biometricLockTimeoutMs, TEN_MINUTES);
 });
@@ -254,15 +316,15 @@ for (const on of [true, false]) {
     await start({
       beforeSettings: async () => {
         // The account and computer have been read; from here on the keychain refuses.
-        await aMoment();
+        await settle();
         keychain.failing.reads = Infinity;
       },
     });
-    await aMoment();
+    await settle();
     assert.ok(!app.seen.includes('unlocked'), `the app opened without knowing whether it is locked: ${app.seen.join(' → ')}`);
     await becomes('locked', 'the app does not show the lock screen');
     keychain.failing.reads = 0;
-    await unlock();
+    await (on ? unlockByAsking() : unlock());
     assert.equal(app.settings().biometricEnabled, on, 'the switch does not show what was stored');
     assert.equal(app.settings().biometricLockTimeoutMs, TEN_MINUTES);
   });
@@ -275,23 +337,24 @@ function assertNothingHappened(why) {
   assert.deepEqual(pushed, [], `${why}: a page was opened`);
   assert.deepEqual(replaced, [], `${why}: a page was opened`);
   assert.deepEqual(alerts, [], `${why}: a message was shown`);
+  assert.deepEqual(asked, [], `${why}: the app went to another computer`);
   assert.equal(app.auth().computer.id, 'dev-1', `${why}: the computer was changed`);
   assert.equal(keychain.find('yu_selected_computer')?.value, 'dev-1', `${why}: another computer was stored as the chosen one`);
 }
 /** The waiting requests of `id` were opened, once; with the lock on, locking and unlocking does not open them again. */
 async function assertOpenedOnce(id) {
-  await until(() => pushed.length > 0).catch(() => assert.fail('the tap was forgotten: nothing opened once the app was unlocked'));
+  await settle();
+  assert.deepEqual(pushed, [TASKS], 'the waiting requests were not opened exactly once after the unlock');
+  assert.deepEqual(replaced, [], 'another page was opened as well');
   assert.equal(app.auth().computer.id, id);
-  await aMoment();
-  assert.deepEqual(pushed, [TASKS]);
   phone.answer = 'success';
   await becomes('unlocked', 'the app is not open');
   if (app.settings().biometricEnabled) {
     app.lockAgain();
     await becomes('unlocked', 'the app did not open after the prompt was passed');
   }
-  await aMoment();
   assert.deepEqual(pushed, [TASKS], 'the same tap was acted on again');
+  assert.deepEqual(replaced, [], 'the same tap was acted on again');
   assert.deepEqual(alerts, []);
   assert.equal(app.auth().computer.id, id);
 }
@@ -300,21 +363,21 @@ for (const [which, id] of [['the current computer', 'dev-1'], ['another computer
   finding('F-6', `a tap on a notification of ${which} waits until the locked app is unlocked`, async () => {
     await startLocked();
     tap(waiting(id));
-    await aMoment();
+    await settle();
     assertNothingHappened('while the app was locked');
     await app.pressUnlock();
-    await aMoment();
     await becomes('locked', 'the app is not locked after the prompt was dismissed');
     assertNothingHappened('after the prompt was dismissed');
-    // The prompt is on the screen for a while before it is passed.
-    let duringPrompt;
-    phone.answer = async () => {
-      await aMoment();
-      duringPrompt = { pushed: [...pushed], computer: app.auth().computer.id };
-      return 'success';
-    };
-    await app.pressUnlock();
-    assert.deepEqual(duringPrompt, { pushed: [], computer: 'dev-1' }, 'the tap was acted on while the prompt was up');
+    // The prompt stays on the screen until the test answers it.
+    const before = prompts.length;
+    const answer = gate();
+    phone.answer = () => answer.passed.then(() => 'success');
+    const pressed = app.pressUnlock();
+    await settle();
+    assert.equal(prompts.length, before + 1, 'the unlock button did not ask');
+    assertNothingHappened('while the prompt was up');
+    answer.open();
+    await pressed;
     await assertOpenedOnce(id);
   });
 }
@@ -322,9 +385,9 @@ for (const [which, id] of [['the current computer', 'dev-1'], ['another computer
 finding('F-6', 'tapping the same notification twice while the app is locked opens its requests once', async () => {
   await startLocked();
   tap(waiting('dev-2'));
-  await aMoment();
+  await settle();
   tap(waiting('dev-2'));
-  await aMoment();
+  await settle();
   assertNothingHappened('while the app was locked');
   await unlock();
   await assertOpenedOnce('dev-2');
@@ -338,13 +401,12 @@ for (const on of [true, false]) {
       beforeSettings: async () => {
         assert.equal(app.status(), 'pending');
         tap(waiting('dev-2'));
-        await aMoment();
+        await settle();
         assertNothingHappened('before the settings were read');
       },
     });
     if (on) {
       await becomes('locked', 'the app is not locked after the prompt was dismissed');
-      await aMoment();
       assertNothingHappened('while the app was locked');
       await unlock();
     }
@@ -356,12 +418,11 @@ finding('F-6', 'a tap that waited for the unlock says why when its computer cann
   offline = ['dev-2'];
   await startLocked();
   tap(waiting('dev-2'));
-  await aMoment();
+  await settle();
   assertNothingHappened('while the app was locked');
   await unlock();
-  await until(() => alerts.length > 0).catch(() => assert.fail('nothing told the user that the switch failed'));
-  await aMoment();
-  assert.deepEqual(alerts.map(({ title, message }) => ({ title, message })), [{ title: 'PC dev-2', message: 'Your computer is offline.' }]);
+  assert.deepEqual(alerts.map(({ title, message }) => ({ title, message })), [{ title: 'PC dev-2', message: 'Your computer is offline.' }], 'the user was not told, once, why the switch failed');
   assert.deepEqual(pushed, [], 'the page opened with the requests of another computer');
+  assert.deepEqual(replaced, [], 'a page was opened although the switch failed');
   assert.equal(app.auth().computer.id, 'dev-1');
 });
