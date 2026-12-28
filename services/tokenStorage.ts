@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import { clearDownloads } from './transferCache';
 
 const PAIRING_KEY = 'yu_pairing';
 const CHAT_SESSION_KEY = 'yu_chat_session';
@@ -23,6 +24,7 @@ export async function getSelectedComputer(): Promise<string | null> {
 }
 
 export async function removeComputerState(cloudComputerId: string): Promise<void> {
+  clearDownloads(`cloud:${cloudComputerId}`);
   await SecureStore.deleteItemAsync(`${CHAT_SESSION_KEY}.${cloudComputerId}`);
   await SecureStore.deleteItemAsync(`${PENDING_TASK_KEY}.${cloudComputerId}`);
 }
@@ -44,6 +46,7 @@ export async function savePairing(pairing: Pairing, previous?: Pairing | null): 
   // Only an explicit replacement owns the LAN chat keys. Token refreshes do not.
   if (previous && previous.baseUrl !== pairing.baseUrl) {
     try {
+      clearDownloads(`lan:${previous.baseUrl}`);
       await clearLanChat();
     } catch (err) {
       await SecureStore.setItemAsync(PAIRING_KEY, JSON.stringify(previous));
@@ -57,7 +60,8 @@ export async function getPairing(): Promise<Pairing | null> {
   return str ? (JSON.parse(str) as Pairing) : null;
 }
 
-export async function removePairing(): Promise<void> {
+export async function removePairing(baseUrl?: string): Promise<void> {
+  if (baseUrl) clearDownloads(`lan:${baseUrl}`);
   await SecureStore.deleteItemAsync(PAIRING_KEY);
   await clearLanChat();
 }

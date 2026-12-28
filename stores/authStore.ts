@@ -196,7 +196,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       if (current?.kind === 'lan') {
         setPairing(null);
         set({ lanAddress: null });
-        await removePairing();
+        await removePairing(current.baseUrl);
       }
     },
 
