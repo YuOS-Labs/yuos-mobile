@@ -11,6 +11,7 @@ import { getRandomBytes } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { publicKey } from './relay/noise';
+import { removeComputerState } from './tokenStorage';
 import { RelayConnection, RelayError, type RelayRequest } from './relay/transport';
 
 const extra = Constants.expoConfig?.extra ?? {};
@@ -202,10 +203,13 @@ export async function registerPush(account: CloudAccount) {
   );
 }
 
-async function clearAccount() {
+async function clearAccount(isStale: () => boolean) {
   closeRelay();
   await queueComputerWrite(async () => {
+    const computers = await getComputers();
+    if (isStale()) return;
     await SecureStore.deleteItemAsync(ACCOUNT_KEY, SHARED);
+    for (const computer of computers) await removeComputerState(computer.id);
     await SecureStore.deleteItemAsync(COMPUTERS_KEY, SHARED);
     // Invalidate responses queued behind the deletion, even after another sign-in.
     accountVersion++;
@@ -216,20 +220,21 @@ async function clearAccount() {
 
 export async function signOut(account: CloudAccount, isCurrent?: () => boolean) {
   const session = accountVersion;
-  const isStale = () => session !== accountVersion || (isCurrent && !isCurrent());
+  const isStale = () => session !== accountVersion || isCurrent?.() === false;
   await call('DELETE', '/v1/phones/me', { public_key: await getPhonePublicKey() }, account.token).catch(() => {});
   if (isStale()) return;
   await call('DELETE', '/v1/sessions/current', undefined, account.token).catch(() => {});
   if (isStale()) return;
-  await clearAccount();
+  await clearAccount(isStale);
 }
 
 export async function deleteAccount(account: CloudAccount, isCurrent?: () => boolean) {
   const session = accountVersion;
   await call('DELETE', '/v1/accounts/me', undefined, account.token);
   // A new sign-in can replace the account even without a local clear.
-  if (session !== accountVersion || (isCurrent && !isCurrent())) return;
-  await clearAccount();
+  const isStale = () => session !== accountVersion || isCurrent?.() === false;
+  if (isStale()) return;
+  await clearAccount(isStale);
 }
 
 // ── Computers ────────────────────────────────────────────────────────────
