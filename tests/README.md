@@ -43,7 +43,8 @@ keeps an HTTP answer back (`gate()` in `support/harness.mjs` makes one), and
 Android, where `close()` does nothing until a socket has opened. The keychain
 stand-in has a `latency` setting for tests in which two writers must overlap, and
 `failing.writes` and `failing.deletes` to make writes and deletions fail as a
-locked or full keychain does.
+locked or full keychain does; `failing.keys` does that for single items, and
+`holdWrite(key)` keeps one write back until the test lets it go.
 `phone.closing = 'stuck'` makes an open socket's close event stay away after
 `close()`, as on a network where the other end never completes the closing.
 
@@ -92,6 +93,8 @@ review of the first stage). F-102, F-103, F-104, F-106 and F-109 are in
 `auth-store.test.mjs` and `approval-taps.test.mjs`. The second review of that
 stage went on counting at 13: F-113 and F-114 are in `transfers-target.test.mjs`,
 and `file-card.test.mjs` has what F-113 means for the card of a file in a chat.
+F-115 and F-118 to F-120 (signing out, and choosing a computer twice at once) are
+in `auth-store.test.mjs` and `approval-taps.test.mjs`.
 
 A "todo" test that fails today shows the problem; the same test passing is the
 check that a fix works.

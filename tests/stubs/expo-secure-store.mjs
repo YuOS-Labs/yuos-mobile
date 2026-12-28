@@ -18,12 +18,32 @@ export async function getItemAsync(key, options) {
   await moment();
   return items.get(slot(key, options))?.value ?? null;
 }
-/** A test sets `writes` (or `deletes`) to make that many of the next writes (or deletions) fail, as a keychain that is locked or full does. */
-export const failing = { writes: 0, deletes: 0 };
+/**
+ * A test sets `writes` (or `deletes`) to make that many of the next writes (or deletions) fail, as a
+ * keychain that is locked or full does. An item whose key is in `keys` can be neither written nor
+ * deleted, whatever the counts say.
+ */
+export const failing = { writes: 0, deletes: 0, keys: new Set() };
+
+/** Keeps the next write of `key` back, as a slow keychain does, until `release()`. */
+let held = null;
+export function holdWrite(key) {
+  let open;
+  const hold = { key, reached: false, passed: new Promise((resolve) => { open = resolve; }) };
+  held = hold;
+  return { get reached() { return hold.reached; }, release: open };
+}
 
 export async function setItemAsync(key, value, options) {
   if (typeof value !== 'string') throw new Error('SecureStore values must be strings');
   await moment();
+  if (held?.key === key) {
+    const hold = held;
+    held = null;
+    hold.reached = true;
+    await hold.passed;
+  }
+  if (failing.keys.has(key)) throw new Error('the keychain refused the write');
   if (failing.writes > 0) {
     failing.writes -= 1;
     throw new Error('the keychain refused the write');
@@ -32,6 +52,7 @@ export async function setItemAsync(key, value, options) {
 }
 export async function deleteItemAsync(key, options) {
   await moment();
+  if (failing.keys.has(key)) throw new Error('the keychain refused the deletion');
   if (failing.deletes > 0) {
     failing.deletes -= 1;
     throw new Error('the keychain refused the deletion');
@@ -41,7 +62,7 @@ export async function deleteItemAsync(key, options) {
 
 // For tests.
 /** Empties the keychain. */
-export function reset() { items.clear(); failing.writes = 0; failing.deletes = 0; }
+export function reset() { items.clear(); failing.writes = 0; failing.deletes = 0; failing.keys.clear(); held = null; }
 /** Every item: { service, key, value, options }. */
 export const all = () => [...items.values()];
 /** The item stored under `key` in any service, or undefined. */

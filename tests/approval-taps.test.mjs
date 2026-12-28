@@ -157,3 +157,32 @@ test('a second tap while the first is still switching ends on the computer of th
   assert.equal(auth().computer.id, 'dev-2');
   assert.ok(pushed.length >= 1 && pushed.every((href) => href === TASKS));
 });
+
+// F-118 (finding 18 of the review of stage M1): the tap that came last is the one that
+// counts. An earlier tap that is still waiting for its computer must not take the user
+// there afterwards.
+/** The user taps a notification of dev-2, whose connection does not come through until `open()`. */
+async function tappedSlowComputer() {
+  cloud.closeRelay();
+  const slow = gate();
+  server.handlers.upgrade = (req) => (req.url.includes('device=dev-2') ? slow.passed : undefined);
+  tap(waiting('dev-2'));
+  await aMoment();
+  return slow.open;
+}
+/** Long enough for a connection that was let through to be made and acted on. */
+const aWhile = () => sleep(600);
+for (const [which, later] of [['of the current computer', () => waiting('dev-1')], ['that does not name a computer', () => waiting()]]) {
+  finding('F-118', `a tap on a notification ${which} is not undone by an earlier tap that was still switching`, async () => {
+    const open = await tappedSlowComputer();
+    tap(later());
+    await until(() => pushed.length > 0);
+    assert.equal(auth().computer.id, 'dev-1');
+    open();
+    await aWhile();
+    assert.equal(auth().computer.id, 'dev-1', 'the earlier tap took the user to its computer after all');
+    assert.deepEqual(pushed, [TASKS], 'the earlier tap opened the page again');
+    assert.deepEqual(alerts, []);
+    assert.equal(keychain.find('yu_selected_computer')?.value, 'dev-1', 'after a restart the app would open the computer of the earlier tap');
+  });
+}

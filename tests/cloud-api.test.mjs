@@ -61,7 +61,14 @@ for (const [what, reply] of [
 // A-Z a-z 0-9 - _ and sends nothing for anything else.
 const key = b64(random(32));
 const secret = b64(random(32));
-const claim = (pairingId) => cloud.claimComputer(account, `yuos://bind?p=${encodeURIComponent(pairingId)}&k=${key}&t=${secret}`);
+/** Signs the user in, then scans a code with that account; `reply` is the server's answer to what the scan sends. */
+async function claim(pairingId, reply = { json: {} }) {
+  answer = () => ({ json: { token: account.token, account_id: account.accountId, email: account.email } });
+  const signedIn = await cloud.signIn(account.email, 'pw');
+  server.log.length = 0;
+  answer = () => reply;
+  return cloud.claimComputer(signedIn, `yuos://bind?p=${encodeURIComponent(pairingId)}&k=${key}&t=${secret}`);
+}
 for (const [what, pairingId] of [
   ['a path', '../devices/dev-9'],
   ['a path and a query', '../devices/dev-9?x='],
@@ -99,8 +106,7 @@ for (const [what, pairingId] of [
 
 for (const pairingId of ['pair-1_AbC09', 'a', '0', '-', '_', '3f2b1c9e-7a44-4c1d-9b0e-5d6f7a8b9c0d', 'Zm9vYmFyYmF6cXV4MDEyMzQ1Njc4OWFi', 'a'.repeat(128)]) {
   test(`a QR code with the pairing id ${JSON.stringify(pairingId.length > 40 ? `${pairingId.slice(0, 8)}… (${pairingId.length} characters)` : pairingId)} is claimed at /v1/pairings/<id>/claim`, async () => {
-    answer = () => ({ json: { id: 'dev-1', name: 'My PC', online: true, pc_public_key: key } });
-    await claim(pairingId);
+    await claim(pairingId, { json: { id: 'dev-1', name: 'My PC', online: true, pc_public_key: key } });
     assert.equal(server.log.length, 1);
     assert.equal(server.log[0].method, 'POST');
     assert.equal(server.log[0].path, `/v1/pairings/${pairingId}/claim`);
