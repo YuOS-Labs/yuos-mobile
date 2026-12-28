@@ -102,6 +102,22 @@ export class File {
     return new Handle(this.uri);
   }
   bytes() { return disk.get(this.uri); }
+  bytesSync() { return disk.get(this.uri); }
+  /** As in expo-file-system 19: into a folder or to a file, and never over a file that is there. */
+  move(destination) {
+    if (!this.exists) throw new Error(`No such file: ${this.uri}`);
+    const target = destination instanceof Directory ? new File(destination, this.name) : destination;
+    if (!target.parentDirectory.exists) throw new Error(`No such directory: ${target.parentDirectory.uri}`);
+    if (target.exists || disk.get(`${target.uri}/`) === null) throw new Error(`Already exists: ${target.uri}`);
+    const bytes = disk.get(this.uri);
+    disk.delete(this.uri);
+    disk.set(target.uri, bytes);
+    this.uri = target.uri;
+  }
+  rename(name) {
+    if (!name || name === '.' || name === '..' || /[\/\\]/.test(name)) throw new Error(`Not a file name: ${name}`);
+    this.move(new File(this.parentDirectory, name));
+  }
 }
 
 export class Paths extends PathUtilities {
