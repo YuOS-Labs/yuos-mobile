@@ -14,8 +14,10 @@ const MINUTE = 60_000;
 const IDLE_MS = 5 * MINUTE;
 /** A computer that stopped answering is noticed within this time. */
 const DEAD_LIMIT_MS = 3 * MINUTE;
-/** An outer bound for "not all the time": one check every ten seconds. */
-const MOST_CHECKS = IDLE_MS / 10_000;
+/** At least two regular checks in five minutes means never longer than this without one. */
+const LONGEST_PAUSE_MS = IDLE_MS / 2;
+/** An outer bound for "not all the time": two checks are never closer together than this. */
+const SHORTEST_PAUSE_MS = 10_000;
 
 const pcKey = random(32);
 const device = { id: 'dev-1', name: 'My PC', online: true, pc_public_key: b64(publicKey(pcKey)) };
@@ -48,10 +50,18 @@ globalThis.WebSocket = class extends globalThis.WebSocket {
 const cloud = await repo('services/cloud.ts');
 after(() => { cloud.closeRelay(); server.close(); });
 
-/** A computer that answers everything, until `dead` is set: then it reads and says nothing. */
+/**
+ * A computer that answers everything, until `dead` is set: then it reads and says nothing.
+ * `times` is when each request arrived, on the app's clock.
+ */
 function answering() {
-  const state = { dead: false };
-  const pc = computer(pcKey, { respond: () => (state.dead ? null : { status: 200, body: 'hello' }) });
+  const state = { dead: false, times: [] };
+  const pc = computer(pcKey, {
+    respond: () => {
+      state.times.push(Date.now());
+      return state.dead ? null : { status: 200, body: 'hello' };
+    },
+  });
   return Object.assign(state, pc);
 }
 
@@ -145,34 +155,48 @@ async function answered() {
   assert.equal(body, 'hello');
 }
 
-finding('F-122', 'an idle connection is checked with GET /api/meta now and then, and stays the same connection', async (t) => {
+finding('F-122', 'an idle connection is checked with GET /api/meta regularly but not constantly, and stays the same connection', async (t) => {
   const { pc, pass } = await connected(t);
+  const start = Date.now();
   await pass(IDLE_MS);
+  const end = Date.now();
 
   const checks = pc.seen.requests.map(({ method, path }) => `${method} ${path}`);
   assert.ok(checks.length >= 2, `an idle connection was checked ${checks.length} times in 5 minutes, expected at least 2`);
-  assert.ok(checks.length <= MOST_CHECKS, `an idle connection was checked ${checks.length} times in 5 minutes, expected at most ${MOST_CHECKS}`);
   assert.deepEqual([...new Set(checks)], ['GET /api/meta']);
+
+  // The checks go on for as long as the connection is idle, and do not come in bursts.
+  const at = pc.times.map((time) => time - start);
+  const when = `checks after ${at.map((ms) => `${ms / 1000} s`).join(', ')}`;
+  const pauses = [...at, end - start].map((ms, i) => ms - (at[i - 1] ?? 0));
+  assert.ok(Math.max(...pauses) <= LONGEST_PAUSE_MS, `an idle connection went unchecked for ${Math.max(...pauses) / 1000} s: ${when}`);
+  const between = pauses.slice(1, -1);
+  assert.ok(Math.min(...between) >= SHORTEST_PAUSE_MS, `two checks came only ${Math.min(...between) / 1000} s apart: ${when}`);
 
   await answered();
   assert.equal(pc.seen.handshakes, 1, 'the connection was replaced although the computer answers');
 });
 
-finding('F-122', 'an idle connection to a computer that stopped answering is closed within 3 minutes, and the next request reconnects', async (t) => {
-  const { pc, pass } = await connected(t);
-  await answered();
-  const [phoneEnd] = phoneEnds;
-  const [computerEnd] = computerEnds;
-  const closed = () => [phoneEnd, computerEnd].every(({ socket }) => socket.readyState === socket.CLOSED);
+// The second one is only noticed by an app that still checks after a long healthy time.
+for (const [name, healthyFor] of [['at once', 0], ['after 5 idle minutes', IDLE_MS]]) {
+  finding('F-122', `an idle connection to a computer that stops answering ${name} is closed within 3 minutes, and the next request reconnects`, async (t) => {
+    const { pc, pass } = await connected(t);
+    await answered();
+    const [phoneEnd] = phoneEnds;
+    const [computerEnd] = computerEnds;
+    const closed = () => [phoneEnd, computerEnd].every(({ socket }) => socket.readyState === socket.CLOSED);
 
-  pc.dead = true;
-  await pass(DEAD_LIMIT_MS, closed);
-  assert.ok(closed(), 'the connection is still open 3 minutes after the computer stopped answering');
+    await pass(healthyFor);
+    assert.equal(pc.seen.handshakes, 1, 'the connection was replaced although the computer answers');
+    pc.dead = true;
+    await pass(DEAD_LIMIT_MS, closed);
+    assert.ok(closed(), 'the connection is still open 3 minutes after the computer stopped answering');
 
-  pc.dead = false;
-  await answered();
-  assert.ok(pc.seen.handshakes >= 2, 'the request did not use a new connection');
-});
+    pc.dead = false;
+    await answered();
+    assert.ok(pc.seen.handshakes >= 2, 'the request did not use a new connection');
+  });
+}
 
 test('an idle connection to a computer that answers is still usable after 5 minutes', async (t) => {
   const { pc, pass } = await connected(t);
