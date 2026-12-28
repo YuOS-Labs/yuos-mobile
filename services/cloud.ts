@@ -293,7 +293,9 @@ export async function claimComputer(account: CloudAccount, uri: string): Promise
   const pairingId = query?.get('p');
   const pcPublicKey = query?.get('k');
   const secret = query?.get('t');
-  if (!pairingId || !pcPublicKey || !secret) throw new Error('This is not a Yu computer code.');
+  if (!pairingId || !/^[A-Za-z0-9_-]{1,128}$/.test(pairingId) || !pcPublicKey || !secret) {
+    throw new Error('This is not a Yu computer code.');
+  }
   const encoder = new TextEncoder();
   const message = encoder.encode(`yuos pairing claim v1\0${pairingId}${account.accountId}`);
   const proof = hmac(sha256, sha256(unb64(secret)), message);

@@ -62,7 +62,7 @@ export function streamAgent(
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  return withAuth(`/api/external-agents/sessions/${session}/events`, {}, onEvent, signal);
+  return withAuth(`/api/external-agents/sessions/${encodeURIComponent(session)}/events`, {}, onEvent, signal);
 }
 
 async function withAuth(

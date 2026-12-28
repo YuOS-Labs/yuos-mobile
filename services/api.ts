@@ -342,15 +342,15 @@ export function promptAgent(
   text: string,
   attachments: Array<{ name: string; media_type: string; data: string }>,
 ) {
-  return post(`/api/external-agents/sessions/${session}/prompt`, { text, attachments });
+  return post(`/api/external-agents/sessions/${encodeURIComponent(session)}/prompt`, { text, attachments });
 }
 
 export function cancelAgent(session: string) {
-  return post(`/api/external-agents/sessions/${session}/cancel`);
+  return post(`/api/external-agents/sessions/${encodeURIComponent(session)}/cancel`);
 }
 
 export function declineAgent({ session, id }: AgentPermission) {
-  return post(`/api/external-agents/sessions/${session}/decline`, { request_id: id });
+  return post(`/api/external-agents/sessions/${encodeURIComponent(session)}/decline`, { request_id: id });
 }
 
 export function challengeAgent({ session, id }: AgentPermission, phone: string) {
@@ -532,7 +532,7 @@ const appViews = new Map<string, string>();
 
 async function openApp(appId: string): Promise<string> {
   const resp = await post<{ status: string; view_id?: string; error?: string }>(
-    `/api/apps/${appId}/open`,
+    `/api/apps/${encodeURIComponent(appId)}/open`,
   );
   if (resp.status !== 'ready' || !resp.view_id) {
     throw new Error(
@@ -549,7 +549,7 @@ async function openApp(appId: string): Promise<string> {
 export async function appCall<T>(appId: string, tool: string, args: Record<string, unknown> = {}): Promise<T> {
   const call = async (viewId: string) => {
     const resp = await post<{ result: { content?: Array<{ type: string; text?: string }>; isError?: boolean } }>(
-      `/api/apps/${appId}/call`,
+      `/api/apps/${encodeURIComponent(appId)}/call`,
       { view_id: viewId, tool, arguments: args },
     );
     const text = resp.result?.content?.find((c) => c.type === 'text')?.text ?? '';
