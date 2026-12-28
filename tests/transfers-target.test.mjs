@@ -88,8 +88,17 @@ function fileServer(files) {
 const PATH = '/home/user/report.txt';
 const FIRST = 'first computer: 0123456789 abcdefghij';
 const SECOND = 'SECOND COMPUTER, ANOTHER FILE OF ANOTHER LENGTH ALTOGETHER';
-const first = fileServer({ [PATH]: FIRST });
-const second = fileServer({ [PATH]: SECOND, '/home/user/other.txt': 'a file of the second computer' });
+// A file that looks the same from outside on both computers: same path, name, size and
+// date. Only the content says whose it is.
+const ALIKE = '/home/user/alike.txt';
+const ALIKE_FIRST = 'the first computer wrote this one';
+const ALIKE_SECOND = 'THE OTHER COMPUTER WROTE THIS ONE';
+// Two files of the first computer, of one size and date, whose paths the short hash the
+// cache folders were once named by cannot tell apart.
+const TWINS = ['/home/user/shwpsxx.txt', '/home/user/vihay.txt'];
+const TWIN_FILES = ['one of the twins', 'the other twin..'];
+const first = fileServer({ [PATH]: FIRST, [ALIKE]: ALIKE_FIRST, [TWINS[0]]: TWIN_FILES[0], [TWINS[1]]: TWIN_FILES[1] });
+const second = fileServer({ [PATH]: SECOND, [ALIKE]: ALIKE_SECOND, '/home/user/other.txt': 'a file of the second computer' });
 const keys = { 'dev-1': random(32), 'dev-2': random(32), 'dev-3': random(32) };
 const computers = {
   'dev-1': computer(keys['dev-1'], { respond: (request) => first.answer(request.method, request.path) }),
@@ -499,4 +508,165 @@ test('after switching, transfers work with the computer the user switched to', a
   assert.equal(state('/home/user/other.txt').done, true, JSON.stringify(toasts));
   assert.deepEqual(downloaded(), ['a file of the second computer']);
   assert.deepEqual(first.transfers(), []);
+});
+
+// F-113 (finding 13 of the review of stage M1): what a download keeps on the phone belongs
+// to one computer. A file of another computer with the same path, size and date is another
+// file, however alike the two look from outside.
+assert.equal(ALIKE_FIRST.length, ALIKE_SECOND.length);
+assert.equal(TWIN_FILES[0].length, TWIN_FILES[1].length);
+/** The content of the file that was offered for sharing last. */
+const offered = (entry = shared.at(-1)) => text(disk.get(entry.content.url));
+const startedOver = (log) => log.some((line) => line.includes('/api/transfers/file?') && /[?&]offset=0(&|$)/.test(line));
+const isThirdPiece = (method, url) => url.pathname === '/api/transfers/file' && url.searchParams.get('offset') === '20';
+const lanFirstOnly = () => { api.setCloudComputer(null); api.setPairing(lanFirst.pairing); };
+const others = [
+  ['another computer of the account', () => api.setCloudComputer('dev-1'), () => api.setCloudComputer('dev-2')],
+  ['a computer on the local network', () => api.setCloudComputer('dev-1'), () => { api.setPairing(lanSecond.pairing); api.setCloudComputer(null); }],
+  ['another computer on the local network', lanFirstOnly, () => api.setPairing(lanSecond.pairing)],
+];
+for (const [where, useFirst, useSecond] of others) {
+  finding('F-113', `a file that was fetched from one computer is not handed out as the file of ${where}`, async () => {
+    useFirst();
+    await download(ALIKE);
+    assert.equal(state(ALIKE).done, true, JSON.stringify(toasts));
+    assert.equal(offered(), ALIKE_FIRST);
+    useSecond();
+    await download(ALIKE);
+    assert.equal(state(ALIKE).done, true, JSON.stringify(toasts));
+    assert.equal(shared.length, 2);
+    assert.equal(offered(), ALIKE_SECOND, 'the user asked the second computer for its file and was given the first computer\'s');
+    assert.equal(offered(shared[0]), ALIKE_FIRST, 'the copy of the first computer\'s file was written over');
+  });
+
+  finding('F-113', `a download that stopped half way is not continued with the file of ${where}`, async () => {
+    useFirst();
+    const held = first.holdNext(isThirdPiece);
+    const running = download(ALIKE);
+    await until(() => held.reached);
+    useSecond();
+    held.release();
+    assert.equal((await settled(running, 5000))[0], 'resolved', 'the download neither finished nor failed');
+    assert.equal(state(ALIKE).error, true);
+    toasts.length = 0;
+    await download(ALIKE);
+    assert.equal(state(ALIKE).done, true, JSON.stringify(toasts));
+    assert.equal(offered(), ALIKE_SECOND, 'the file is not the second computer\'s from end to end');
+    // Back on the first computer its own half is still there, and is what gets finished.
+    useFirst();
+    first.log.length = 0;
+    await download(ALIKE);
+    assert.equal(state(ALIKE).done, true, JSON.stringify(toasts));
+    assert.equal(offered(), ALIKE_FIRST);
+    assert.ok(!startedOver(first.log), 'the half that was already here was fetched again');
+  });
+
+  finding('F-113', `a file can be fetched from ${where} while the download from the computer the user left is still stopping`, async () => {
+    useFirst();
+    const held = first.holdNext(isThirdPiece);
+    const old = download(ALIKE);
+    await until(() => held.reached);
+    useSecond();
+    await download(ALIKE);
+    assert.equal(state(ALIKE).done, true, `asking the second computer for the file did nothing: ${JSON.stringify(toasts)}`);
+    assert.equal(shared.length, 1);
+    assert.equal(offered(), ALIKE_SECOND);
+    held.release();
+    assert.equal((await settled(old, 5000))[0], 'resolved', 'the download from the first computer neither finished nor failed');
+    assert.equal(state(ALIKE).done, true, 'the download the user left behind changed what is shown for the new one');
+    assert.equal(shared.length, 1, 'the download the user left behind offered a file for sharing');
+  });
+}
+
+test('asking twice for a file that is on its way from the selected computer starts one download', async () => {
+  const held = first.holdNext(isThirdPiece);
+  const running = download(ALIKE);
+  await until(() => held.reached);
+  const sent = first.transfers().length;
+  await download(ALIKE);
+  assert.equal(first.transfers().length, sent);
+  held.release();
+  await running;
+  assert.equal(state(ALIKE).done, true, JSON.stringify(toasts));
+  assert.equal(shared.length, 1);
+  assert.equal(offered(), ALIKE_FIRST);
+});
+
+finding('F-113', 'two files that a short hash of path, size and date cannot tell apart are kept apart', async () => {
+  await download(TWINS[0]);
+  await download(TWINS[1]);
+  assert.equal(state(TWINS[1]).done, true, JSON.stringify(toasts));
+  assert.equal(shared.length, 2);
+  assert.equal(offered(shared[0]), TWIN_FILES[0]);
+  assert.equal(offered(), TWIN_FILES[1], 'the second file was taken to be the first, which was already here');
+});
+
+// F-114 (finding 14 of the review of stage M1): an answer that was on its way when the user
+// switched still comes from the computer the user left. It must not end the transfer as if
+// nothing had happened: the file would be offered for sharing, or its path on that computer
+// handed to a chat with another.
+const lastPieceOf = (content) => String(Math.floor((content.length - 1) / PIECE) * PIECE);
+const isLastPiece = (method, url) => url.pathname === '/api/transfers/file' && url.searchParams.get('offset') === lastPieceOf(FIRST);
+const leaving = [
+  ...switches.map(([where, switchOver, other]) => [`switched to ${where}`, switchOver, other, SWITCHED]),
+  ['disconnected', () => api.setCloudComputer(null), second, DISCONNECTED],
+];
+for (const [what, leave, other, message] of leaving) {
+  finding('F-114', `a download is not finished by a last piece that arrives after the user ${what}`, async () => {
+    const held = first.holdNext(isLastPiece);
+    const running = download();
+    await until(() => held.reached);
+    leave();
+    held.release();
+    assert.equal((await settled(running, 5000))[0], 'resolved', 'the download neither finished nor failed');
+    assert.deepEqual(shared, [], 'the file was offered for sharing');
+    assert.equal(state().error, true, 'the download is shown as finished');
+    assert.deepEqual(toasts.map((toast) => toast.message), [message]);
+    assertStopped(other, 'the download');
+  });
+
+  finding('F-114', `a copy that is already here is not handed out when the computer's answer arrives after the user ${what}`, async () => {
+    await download();
+    assert.equal(shared.length, 1, JSON.stringify(toasts));
+    const held = first.holdNext((method, url) => url.pathname === '/api/transfers/file/stat');
+    const running = download();
+    await until(() => held.reached);
+    leave();
+    held.release();
+    assert.equal((await settled(running, 5000))[0], 'resolved', 'the download neither finished nor failed');
+    assert.equal(shared.length, 1, 'the file was offered for sharing');
+    assert.equal(state().error, true, 'the download is shown as finished');
+    assert.deepEqual(toasts.map((toast) => toast.message), [message]);
+    assertStopped(other, 'the download');
+  });
+
+  finding('F-114', `an upload is not reported as done by a last answer that arrives after the user ${what}`, async () => {
+    const uri = localFile(first);
+    const size = first.state.upload.size;
+    other.state.upload = { size, offset: 0 };
+    const held = first.holdNext((method, url) => method === 'PUT' && Number(url.searchParams.get('offset')) + PIECE >= size);
+    const running = upload(uri);
+    running.catch(() => {});
+    await until(() => held.reached);
+    leave();
+    held.release();
+    const [outcome, error] = await settled(running, 5000);
+    assert.equal(outcome, 'rejected', `the upload ended with a path on the computer the user left: ${JSON.stringify(error)}`);
+    assert.equal(error.message, message);
+    assertStopped(other, 'the upload');
+  });
+}
+
+finding('F-114', 'a download from a computer on the local network is not finished by a last piece that arrives after the user paired with another', async () => {
+  lanFirstOnly();
+  const held = first.holdNext(isLastPiece);
+  const running = download();
+  await until(() => held.reached);
+  api.setPairing(lanSecond.pairing);
+  held.release();
+  assert.equal((await settled(running, 5000))[0], 'resolved', 'the download neither finished nor failed');
+  assert.deepEqual(shared, [], 'the file was offered for sharing');
+  assert.equal(state().error, true, 'the download is shown as finished');
+  assert.deepEqual(toasts.map((toast) => toast.message), [SWITCHED]);
+  assertStopped(second, 'the download');
 });

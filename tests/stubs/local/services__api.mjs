@@ -11,4 +11,4 @@ export async function request(path, init = {}) { return answer(path, init); }
 export async function requestBytes(path, init = {}) { return answer(path, init); }
 /** As in services/api.ts. The stand-in has one computer, and it is never switched. */
 export class ComputerChangedError extends Error {}
-export const requestsForCurrentComputer = () => ({ request, requestBytes });
+export const requestsForCurrentComputer = () => ({ request, requestBytes, computer: 'lan:http://computer.test' });
