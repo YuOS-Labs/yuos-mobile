@@ -3,7 +3,7 @@
 // A message names a file by its path, and the same path is another file on another
 // computer. `components/chat/FileCard.tsx` shows a ring while the file is on its way and
 // does not take taps then, and shows a tick once it is here. What it shows comes from
-// `useDownload(path)` of `services/transfers.ts`: the download of that path from the
+// `useDownload(path)` of `hooks/useDownload.ts`: the download of that path from the
 // computer that is selected now. A download from the computer the user left must not keep
 // the card of another computer busy, or tick it.
 import test, { after, beforeEach } from 'node:test';
@@ -66,6 +66,8 @@ beforeEach(async () => {
     cloud: await load('services/cloud.ts'),
     api: await load('services/api.ts'),
     transfers: await load('services/transfers.ts'),
+    // Before the fix there is no such hook; the tests then fail where they mount it.
+    hook: await load('hooks/useDownload.ts').catch(() => ({})),
   };
   await auth().restoreToken();
   await auth().signIn('user@example.test', 'pw');
@@ -84,7 +86,7 @@ after(() => {
 const PATH = '/home/user/report.txt';
 /** What the card of `path` shows: the hook's value, kept up to date as a mounted card is. */
 function card(path = PATH) {
-  const view = mount(app.transfers.useDownload, path);
+  const view = mount(app.hook.useDownload, path);
   views.push(view);
   return view;
 }
