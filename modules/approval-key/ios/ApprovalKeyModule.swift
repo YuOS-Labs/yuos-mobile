@@ -58,12 +58,22 @@ public final class ApprovalKeyModule: Module {
           kSecUseAuthenticationContext as String: context,
         ]
         var item: CFTypeRef?
-        // The user is authenticated, so a key that still refuses is gone or
-        // belongs to an earlier Face ID or Touch ID enrollment.
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let item,
-              let signature = SecKeyCreateSignature(
-                item as! SecKey, .ecdsaSignatureMessageX962SHA256, message as CFData, nil) as Data? else {
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        // KEY_INVALID turns approvals off, so report it only when the key is
+        // known to be missing. Other failures may be temporary.
+        if status == errSecItemNotFound {
           promise.reject("KEY_INVALID", "This phone's approval key no longer works")
+          return
+        }
+        // Swift can't conditionally cast to a Core Foundation type, so check
+        // the type ID before the forced cast.
+        guard status == errSecSuccess, let item, CFGetTypeID(item) == SecKeyGetTypeID() else {
+          promise.reject("AUTH_FAILED", "Could not read this phone's approval key")
+          return
+        }
+        guard let signature = SecKeyCreateSignature(
+          item as! SecKey, .ecdsaSignatureMessageX962SHA256, message as CFData, nil) as Data? else {
+          promise.reject("AUTH_FAILED", "Could not sign with this phone's approval key")
           return
         }
         promise.resolve(signature.base64URL)
