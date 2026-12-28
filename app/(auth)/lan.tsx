@@ -8,28 +8,14 @@ import { Button } from '../../components/ui/button';
 import { useShake } from '../../components/ui/motion';
 import { FormError, SecretField, UnderlineField } from '../../components/ui/UnderlineField';
 import { notify } from '../../hooks/usePressAnimation';
+import { parsePairingScan } from '../../lib/pairingScan';
 import { parsePairingAddress } from '../../services/api';
 import { useAuthStore } from '../../stores/authStore';
 
 const WEB = Platform.OS === 'web';
 const MONO = { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 13 };
 
-/** Accepts `{"url": "...", "code": "..."}` or `yuos://pair?url=...&code=...`. */
-function parsePairingPayload(data: string): { url: string; code: string } | null {
-  try {
-    const json = JSON.parse(data);
-    if (json?.url && json?.code) return { url: json.url, code: json.code };
-  } catch {
-    const query = data.split('?')[1];
-    if (query) {
-      const params = new URLSearchParams(query);
-      const url = params.get('url');
-      const code = params.get('code');
-      if (url && code) return { url, code };
-    }
-  }
-  return null;
-}
+type Target = ReturnType<typeof parsePairingAddress> & { secret: string };
 
 /** Direct connection to `yu agent serve` on the same network. */
 export default function LanPairingScreen() {
@@ -39,25 +25,26 @@ export default function LanPairingScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [scanning, setScanning] = useState(false);
-  const [pending, setPending] = useState<{ baseUrl: string; secret: string } | null>(null);
+  const [pending, setPending] = useState<Target | null>(null);
   const submitting = useRef(false);
   const [permission, requestPermission] = useCameraPermissions();
   const { style: shaking, shake } = useShake();
   const codeRef = useRef<TextInput>(null);
   const ready = !!address.trim() && !!code.trim();
 
-  const connect = async (url = address, secret = code, confirmed = false) => {
+  const connect = async (confirmed?: Target) => {
     if (submitting.current) return;
     submitting.current = true;
     setError('');
     try {
-      const { baseUrl, requiresConfirmation } = parsePairingAddress(url);
+      const target = confirmed ?? { ...parsePairingAddress(address), secret: code.trim() };
+      const { baseUrl, requiresConfirmation, secret } = target;
       if (requiresConfirmation && !confirmed) {
-        setPending({ baseUrl, secret });
+        setPending(target);
         return;
       }
       setBusy(true);
-      await pair(baseUrl, secret.trim(), confirmed ? { allowInsecureHttp: true } : undefined);
+      await pair(baseUrl, secret, requiresConfirmation ? { allowInsecureHttp: true } : undefined);
       notify.success();
     } catch (e) {
       shake();
@@ -74,30 +61,30 @@ export default function LanPairingScreen() {
   };
 
   const onScan = (data: string) => {
-    const payload = parsePairingPayload(data);
-    if (!payload || typeof payload.url !== 'string' || typeof payload.code !== 'string') return false;
-    setAddress(payload.url);
-    setCode(payload.code);
-    connect(payload.url, payload.code);
+    const scan = parsePairingScan(data);
+    if (scan?.kind !== 'lan') return false;
+    setPending({ ...parsePairingAddress(scan.url), secret: scan.code });
     return true;
   };
 
   // Let the scanner finish dismissing before replacing the form.
   if (pending && !scanning) {
     return (
-      <FormPage title="Unencrypted connection" busy={false}>
+      <FormPage title={pending.requiresConfirmation ? 'Unencrypted connection' : 'Connect to computer?'} busy={false}>
         <Text selectable style={MONO} className="pt-4 text-ink-primary dark:text-dark-ink-primary">
           {pending.baseUrl}
         </Text>
-        <Text className="pt-3 text-[15px] leading-[21px] text-ink-primary dark:text-dark-ink-primary">
-          This connection is not encrypted. Anyone on the network may be able to read your pairing code.
-        </Text>
+        {pending.requiresConfirmation && (
+          <Text className="pt-3 text-[15px] leading-[21px] text-ink-primary dark:text-dark-ink-primary">
+            This connection is not encrypted. Anyone on the network may be able to read your pairing code.
+          </Text>
+        )}
         <Button variant="secondary" className="mt-7 h-[52px]" onPress={() => setPending(null)}>
           Cancel
         </Button>
         <Button className="mt-3 h-[52px]" onPress={() => {
           setPending(null);
-          void connect(pending.baseUrl, pending.secret, true);
+          void connect(pending);
         }}>
           Connect
         </Button>
