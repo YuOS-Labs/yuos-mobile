@@ -350,7 +350,7 @@ class RelayAttempt {
   }
 
   async connect(): Promise<RelayConnection> {
-    if (this.lan && !this.lan.closed) return this.lan;
+    if (this.lan && !this.lan.disconnected) return this.lan;
     let relay: RelayConnection;
     try {
       relay = await this.ready;
@@ -490,8 +490,8 @@ async function connectLan(deviceId: string, addresses: string[], attempt: RelayA
 
 function relayFor(deviceId: string): RelayAttempt {
   let attempt = connections.get(deviceId);
-  if (attempt?.lan && !attempt.lan.closed) return attempt;
-  if (!attempt || (attempt.established && attempt.socket?.closed)) {
+  if (attempt?.lan && !attempt.lan.disconnected) return attempt;
+  if (!attempt || (attempt.established && attempt.socket?.disconnected)) {
     if (attempt) closeRelay(deviceId);
     attempt = new RelayAttempt(deviceId);
     connections.set(deviceId, attempt);
