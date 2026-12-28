@@ -27,15 +27,15 @@ export function labelForTimeoutMs(ms: number): string {
 }
 
 /**
- * Decide whether the app should require biometric auth right now.
+ * Decide whether the app should require device authentication right now.
  *
  * @param input.enabled            User has enabled biometric lock.
  * @param input.timeoutMs          User-selected timeout in ms.
- * @param input.lastBackgroundedAt Timestamp (ms) the app last entered background;
- *                                 null means "never seen" (e.g. first launch).
- * @param input.now                Current time in ms.
- * @param input.isColdStart        True if this is the first decision of the
- *                                 process (vs a runtime AppState transition).
+ * @param input.lastBackgroundedAt Wall time (ms) when the app entered background,
+ *                                 or null if there is no record.
+ * @param input.now                Current wall time in ms.
+ * @param input.isColdStart        A new process always requires auth if enabled.
+ * @param input.monotonicElapsedMs Time away measured in this process, if available.
  */
 export function shouldRequireAuth(input: {
   enabled: boolean;
@@ -43,27 +43,22 @@ export function shouldRequireAuth(input: {
   lastBackgroundedAt: number | null;
   now: number;
   isColdStart: boolean;
+  monotonicElapsedMs?: number;
 }): boolean {
   const { enabled, timeoutMs, lastBackgroundedAt, now, isColdStart } = input;
 
   if (!enabled) return false;
+  // A new process cannot verify elapsed time against a user-settable clock.
+  if (isColdStart) return true;
+  if (lastBackgroundedAt === null) return false;
+  if (now < lastBackgroundedAt) return true;
 
-  if (lastBackgroundedAt === null) {
-    // Cold start: fail closed. A stolen device shouldn't bypass by simply
-    // force-killing the app before the first background timestamp lands.
-    if (isColdStart) return true;
-    // Runtime with no timestamp means "the app has never been backgrounded
-    // in this session" — typically a transient AppState flicker (Control
-    // Center, the Face ID system overlay itself, banners). Do NOT lock;
-    // we have no evidence the user actually left the app.
-    return false;
-  }
-
-  const elapsed = Math.max(0, now - lastBackgroundedAt);
+  // Wall time can be set back, and the monotonic clock can pause during sleep.
+  const elapsed = Math.max(now - lastBackgroundedAt, input.monotonicElapsedMs ?? 0);
 
   // Runtime AppState transition: enforce a small minimum to avoid prompting
   // on transient flicker (Control Center, banners) when timeout is 0.
-  if (!isColdStart && elapsed < MIN_BACKGROUND_FOR_AUTH_MS) return false;
+  if (elapsed < MIN_BACKGROUND_FOR_AUTH_MS) return false;
 
   return elapsed >= timeoutMs;
 }
