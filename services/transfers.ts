@@ -6,6 +6,8 @@
 import { Share } from 'react-native';
 import { create } from 'zustand';
 import { Directory, File, Paths } from 'expo-file-system';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { ComputerChangedError, requestsForCurrentComputer } from './api';
 import { useToastStore } from '../stores/toastStore';
 
@@ -90,18 +92,18 @@ export async function uploadFile(
   }
 }
 
-function hash(text: string): string {
-  let value = 5381;
-  for (let i = 0; i < text.length; i++) value = ((value * 33) ^ text.charCodeAt(i)) >>> 0;
-  return value.toString(16);
-}
-
 /** Fetches a computer file into the cache, continuing a partial copy; resolves with its local URI. */
-async function downloadFile(path: string, onProgress: (fraction: number) => void): Promise<string> {
-  const { request, requestBytes } = requestsForCurrentComputer();
+async function downloadFile(
+  path: string,
+  { computer, request, requestBytes }: ReturnType<typeof requestsForCurrentComputer>,
+  isCurrent: () => boolean,
+  onProgress: (fraction: number) => void,
+): Promise<string | undefined> {
   const query = `path=${encodeURIComponent(path)}`;
   const stat = await retry(() => request<FileStat>(`/api/transfers/file/stat?${query}`));
-  const dir = new Directory(Paths.cache, 'transfers', hash(`${path}|${stat.size}|${stat.modified}`));
+  if (!isCurrent()) return;
+  const key = JSON.stringify([computer, path, stat.size, stat.modified ?? null]);
+  const dir = new Directory(Paths.cache, 'transfers', bytesToHex(sha256(utf8ToBytes(key))));
   dir.create({ idempotent: true, intermediates: true });
   // Keep the computer's file name from directing writes outside this transfer folder.
   const name = stat.name.split(/[\\/]/).pop();
@@ -113,6 +115,7 @@ async function downloadFile(path: string, onProgress: (fraction: number) => void
     while (offset < stat.size) {
       onProgress(offset / stat.size);
       const bytes = await retry(() => requestBytes(`/api/transfers/file?${query}&offset=${offset}&length=${CHUNK}`));
+      if (!isCurrent()) return;
       if (!bytes.length) throw new Error('The file changed on your computer.');
       handle.offset = offset;
       handle.writeBytes(bytes);
@@ -126,6 +129,7 @@ async function downloadFile(path: string, onProgress: (fraction: number) => void
 
 interface Download {
   progress: number;
+  computer?: string;
   done?: boolean;
   error?: boolean;
 }
@@ -139,15 +143,24 @@ interface TransferState {
 export const useTransferStore = create<TransferState>((set, get) => ({
   downloads: {},
   open: async (path) => {
-    const current = get().downloads[path];
-    if (current && !current.done && !current.error) return;
-    const update = (download: Download) => set((s) => ({ downloads: { ...s.downloads, [path]: download } }));
-    update({ progress: 0 });
+    // A replacement may itself be replaced, even by a download from the original computer.
+    let current = get().downloads[path];
+    const isCurrent = () => get().downloads[path] === current;
+    const update = (download: Download) => {
+      current = download;
+      set((s) => ({ downloads: { ...s.downloads, [path]: download } }));
+    };
     try {
-      const uri = await downloadFile(path, (progress) => update({ progress }));
+      const target = requestsForCurrentComputer();
+      if (current?.computer === target.computer && !current.done && !current.error) return;
+      const onProgress = (progress: number) => update({ progress, computer: target.computer });
+      onProgress(0);
+      const uri = await downloadFile(path, target, isCurrent, onProgress);
+      if (uri === undefined || !isCurrent()) return;
       update({ progress: 1, done: true });
-      await Share.share({ url: uri });
+      if (isCurrent()) await Share.share({ url: uri });
     } catch (err) {
+      if (!isCurrent()) return;
       update({ progress: 0, error: true });
       useToastStore.getState().show(err instanceof Error ? err.message : String(err), 'error');
     }
