@@ -147,9 +147,16 @@ export function requestsForCurrentComputer() {
     }
   }
 
+  // Even the last response can arrive after the user has switched computers.
+  function checkedResult<T>(result: T): T {
+    checkComputer();
+    return result;
+  }
+
   return {
-    request: <T>(path: string, init?: RequestInit) => request<T>(path, init, checkComputer),
-    requestBytes: (path: string, init?: BytesInit) => requestBytes(path, init, checkComputer),
+    computer: id ? `cloud:${id}` : `lan:${baseUrl}`,
+    request: <T>(path: string, init?: RequestInit) => request<T>(path, init, checkComputer).then(checkedResult),
+    requestBytes: (path: string, init?: BytesInit) => requestBytes(path, init, checkComputer).then(checkedResult),
   };
 }
 
