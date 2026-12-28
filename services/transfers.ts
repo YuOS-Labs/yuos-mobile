@@ -3,7 +3,7 @@
  * the same channel as every other request (Wi-Fi, local network or relay).
  * An interrupted transfer continues from the last byte the other side has.
  */
-import { Share } from 'react-native';
+import { Alert, Share } from 'react-native';
 import { create } from 'zustand';
 import { Directory, File, Paths } from 'expo-file-system';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -11,7 +11,8 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { ComputerChangedError, requestsForCurrentComputer } from './api';
 import { useToastStore } from '../stores/toastStore';
 
-const CHUNK = 1024 * 1024;
+const MIB = 1024 * 1024;
+const CHUNK = MIB;
 const ATTEMPTS = 8;
 
 interface UploadStatus {
@@ -27,10 +28,29 @@ interface FileStat {
 }
 
 /** Errors worth retrying: no answer, a stale offset, or a server failure. */
-function transient(err: unknown): boolean {
+function transientUpload(err: unknown): boolean {
   if (err instanceof ComputerChangedError) return false;
   const status = (err as { status?: number }).status;
   return status === undefined || status === 409 || status >= 500;
+}
+
+function transientDownload(err: unknown): boolean {
+  if (!(err instanceof Error) || err instanceof ComputerChangedError || err instanceof SyntaxError || err.name === 'AbortError') return false;
+  const { status, relayCode } = err as Error & { status?: number; relayCode?: string };
+  if (status !== undefined) return [408, 500, 502, 503, 504].includes(status);
+  if (relayCode !== undefined) return ['network', 'request_timeout', 'device_offline'].includes(relayCode);
+  // Fetch and untyped connection errors have no HTTP status.
+  return /^(network request (failed|timed out)|failed to fetch|fetch failed)\.?$/i.test(err.message)
+    || /\bconnection\b.*\b(lost|reset|timed out)\b/i.test(err.message);
+}
+
+function confirmDownload(size: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    Alert.alert('Download large file?', `This file is ${(size / MIB).toFixed(1)} MiB.`, [
+      { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+      { text: 'Download', onPress: () => resolve(true) },
+    ], { cancelable: true, onDismiss: () => resolve(false) });
+  });
 }
 
 function wait(attempt: number): Promise<void> {
@@ -41,7 +61,7 @@ function abortError(): Error {
   return Object.assign(new Error('Aborted'), { name: 'AbortError' });
 }
 
-async function retry<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+async function retry<T>(run: () => Promise<T>, transient: (err: unknown) => boolean, signal?: AbortSignal): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     if (signal?.aborted) throw abortError();
     try {
@@ -65,7 +85,7 @@ export async function uploadFile(
   const size = file.size;
   const { id } = await retry(
     () => request<{ id: string }>('/api/transfers/uploads', { method: 'POST', body: JSON.stringify({ name, size }) }),
-    signal,
+    transientUpload, signal,
   );
   const handle = file.open();
   try {
@@ -81,9 +101,9 @@ export async function uploadFile(
         status = JSON.parse(new TextDecoder().decode(reply));
         failures = 0;
       } catch (err) {
-        if (!transient(err) || ++failures >= ATTEMPTS) throw err;
+        if (!transientUpload(err) || ++failures >= ATTEMPTS) throw err;
         await wait(failures);
-        status = await retry(() => request<UploadStatus>(`/api/transfers/uploads/${id}`), signal);
+        status = await retry(() => request<UploadStatus>(`/api/transfers/uploads/${id}`), transientUpload, signal);
       }
     }
     return status.path;
@@ -100,21 +120,24 @@ async function downloadFile(
   onProgress: (fraction: number) => void,
 ): Promise<string | undefined> {
   const query = `path=${encodeURIComponent(path)}`;
-  const stat = await retry(() => request<FileStat>(`/api/transfers/file/stat?${query}`));
+  const stat = await retry(() => request<FileStat>(`/api/transfers/file/stat?${query}`), transientDownload);
   if (!isCurrent()) return;
   const key = JSON.stringify([computer, path, stat.size, stat.modified ?? null]);
   const dir = new Directory(Paths.cache, 'transfers', bytesToHex(sha256(utf8ToBytes(key))));
-  dir.create({ idempotent: true, intermediates: true });
   // Keep the computer's file name from directing writes outside this transfer folder.
   const name = stat.name.split(/[\\/]/).pop();
   const file = new File(dir, !name || name === '.' || name === '..' ? 'download' : name);
+  if (stat.size > 100 * MIB && (!file.exists || file.size < stat.size)) {
+    if (!(await confirmDownload(stat.size)) || !isCurrent()) return;
+  }
+  dir.create({ idempotent: true, intermediates: true });
   if (!file.exists) file.create();
   const handle = file.open();
   try {
     let offset = handle.size ?? 0;
     while (offset < stat.size) {
       onProgress(offset / stat.size);
-      const bytes = await retry(() => requestBytes(`/api/transfers/file?${query}&offset=${offset}&length=${CHUNK}`));
+      const bytes = await retry(() => requestBytes(`/api/transfers/file?${query}&offset=${offset}&length=${CHUNK}`), transientDownload);
       if (!isCurrent()) return;
       if (!bytes.length) throw new Error('The file changed on your computer.');
       handle.offset = offset;
@@ -156,7 +179,13 @@ export const useTransferStore = create<TransferState>((set, get) => ({
       const onProgress = (progress: number) => update({ progress, computer: target.computer });
       onProgress(0);
       const uri = await downloadFile(path, target, isCurrent, onProgress);
-      if (uri === undefined || !isCurrent()) return;
+      if (!isCurrent()) return;
+      if (uri === undefined) {
+        const downloads = { ...get().downloads };
+        delete downloads[path];
+        set({ downloads });
+        return;
+      }
       update({ progress: 1, done: true });
       if (isCurrent()) await Share.share({ url: uri });
     } catch (err) {
