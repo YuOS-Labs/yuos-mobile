@@ -524,6 +524,56 @@ finding('F-106', 'a deletion the server refuses after the account signed out is 
   await assertSignedInAsB();
 });
 
+// The other way round: the account is being signed out, its deletion ends first, and the
+// sign-out ends after someone else has signed in.
+/** A's sign-out is under way (`begin` starts it); A's deletion ends, and `next` signs in. Returns how to let the sign-out go on, and the sign-out. */
+async function signOutOutlivesDeletion(begin, next = B) {
+  await use('dev-1');
+  const held = holdNext('DELETE', '/v1/phones/me');
+  const out = begin();
+  out.catch(() => {});
+  await until(() => held.reached);
+  assert.equal((await settled(auth().deleteAccount(), 3000))[0], 'resolved');
+  assert.equal(auth().account, null);
+  delete world.status[A.email];
+  await auth().signIn(next.email, 'pw');
+  await use(next === B ? 'dev-9' : 'dev-1');
+  return { held, out };
+}
+
+finding('F-106', 'a sign-out that ends after the account was deleted and the next one signed in leaves that account alone', async () => {
+  const { held, out } = await signOutOutlivesDeletion(() => auth().signOut());
+  held.release();
+  assert.equal((await settled(out, 3000))[0], 'resolved');
+  await idle();
+  await assertSignedInAsB();
+  await relaunch();
+  await idle();
+  await assertSignedInAsB();
+});
+
+finding('F-106', 'the same when a 401 started the sign-out', async () => {
+  const { held, out } = await signOutOutlivesDeletion(() => {
+    world.status[A.email] = 401;
+    return auth().refreshComputers();
+  });
+  held.release();
+  assert.equal((await settled(out, 3000))[0], 'resolved');
+  await idle();
+  await assertSignedInAsB();
+});
+
+finding('F-106', 'the same when the same person signs in again', async () => {
+  const { held, out } = await signOutOutlivesDeletion(() => auth().signOut(), A);
+  const token = auth().account.token;
+  held.release();
+  assert.equal((await settled(out, 3000))[0], 'resolved');
+  await idle();
+  assert.equal(auth().account?.token, token, 'the session that is signed in was signed out');
+  assert.equal((await app.cloud.getAccount())?.token, token, 'the session that is signed in was removed from the keychain');
+  assertCurrent('dev-1');
+});
+
 test('a deletion that ends after signing out, with nobody signed in, changes nothing', async () => {
   await use('dev-1');
   const held = holdNext('DELETE', '/v1/accounts/me');
