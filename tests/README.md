@@ -90,7 +90,8 @@ Numbers from 101 on are not from the audit: they are findings of the reviews
 that look at a whole stage of fixes at once (F-105 is the fifth finding of the
 review of the first stage). F-102, F-103, F-104, F-106 and F-109 are in
 `auth-store.test.mjs` and `approval-taps.test.mjs`. The second review of that
-stage went on counting at 13: F-113 and F-114 are in `transfers-target.test.mjs`.
+stage went on counting at 13: F-113 and F-114 are in `transfers-target.test.mjs`,
+and `file-card.test.mjs` has what F-113 means for the card of a file in a chat.
 
 A "todo" test that fails today shows the problem; the same test passing is the
 check that a fix works.

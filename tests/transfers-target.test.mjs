@@ -19,14 +19,16 @@ const { toasts } = await import('./stubs/local/stores__toastStore.mjs');
  * What one computer does with the transfer requests it gets. `files` maps a path to its
  * content. A download is handed out a few bytes at a time and an upload is taken a few
  * bytes at a time, so that every transfer is a row of requests.
+ * `files` can be changed by a test, and `modified` is the date every file is said to have.
  * `log` is every request it got; `fail` makes that many of the next ones fail with 500, and
  * `expired` makes that many answer 401, as when the phone's token has run out;
  * `holdNext(match)` keeps the answer to the next matching request back until `release()`.
  */
 const PIECE = 10;
+const DATE = 1_766_000_000;
 function fileServer(files) {
   const log = [];
-  const state = { fail: 0, expired: 0, hold: null, upload: { size: 0, offset: 0 } };
+  const state = { fail: 0, expired: 0, hold: null, modified: DATE, upload: { size: 0, offset: 0 } };
   const json = (value, status = 200) => ({ status, body: JSON.stringify(value) });
   async function answer(method, target) {
     log.push(`${method} ${target}`);
@@ -49,7 +51,7 @@ function fileServer(files) {
     }
     const content = files[url.searchParams.get('path')];
     if (url.pathname === '/api/transfers/file/stat') {
-      return content === undefined ? json({ error: 'No such file.' }, 404) : json({ name: 'report.txt', size: content.length, modified: 1_766_000_000 });
+      return content === undefined ? json({ error: 'No such file.' }, 404) : json({ name: 'report.txt', size: content.length, modified: state.modified });
     }
     if (url.pathname === '/api/transfers/file') {
       if (content === undefined) return json({ error: 'No such file.' }, 404);
@@ -65,6 +67,7 @@ function fileServer(files) {
     return json({ error: 'Not found.' }, 404);
   }
   return {
+    files,
     log,
     state,
     answer,
@@ -78,7 +81,7 @@ function fileServer(files) {
     reset() {
       log.length = 0;
       state.hold?.gate.open();
-      Object.assign(state, { fail: 0, expired: 0, hold: null, upload: { size: 0, offset: 0 } });
+      Object.assign(state, { fail: 0, expired: 0, hold: null, modified: DATE, upload: { size: 0, offset: 0 } });
     },
   };
 }
@@ -669,4 +672,149 @@ finding('F-114', 'a download from a computer on the local network is not finishe
   assert.equal(state().error, true, 'the download is shown as finished');
   assert.deepEqual(toasts.map((toast) => toast.message), [SWITCHED]);
   assertStopped(second, 'the download');
+});
+
+// What the review of the fix for F-113 and F-114 found: the card of a file reads what is
+// shown for a download, so every state of it has to say which computer the download is
+// from (tests/file-card.test.mjs has the card's side). The rest are cases the tests above
+// did not reach.
+const folders = () => [...new Set([...disk.keys()].filter((uri) => uri.startsWith(`${CACHE}transfers/`)).map((uri) => uri.slice(`${CACHE}transfers/`.length).split('/')[0]).filter(Boolean))];
+
+finding('F-113', 'a transfer names its computer: an account\'s computer by its id, one on the local network by its address', async () => {
+  assert.equal(api.requestsForCurrentComputer().computer, 'cloud:dev-1');
+  api.setCloudComputer('dev-2');
+  assert.equal(api.requestsForCurrentComputer().computer, 'cloud:dev-2');
+  lanFirstOnly();
+  assert.equal(api.requestsForCurrentComputer().computer, `lan:${lanFirst.pairing.baseUrl}`);
+});
+
+finding('F-113', 'what is shown for a download says which computer it is from, from the first moment to the last', async () => {
+  const seen = [];
+  const stop = useTransferStore.subscribe((s) => seen.push(s.downloads[PATH]));
+  await download();
+  stop();
+  assert.equal(state().done, true, JSON.stringify(toasts));
+  assert.ok(seen.length >= 3, 'the download was expected to be shown at several moments');
+  assert.deepEqual(seen.filter((shown) => shown?.computer !== 'cloud:dev-1'), []);
+  // One that fails says it too...
+  await download('/home/user/none.txt');
+  assert.equal(state('/home/user/none.txt').error, true);
+  assert.equal(state('/home/user/none.txt').computer, 'cloud:dev-1');
+  // ...and so does one from a computer on the local network.
+  lanFirstOnly();
+  await download(ALIKE);
+  assert.equal(state(ALIKE).done, true, JSON.stringify(toasts));
+  assert.equal(state(ALIKE).computer, `lan:${lanFirst.pairing.baseUrl}`);
+});
+
+finding('F-113', 'a download that stopped because the user left is shown as a failed download from the computer it was started on', async () => {
+  const held = first.holdNext(isThirdPiece);
+  const running = download(ALIKE);
+  await until(() => held.reached);
+  api.setCloudComputer('dev-2');
+  held.release();
+  assert.equal((await settled(running, 5000))[0], 'resolved', 'the download neither finished nor failed');
+  assert.equal(state(ALIKE).error, true);
+  assert.equal(state(ALIKE).computer, 'cloud:dev-1', 'the failure would show on the card of the computer the user switched to');
+});
+
+finding('F-113', 'the folder a download is kept in is named by a hash in full', async () => {
+  await download();
+  await download(ALIKE);
+  assert.equal(folders().length, 2);
+  for (const name of folders()) assert.match(name, /^[0-9a-f]{64}$/);
+});
+
+test('a file that changed on the computer is fetched anew, whether its size or only its date changed', async () => {
+  try {
+    await download();
+    assert.equal(offered(), FIRST, JSON.stringify(toasts));
+    const longer = `${FIRST.toUpperCase()}, and then some more`;
+    first.files[PATH] = longer;
+    first.log.length = 0;
+    await download();
+    assert.equal(shared.length, 2, JSON.stringify(toasts));
+    assert.equal(offered(), longer, 'the copy from before the file grew was handed out');
+    assert.ok(startedOver(first.log));
+    const rewritten = longer.toLowerCase();
+    first.files[PATH] = rewritten;
+    first.state.modified = DATE + 60;
+    await download();
+    assert.equal(shared.length, 3, JSON.stringify(toasts));
+    assert.equal(offered(), rewritten, 'the copy from before the file was written again was handed out');
+    assert.equal(offered(shared[1]), longer);
+    assert.equal(offered(shared[0]), FIRST);
+  } finally {
+    first.files[PATH] = FIRST;
+  }
+});
+
+finding('F-113', 'of three downloads of one path, from one computer, then another, then the first again, only the last one counts', async () => {
+  const heldFirst = first.holdNext(isThirdPiece);
+  const one = download(ALIKE);
+  await until(() => heldFirst.reached);
+  api.setCloudComputer('dev-2');
+  const heldSecond = second.holdNext(isThirdPiece);
+  const two = download(ALIKE);
+  await until(() => heldSecond.reached);
+  api.setCloudComputer('dev-1');
+  // The first computer's half is here; the third download finishes it.
+  await download(ALIKE);
+  assert.equal(state(ALIKE).done, true, `asking the first computer again did nothing: ${JSON.stringify(toasts)}`);
+  assert.equal(state(ALIKE).computer, 'cloud:dev-1');
+  assert.equal(shared.length, 1);
+  assert.equal(offered(), ALIKE_FIRST);
+  const shown = state(ALIKE);
+  const sent = [first.transfers().length, second.transfers().length];
+  heldFirst.release();
+  heldSecond.release();
+  assert.equal((await settled(one, 5000))[0], 'resolved', 'the first download neither finished nor failed');
+  assert.equal((await settled(two, 5000))[0], 'resolved', 'the second download neither finished nor failed');
+  assert.equal(state(ALIKE), shown, 'a download that was replaced changed what is shown');
+  assert.equal(shared.length, 1, 'a download that was replaced offered a file for sharing');
+  assert.equal(offered(), ALIKE_FIRST);
+  assert.deepEqual([first.transfers().length, second.transfers().length], sent, 'a download that was replaced went on asking for the file');
+});
+
+finding('F-113', 'a download that was replaced while it was asking about the file does not go on to fetch it', async () => {
+  const held = first.holdNext((method, url) => url.pathname === '/api/transfers/file/stat');
+  const old = download(ALIKE);
+  await until(() => held.reached);
+  api.setCloudComputer('dev-2');
+  await download(ALIKE);
+  assert.equal(state(ALIKE).done, true, `asking the second computer for the file did nothing: ${JSON.stringify(toasts)}`);
+  // The user is back on the first computer when it answers, so the answer itself is in order.
+  api.setCloudComputer('dev-1');
+  const shown = state(ALIKE);
+  const sent = first.transfers().length;
+  held.release();
+  assert.equal((await settled(old, 5000))[0], 'resolved', 'the first download neither finished nor failed');
+  assert.equal(first.transfers().length, sent, 'a download that was replaced went on to fetch the file');
+  assert.equal(state(ALIKE), shown, 'a download that was replaced changed what is shown');
+  assert.equal(shared.length, 1);
+  assert.equal(offered(), ALIKE_SECOND);
+});
+
+finding('F-113', 'asking for a file after disconnecting fails at once, also while its download from the computer the user left is still stopping', async () => {
+  const held = first.holdNext(isThirdPiece);
+  const old = download(ALIKE);
+  await until(() => held.reached);
+  api.setCloudComputer(null);
+  await download(ALIKE);
+  assert.equal(state(ALIKE).error, true, 'the tap was ignored');
+  assert.deepEqual(toasts.map((toast) => toast.message), ['Not connected to a computer']);
+  const shown = state(ALIKE);
+  held.release();
+  assert.equal((await settled(old, 5000))[0], 'resolved', 'the download from the computer the user left neither finished nor failed');
+  assert.equal(state(ALIKE), shown, 'the download the user left behind changed what is shown');
+  assert.deepEqual(shared, []);
+});
+
+test('a request that is not part of a transfer is answered as before when the user switches meanwhile', async () => {
+  const held = first.holdNext((method, url) => url.pathname === '/api/meta');
+  const asked = api.request('/api/meta');
+  await until(() => held.reached);
+  api.setCloudComputer('dev-2');
+  held.release();
+  assert.deepEqual(await settled(asked, 5000), ['resolved', {}]);
 });
