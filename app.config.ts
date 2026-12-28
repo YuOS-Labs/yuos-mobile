@@ -10,14 +10,15 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     throw new Error('APPLE_TEAM_ID must be a 10-character Apple team ID.');
   }
 
+  const { keychainGroup: _ignored, ...extra } = config.extra ?? {};
   return {
     ...config,
     name: config.name!,
     slug: config.slug!,
     extra: {
-      ...config.extra,
+      ...extra,
       ...(cloudServer ? { cloudServer } : {}),
-      ...(teamId ? { keychainGroup: `${teamId}.${config.ios!.bundleIdentifier}` } : {}),
+      ...(teamId ? { keychainGroup: `${teamId}.${config.ios!.bundleIdentifier}.notifications` } : {}),
     },
   };
 };

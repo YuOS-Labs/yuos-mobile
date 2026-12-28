@@ -18,12 +18,19 @@ const extra = Constants.expoConfig?.extra ?? {};
 export const CLOUD_SERVER: string | null =
   typeof extra.cloudServer === 'string' && extra.cloudServer.length > 0 ? extra.cloudServer : null;
 
-// Shared with the Notification Service Extension, which decrypts pushes while the phone is locked.
-const SHARED: SecureStore.SecureStoreOptions = {
-  keychainService: 'yu.cloud',
-  accessGroup: Platform.OS === 'ios' ? extra.keychainGroup : undefined,
+const notificationGroup = Platform.OS === 'ios' ? extra.keychainGroup : undefined;
+// Scope queries as well as writes: an unscoped iOS lookup can search both groups.
+const PRIVATE: SecureStore.SecureStoreOptions = {
+  keychainService: Platform.OS === 'ios' ? 'yu.cloud.private' : 'yu.cloud',
+  accessGroup: notificationGroup?.slice(0, -'.notifications'.length),
   keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
 };
+// Without a configured team, keep the phone key local and omit the notification list.
+const NOTIFICATION_STORE: SecureStore.SecureStoreOptions = Platform.OS === 'ios' ? {
+  keychainService: notificationGroup ? 'yu.cloud' : PRIVATE.keychainService,
+  accessGroup: notificationGroup,
+  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+} : PRIVATE;
 const ACCOUNT_KEY = 'account';
 const PHONE_KEY = 'phone_key';
 const COMPUTERS_KEY = 'computers';
@@ -81,7 +88,7 @@ async function call<T>(method: string, path: string, body?: unknown, token?: str
 // ── Local state ──────────────────────────────────────────────────────────
 
 export async function getAccount(): Promise<CloudAccount | null> {
-  const raw = await SecureStore.getItemAsync(ACCOUNT_KEY, SHARED);
+  const raw = await SecureStore.getItemAsync(ACCOUNT_KEY, PRIVATE);
   return raw ? JSON.parse(raw) : null;
 }
 
@@ -89,7 +96,7 @@ export async function getAccount(): Promise<CloudAccount | null> {
 const unsavedKeyChanges = new Set<string>();
 
 export async function getComputers(): Promise<CloudComputer[]> {
-  const raw = await SecureStore.getItemAsync(COMPUTERS_KEY, SHARED);
+  const raw = await SecureStore.getItemAsync(COMPUTERS_KEY, PRIVATE);
   const computers: CloudComputer[] = raw ? JSON.parse(raw) : [];
   // Capture legacy scan evidence before a handshake can clear it.
   for (const c of computers) {
@@ -116,9 +123,13 @@ function editComputers(change: (current: CloudComputer[]) => CloudComputer[], ve
   return queueComputerWrite(async () => {
     if (version !== accountVersion) throw new Error('The account has signed out.');
     const computers = change(await getComputers());
-    await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(computers), SHARED);
+    await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(computers), PRIVATE);
     // Every edit writes the entire list, including any outstanding changes.
     unsavedKeyChanges.clear();
+    if (notificationGroup) {
+      const names = computers.map(({ id, name }) => ({ id, name }));
+      await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(names), NOTIFICATION_STORE);
+    }
     return computers;
   });
 }
@@ -133,10 +144,10 @@ function updateAuthorization(computer: CloudComputer, authorized: boolean, attem
 
 /** The phone's static X25519 key; it identifies this phone to every computer. */
 export async function getPhoneKey(): Promise<Uint8Array> {
-  const stored = await SecureStore.getItemAsync(PHONE_KEY, SHARED);
+  const stored = await SecureStore.getItemAsync(PHONE_KEY, NOTIFICATION_STORE);
   if (stored) return unb64(stored);
   const key = getRandomBytes(32);
-  await SecureStore.setItemAsync(PHONE_KEY, b64(key), SHARED);
+  await SecureStore.setItemAsync(PHONE_KEY, b64(key), NOTIFICATION_STORE);
   return key;
 }
 
@@ -153,7 +164,7 @@ export async function signIn(email: string, password: string): Promise<CloudAcco
     { email: email.trim(), password },
   );
   const account = { token: data.token, accountId: data.account_id, email: data.email };
-  await SecureStore.setItemAsync(ACCOUNT_KEY, JSON.stringify(account), SHARED);
+  await SecureStore.setItemAsync(ACCOUNT_KEY, JSON.stringify(account), PRIVATE);
   return account;
 }
 
@@ -172,7 +183,7 @@ export async function verifyEmail(email: string, code: string): Promise<CloudAcc
     { email: email.trim(), code },
   );
   const account = { token: data.token, accountId: data.account_id, email: data.email };
-  await SecureStore.setItemAsync(ACCOUNT_KEY, JSON.stringify(account), SHARED);
+  await SecureStore.setItemAsync(ACCOUNT_KEY, JSON.stringify(account), PRIVATE);
   return account;
 }
 
@@ -208,13 +219,14 @@ async function clearAccount(isStale: () => boolean) {
   await queueComputerWrite(async () => {
     const computers = await getComputers();
     if (isStale()) return;
-    await SecureStore.deleteItemAsync(ACCOUNT_KEY, SHARED);
+    await SecureStore.deleteItemAsync(ACCOUNT_KEY, PRIVATE);
     for (const computer of computers) await removeComputerState(computer.id);
-    await SecureStore.deleteItemAsync(COMPUTERS_KEY, SHARED);
+    await SecureStore.deleteItemAsync(COMPUTERS_KEY, PRIVATE);
     // Invalidate responses queued behind the deletion, even after another sign-in.
     accountVersion++;
     lastScan.clear();
     unsavedKeyChanges.clear();
+    if (notificationGroup) await SecureStore.deleteItemAsync(COMPUTERS_KEY, NOTIFICATION_STORE);
   });
 }
 
