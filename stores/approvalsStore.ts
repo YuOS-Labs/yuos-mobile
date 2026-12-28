@@ -17,7 +17,7 @@ interface ApprovalsState {
   computerOnly: string[];
   /** This phone's key on the current computer; undefined until known. */
   phone: PhoneKey | null | undefined;
-  enrollment: { key: PhoneKey; code: string; ended: boolean } | null;
+  enrollment: { key: PhoneKey; code: string; expiresAt: number; ended: boolean; send: typeof api.request } | null;
   /** Review being decided. */
   busy: string | null;
 
@@ -32,14 +32,28 @@ interface ApprovalsState {
   turnOff: () => Promise<void>;
 }
 
-/** The code the computer shows for this public key. */
-function matchCode(publicKey: string): string {
+function publicPoint(text: string) {
+  if (!/^[A-Za-z0-9_-]{86}[AEIMQUYcgkosw048]$/.test(text)) throw new Error('Invalid public key');
+  const bytes = Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/') + '='), (c) => c.charCodeAt(0));
+  if (bytes.length !== 65 || bytes[0] !== 4) throw new Error('Invalid public key');
+  return bytes;
+}
+
+function matchCode(id: string, point: Uint8Array, method: UnlockMethod, name: string): string {
+  const hash = sha256.create();
+  const utf8 = new TextEncoder();
+  for (const field of ['yuos-phone-enrollment-code-v2', id, point, method, name]) {
+    const bytes = typeof field === 'string' ? utf8.encode(field) : field;
+    const length = new Uint8Array(4);
+    new DataView(length.buffer).setUint32(0, bytes.length, false);
+    hash.update(length).update(bytes);
+  }
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  const bits = [...sha256(new TextEncoder().encode(publicKey)).subarray(0, 5)]
+  const bits = [...hash.digest().subarray(0, 10)]
     .map((byte) => byte.toString(2).padStart(8, '0'))
     .join('');
   const code = bits.match(/.{5}/g)!.map((five) => alphabet[parseInt(five, 2)]).join('');
-  return `${code.slice(0, 4)}-${code.slice(4)}`;
+  return code.match(/.{4}/g)!.join('-');
 }
 
 function decodeStatement(text: string): Record<string, unknown> {
@@ -61,6 +75,16 @@ function report(error: any) {
 }
 
 export const useApprovalsStore = create<ApprovalsState>((set, get) => {
+  let starting: string | null = null;
+  // SecureStore updates replace the entire list. Finish removing an old key before saving a retry.
+  let keyWrites = Promise.resolve();
+  const writeKey = (write: () => Promise<void>) => {
+    const result = keyWrites.then(write);
+    keyWrites = result.catch(() => {});
+    return result;
+  };
+  const discard = (key: PhoneKey) => writeKey(() => forgetKey(key)).catch(report);
+
   /** Runs a decision, then shows what is still waiting. */
   const decide = async (review: ApprovalReview | AgentPermission, run: () => Promise<boolean>) => {
     set({ busy: review.id });
@@ -85,7 +109,10 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
     enrollment: null,
     busy: null,
 
-    reset: () => set({ reviews: [], computerOnly: [], phone: undefined, enrollment: null, busy: null }),
+    reset: () => {
+      void get().cancelEnrollment();
+      set({ reviews: [], computerOnly: [], phone: undefined, busy: null });
+    },
 
     refresh: async () => {
       const computer = computerId();
@@ -118,7 +145,9 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
     }),
 
     allow: (review, choice) => decide(review, async () => {
+      const activation = useAuthStore.getState().activation;
       const phone = await get().loadPhone();
+      if (activation !== useAuthStore.getState().activation || !approvalOwner()) return false;
       if (!phone) {
         await get().enroll();
         return false;
@@ -149,49 +178,89 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
 
     enroll: async () => {
       const owner = approvalOwner();
+      const { computer, activation } = useAuthStore.getState();
       const method = approvalKey?.method();
-      if (!owner || !approvalKey || !method) return;
+      const waiting = get().enrollment;
+      if (!owner || !computer || !approvalKey || !method || starting || (waiting && !waiting.ended)) return;
       const tag = `yu.approval.${randomUUID()}`;
+      starting = tag;
+      const current = () => starting === tag && approvalOwner() === owner && useAuthStore.getState().activation === activation;
+      let created = false;
       try {
+        const route = api.requestsForCurrentComputer();
+        if (route.computer !== owner) return;
+        const version = computer.features?.enrollment_code ?? (await api.getMeta(route.request)).features?.enrollment_code;
+        if (!current()) return;
+        if (version !== 2) return toast('Update Yu OS on your computer to set up approvals.');
+        const name = approvalKey.deviceName().trim();
+        if (!name || new TextEncoder().encode(name).length > 128) {
+          return toast('Use a phone name between 1 and 128 UTF-8 bytes.');
+        }
+        created = true;
         const publicKey = await approvalKey.createKey(tag, method);
-        const { id } = await api.enrollPhone({ name: approvalKey.deviceName(), public_key: publicKey, method });
+        if (!current()) return;
+        const point = publicPoint(publicKey);
+        const { id, expires_at } = await api.enrollPhone({
+          name, public_key: publicKey, method, code_version: 2,
+        }, route.request);
+        if (typeof id !== 'string' || !/^ph-[0-9a-fA-F]{32}$/.test(id) ||
+            !Number.isSafeInteger(expires_at) || expires_at <= Date.now() / 1000) {
+          throw new Error('Invalid enrollment response');
+        }
         const key = { id, tag, method, owner };
-        await saveKey(key);
-        set({ enrollment: { key, code: matchCode(publicKey), ended: false } });
-      } catch (error) {
-        await approvalKey.deleteKey(tag);
-        report(error);
+        const code = matchCode(id, point, method, name);
+        if (current()) {
+          await writeKey(() => saveKey(key));
+          created = false;
+          if (current()) {
+            set({ enrollment: { key, code, expiresAt: expires_at, ended: false, send: route.request } });
+            return;
+          }
+          await discard(key);
+        }
+        await api.removePhone(id, route.request).catch(() => {});
+      } catch (error: any) {
+        if (!current()) return;
+        if (error?.errorCode === 'version_mismatch') toast('Update Yu on your phone to set up approvals.');
+        else toast('Could not set up approvals. Try again.');
+      } finally {
+        if (starting === tag) starting = null;
+        if (created) await approvalKey.deleteKey(tag);
       }
     },
 
     pollEnrollment: async () => {
       const waiting = get().enrollment;
-      if (!waiting || waiting.ended) return;
-      const status = await api.getPhoneApprovals().catch(() => null);
-      if (!status || get().enrollment !== waiting) return;
-      if (status.phones.some((p) => p.id === waiting.key.id)) {
+      if (!waiting || waiting.ended || waiting.key.owner !== approvalOwner()) return;
+      const status = await api.getPhoneApprovals(waiting.send).catch(() => null);
+      if (get().enrollment !== waiting || waiting.key.owner !== approvalOwner()) return;
+      if (status?.phones.some((p) => p.id === waiting.key.id)) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         set({ enrollment: null, phone: waiting.key });
         toast('This phone can now approve requests', 'success');
-      } else if (status.enrollment?.id !== waiting.key.id || status.enrollment.status !== 'pending') {
+      } else if (status?.enrollment?.id !== waiting.key.id || status.enrollment.status !== 'pending' ||
+                 Date.now() / 1000 >= waiting.expiresAt) {
         set({ enrollment: { ...waiting, ended: true } });
-        await forgetKey(waiting.key);
+        await discard(waiting.key);
       }
     },
 
     cancelEnrollment: async () => {
+      starting = null;
       const waiting = get().enrollment;
       set({ enrollment: null });
       if (!waiting || waiting.ended) return;
-      await api.removePhone(waiting.key.id).catch(() => {});
-      await forgetKey(waiting.key);
+      await Promise.all([
+        discard(waiting.key),
+        api.removePhone(waiting.key.id, waiting.send).catch(() => {}),
+      ]);
     },
 
     turnOff: async () => {
       const phone = get().phone;
       if (!phone) return;
       await api.removePhone(phone.id);
-      await forgetKey(phone);
+      await writeKey(() => forgetKey(phone));
       set({ phone: null });
     },
   };

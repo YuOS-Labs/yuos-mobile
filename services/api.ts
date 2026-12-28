@@ -63,12 +63,14 @@ async function errorFromResponse(resp: Response): Promise<Error> {
 }
 
 function errorFromText(status: number, text: string): Error & { status: number } {
+  let errorCode: string | undefined;
   let message = text || `Request failed (${status})`;
   try {
     const body = JSON.parse(text);
+    if (typeof body?.code === 'string') errorCode = body.code;
     if (body?.error) message = String(body.error);
   } catch { /* not JSON */ }
-  return Object.assign(new Error(message), { status });
+  return Object.assign(new Error(message), { status, errorCode });
 }
 
 /** Exchange the computer's pairing code for a short-lived access token. */
@@ -234,6 +236,7 @@ function post<T>(path: string, body: unknown = {}): Promise<T> {
 // ── Computer ──────────────────────────────────────────────────────────────
 
 export interface ComputerMeta {
+  features?: { enrollment_code?: number };
   hostname: string;
   model: string;
   provider: string;
@@ -242,8 +245,8 @@ export interface ComputerMeta {
   ui?: { title?: string; subtitle?: string };
 }
 
-export function getMeta() {
-  return request<ComputerMeta>('/api/meta');
+export function getMeta(send = request) {
+  return send<ComputerMeta>('/api/meta');
 }
 
 // ── Sessions ─────────────────────────────────────────────────────────────
@@ -477,19 +480,21 @@ export function denyApproval(review: ApprovalReview) {
   });
 }
 
-export function getPhoneApprovals() {
-  return request<{
+export function getPhoneApprovals(send = request) {
+  return send<{
     phones: Array<{ id: string }>;
     enrollment: { id: string; status: 'pending' | 'completed' | 'cancelled' | 'expired' } | null;
   }>('/api/phone-approvals');
 }
 
-export function enrollPhone(body: { name: string; public_key: string; method: string }) {
-  return post<{ id: string }>('/api/phone-approvals', body);
+export function enrollPhone(body: { name: string; public_key: string; method: string; code_version: 2 }, send: typeof request) {
+  return send<{ id: string; expires_at: number }>('/api/phone-approvals', {
+    method: 'POST', body: JSON.stringify(body),
+  });
 }
 
-export function removePhone(id: string) {
-  return request(`/api/phone-approvals/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export function removePhone(id: string, send = request) {
+  return send(`/api/phone-approvals/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export function challengeApproval(review: ApprovalReview, choice: SignedChoice, phone: string) {

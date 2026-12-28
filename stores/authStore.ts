@@ -40,6 +40,7 @@ export interface Computer {
   model: string;
   provider: string;
   version: string;
+  features?: ComputerMeta['features'];
 }
 
 interface AuthState {
@@ -74,7 +75,7 @@ interface AuthState {
 function withMeta(computer: Computer, meta: ComputerMeta): Computer {
   // A cloud computer keeps the name it was bound with, which the Computers list also shows.
   const hostname = computer.kind === 'cloud' ? computer.hostname : meta.hostname;
-  return { ...computer, hostname, model: meta.model, provider: meta.provider, version: meta.version };
+  return { ...computer, hostname, model: meta.model, provider: meta.provider, version: meta.version, features: meta.features };
 }
 
 function lanComputer(baseUrl: string): Computer {
@@ -116,7 +117,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
     if (!current) return;
     try {
       const meta = await getMeta();
-      if (get().computer?.id === current.id) set({ computer: withMeta(current, meta) });
+      if (get().computer === current) set({ computer: withMeta(current, meta) });
     } catch {
       // The computer may be offline; keep the selection.
     }
