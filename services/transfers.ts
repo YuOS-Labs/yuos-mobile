@@ -3,7 +3,7 @@
  * the same channel as every other request (Wi-Fi, local network or relay).
  * An interrupted transfer continues from the last byte the other side has.
  */
-import { Alert, Share } from 'react-native';
+import { Alert, Platform, Share } from 'react-native';
 import { create } from 'zustand';
 import { File } from 'expo-file-system';
 import { downloadDirectory } from './transferCache';
@@ -186,7 +186,13 @@ export const useTransferStore = create<TransferState>((set, get) => ({
         return;
       }
       update({ progress: 1, done: true });
-      if (isCurrent()) await Share.share({ url: uri });
+      if (Platform.OS === 'android') {
+        // React Native's Android share sheet ignores the URL field.
+        const { shareAsync } = await import('expo-sharing');
+        if (isCurrent()) await shareAsync(uri);
+      } else if (isCurrent()) {
+        await Share.share({ url: uri });
+      }
     } catch (err) {
       if (!isCurrent()) return;
       update({ progress: 0, error: true });
