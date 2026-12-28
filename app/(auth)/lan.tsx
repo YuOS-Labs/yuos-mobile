@@ -8,6 +8,7 @@ import { Button } from '../../components/ui/button';
 import { useShake } from '../../components/ui/motion';
 import { FormError, SecretField, UnderlineField } from '../../components/ui/UnderlineField';
 import { notify } from '../../hooks/usePressAnimation';
+import { parsePairingAddress } from '../../services/api';
 import { useAuthStore } from '../../stores/authStore';
 
 const WEB = Platform.OS === 'web';
@@ -38,21 +39,31 @@ export default function LanPairingScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [scanning, setScanning] = useState(false);
+  const [pending, setPending] = useState<{ baseUrl: string; secret: string } | null>(null);
+  const submitting = useRef(false);
   const [permission, requestPermission] = useCameraPermissions();
   const { style: shaking, shake } = useShake();
   const codeRef = useRef<TextInput>(null);
   const ready = !!address.trim() && !!code.trim();
 
-  const connect = async (url = address, secret = code) => {
-    setBusy(true);
+  const connect = async (url = address, secret = code, confirmed = false) => {
+    if (submitting.current) return;
+    submitting.current = true;
     setError('');
     try {
-      await pair(url.trim(), secret.trim());
+      const { baseUrl, requiresConfirmation } = parsePairingAddress(url);
+      if (requiresConfirmation && !confirmed) {
+        setPending({ baseUrl, secret });
+        return;
+      }
+      setBusy(true);
+      await pair(baseUrl, secret.trim(), confirmed ? { allowInsecureHttp: true } : undefined);
       notify.success();
     } catch (e) {
       shake();
       setError(e instanceof Error ? e.message : 'Could not connect to your computer.');
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -64,12 +75,35 @@ export default function LanPairingScreen() {
 
   const onScan = (data: string) => {
     const payload = parsePairingPayload(data);
-    if (!payload) return false;
+    if (!payload || typeof payload.url !== 'string' || typeof payload.code !== 'string') return false;
     setAddress(payload.url);
     setCode(payload.code);
     connect(payload.url, payload.code);
     return true;
   };
+
+  // Let the scanner finish dismissing before replacing the form.
+  if (pending && !scanning) {
+    return (
+      <FormPage title="Unencrypted connection" busy={false}>
+        <Text selectable style={MONO} className="pt-4 text-ink-primary dark:text-dark-ink-primary">
+          {pending.baseUrl}
+        </Text>
+        <Text className="pt-3 text-[15px] leading-[21px] text-ink-primary dark:text-dark-ink-primary">
+          This connection is not encrypted. Anyone on the network may be able to read your pairing code.
+        </Text>
+        <Button variant="secondary" className="mt-7 h-[52px]" onPress={() => setPending(null)}>
+          Cancel
+        </Button>
+        <Button className="mt-3 h-[52px]" onPress={() => {
+          setPending(null);
+          void connect(pending.baseUrl, pending.secret, true);
+        }}>
+          Connect
+        </Button>
+      </FormPage>
+    );
+  }
 
   return (
     <>

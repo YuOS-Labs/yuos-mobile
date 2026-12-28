@@ -40,10 +40,22 @@ export function relayErrorMessage(err: RelayError): string {
   return 'Could not reach your computer.';
 }
 
-export function normalizeBaseUrl(url: string): string {
-  let value = url.trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(value)) value = `http://${value}`;
-  return value;
+export function parsePairingAddress(address: string) {
+  const value = address.trim();
+  const invalid = new Error('Enter the full computer address, including http:// or https://.');
+  if (!/^https?:\/\/[^/\\\s]/i.test(value)) throw invalid;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw invalid;
+  }
+  if (url.username || url.password || /[?#]/.test(value)) throw invalid;
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname.toLowerCase());
+  return {
+    baseUrl: url.href.replace(/\/+$/, ''),
+    requiresConfirmation: url.protocol === 'http:' && !loopback,
+  };
 }
 
 async function errorFromResponse(resp: Response): Promise<Error> {

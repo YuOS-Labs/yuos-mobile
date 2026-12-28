@@ -11,7 +11,7 @@ import {
 import {
   exchangeToken,
   getMeta,
-  normalizeBaseUrl,
+  parsePairingAddress,
   resetAppViews,
   setCloudComputer,
   setPairing,
@@ -51,7 +51,7 @@ interface AuthState {
   /** Address of the stored LAN pairing, which stays available beside cloud computers. */
   lanAddress: string | null;
 
-  pair: (address: string, code: string) => Promise<Computer>;
+  pair: (address: string, code: string, options?: { allowInsecureHttp?: boolean }) => Promise<Computer>;
   disconnect: () => Promise<void>;
   restoreToken: () => Promise<void>;
 
@@ -157,8 +157,11 @@ export const useAuthStore = create<AuthState>((set, get) => {
     computers: [],
     lanAddress: null,
 
-    pair: async (address: string, code: string) => {
-      const baseUrl = normalizeBaseUrl(address);
+    pair: async (address, code, options) => {
+      const { baseUrl, requiresConfirmation } = parsePairingAddress(address);
+      if (requiresConfirmation && options?.allowInsecureHttp !== true) {
+        throw new Error('Confirm the unencrypted connection before pairing.');
+      }
       const pairing = await exchangeToken(baseUrl, code.trim());
       setPairing(pairing);
       setCloudComputer(null);
