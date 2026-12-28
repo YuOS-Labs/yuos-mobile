@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Animated, Easing, Platform, View, useWindowDimensions } from 'react-native';
+import { Animated, Easing, View, useWindowDimensions } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { Tabs } from 'expo-router';
 import { DURATION } from '../../constants/motion';
@@ -8,7 +8,6 @@ import { ToastContainer } from '../../components/ui/Toast';
 import { GlassTabBar } from '../../components/layout/GlassTabBar';
 import { Rail } from '../../components/layout/Rail';
 import { EnrollmentSheet } from '../../components/approvals/EnrollmentSheet';
-import { ApprovalTaps } from '../../components/notifications/ApprovalTaps';
 import { useApprovalsStore } from '../../stores/approvalsStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useWide } from '../../hooks/useWide';
@@ -31,7 +30,6 @@ export default function AppLayout() {
     <View style={{ flex: 1 }}>
       <ToastContainer />
       <EnrollmentSheet />
-      {Platform.OS !== 'web' && <ApprovalTaps />}
       <Tabs
         screenOptions={{
           headerShown: false,

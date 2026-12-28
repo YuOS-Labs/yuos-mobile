@@ -13,6 +13,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import ErrorBoundary from '../components/ErrorBoundary';
 import OfflineBanner from '../components/OfflineBanner';
 import LockScreen from '../components/LockScreen';
+import { ApprovalTaps } from '../components/notifications/ApprovalTaps';
 import PrivacyShield from '../components/PrivacyShield';
 import { useLockStore } from '../stores/lockStore';
 
@@ -112,6 +113,7 @@ function AuthGate() {
       >
         <Slot />
       </View>
+      <ApprovalTaps inAuth={segments[0] === '(auth)'} />
       <PrivacyShield />
       <LockScreen />
     </>
