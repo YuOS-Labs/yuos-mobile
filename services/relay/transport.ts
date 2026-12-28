@@ -13,10 +13,11 @@ const RES_BODY = 5;
 const RES_END = 6;
 const CANCEL = 7;
 const MAX_CHUNK = 60 * 1024 - 5;
+const RESPONSE_IDLE_MS = 60_000;
 
 const encoder = new TextEncoder();
 
-/** `code` is `phone_authorization_required`, `computer_key_changed`, `device_offline`, `handshake_failed` or `network`. */
+/** `code` is `phone_authorization_required`, `computer_key_changed`, `device_offline`, `handshake_failed`, `request_timeout` or `network`. */
 export class RelayError extends Error {
   constructor(public code: string) {
     super(code);
@@ -68,11 +69,15 @@ export class RelayConnection {
   readonly ready: Promise<void>;
   closed = false;
   private closing = false;
+  get disconnected() {
+    return this.closing || this.closed;
+  }
   /** Where the computer can be reached directly on the local network, from its handshake reply. */
   lan: string[] = [];
   private ws!: WebSocket;
   private session: Session | null = null;
   private pending = new Map<number, Pending>();
+  private lastReceivedAt = -Infinity;
   private nextId = 1;
 
   constructor(target: RelayTarget) {
@@ -89,7 +94,7 @@ export class RelayConnection {
         else ws.send(handshake.message);
       };
       ws.onmessage = (event) => {
-        if (this.closing || this.closed) return;
+        if (this.disconnected) return;
         const data = new Uint8Array(event.data as ArrayBuffer);
         try {
           if (this.session) {
@@ -115,6 +120,7 @@ export class RelayConnection {
   }
 
   private receive(plain: Uint8Array) {
+    this.lastReceivedAt = Date.now();
     if (plain[0] === RES_HEAD) {
       const head = JSON.parse(new TextDecoder().decode(plain.subarray(1)));
       this.pending.get(head.id)?.onHead(head.status, head.headers ?? {});
@@ -141,25 +147,47 @@ export class RelayConnection {
     signal?: AbortSignal,
   ): Promise<{ status: number; headers: Record<string, string> }> {
     await this.ready;
-    if (this.closing || this.closed) throw new RelayError('network');
+    if (this.disconnected) throw new RelayError('network');
     const id = this.nextId++;
     let status = 0;
     let headers: Record<string, string> = {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = () => {
+      const request = this.pending.get(id);
+      if (!request) return;
+      this.pending.delete(id);
+      request.reject(new RelayError('request_timeout'));
+      // Another response proves the shared socket is still carrying traffic.
+      if (Date.now() - this.lastReceivedAt >= RESPONSE_IDLE_MS) {
+        this.close();
+      } else {
+        try {
+          this.send(withId(CANCEL, id));
+        } catch {
+          this.close();
+        }
+      }
+    };
+    const progress = () => {
+      clearTimeout(timer);
+      timer = setTimeout(timeout, RESPONSE_IDLE_MS);
+    };
+    const abort = () => {
+      const request = this.pending.get(id);
+      if (!request) return;
+      this.pending.delete(id);
+      request.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      if (!this.disconnected) this.send(withId(CANCEL, id));
+    };
     await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) return reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
       this.pending.set(id, {
-        onHead: (s, h) => { status = s; headers = h; },
-        onChunk: onData,
+        onHead: (s, h) => { progress(); status = s; headers = h; },
+        onChunk: (chunk) => { progress(); onData(chunk); },
         resolve,
         reject,
       });
-      if (signal) {
-        if (signal.aborted) return reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
-        signal.addEventListener('abort', () => {
-          if (!this.pending.delete(id)) return;
-          if (!this.closed) this.send(withId(CANCEL, id));
-          reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
-        });
-      }
+      signal?.addEventListener('abort', abort);
       const head = encoder.encode(JSON.stringify({ id, method: req.method, path: req.path, headers: req.headers ?? {} }));
       const message = new Uint8Array(head.length + 1);
       message[0] = REQ_HEAD;
@@ -170,6 +198,11 @@ export class RelayConnection {
         this.send(withId(REQ_BODY, id, body.subarray(offset, offset + MAX_CHUNK)));
       }
       this.send(withId(REQ_END, id));
+      progress();
+    }).finally(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      this.pending.delete(id);
     });
     return { status, headers };
   }

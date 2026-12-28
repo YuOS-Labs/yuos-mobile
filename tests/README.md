@@ -118,8 +118,9 @@ For F-2, records written by earlier versions of the app follow a decision of
 the project owner, written down in `cloud-trust.test.mjs`: a computer the phone
 had connected to, or had scanned and not connected to yet, is not scanned again.
 
-The test for F-12 covers the handshake only. A request that gets no answer on
-an open connection, and a heartbeat, are not tested yet.
+F-12 covers handshake timeouts, unanswered text and file requests, closure and
+reconnection, normal completion, cancellation and streams with ongoing data.
+It does not cover idle heartbeats or long pauses in a chat stream.
 
 ## Noise test vectors
 
