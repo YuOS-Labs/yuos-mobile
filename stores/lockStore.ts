@@ -13,6 +13,7 @@ export type LockStatus = 'pending' | 'unlocked' | 'locked' | 'unlocking';
 
 interface LockState {
   status: LockStatus;
+  signOutState: 'idle' | 'busy' | 'failed';
   /**
    * AppState !== 'active' AND biometric is enabled.
    * Drives the privacy shield (separate from the auth lock) so the App
@@ -31,9 +32,10 @@ interface LockState {
 
 export const useLockStore = create<LockState>((set) => ({
   status: 'pending',
+  signOutState: 'idle',
   showPrivacyShield: false,
 
   setStatus: (status) => set({ status }),
   setPrivacyShield: (visible) => set({ showPrivacyShield: visible }),
-  reset: () => set({ status: 'unlocked', showPrivacyShield: false }),
+  reset: () => set({ status: 'unlocked', signOutState: 'idle', showPrivacyShield: false }),
 }));

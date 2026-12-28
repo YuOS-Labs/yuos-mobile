@@ -22,6 +22,8 @@ export default function SecurityScreen() {
 
   useEffect(() => { loadPhone().catch(() => {}); }, [loadPhone]);
 
+  const reportFailure = () => Alert.alert('App Lock', 'Could not save your settings. Please try again.');
+
   const setLock = async (on: boolean) => {
     if (on) {
       if ((await LocalAuthentication.getEnrolledLevelAsync()) === LocalAuthentication.SecurityLevel.NONE) {
@@ -54,7 +56,7 @@ export default function SecurityScreen() {
             icon="lock"
             title="Lock Yu"
             right={
-              <Switch value={biometricEnabled} onValueChange={setLock} trackColor={track} accessibilityLabel="Lock Yu" />
+              <Switch value={biometricEnabled} onValueChange={(on) => setLock(on).catch(reportFailure)} trackColor={track} accessibilityLabel="Lock Yu" />
             }
           />
           <Collapse open={biometricEnabled}>
@@ -65,7 +67,7 @@ export default function SecurityScreen() {
                 title,
                 state: ms === biometricLockTimeoutMs ? 'on' : 'off',
               }))}
-              onPressAction={({ nativeEvent }) => setBiometricLockTimeoutMs(Number(nativeEvent.event))}
+              onPressAction={({ nativeEvent }) => setBiometricLockTimeoutMs(Number(nativeEvent.event)).catch(reportFailure)}
             >
               <ListRow
                 title="Require unlock"

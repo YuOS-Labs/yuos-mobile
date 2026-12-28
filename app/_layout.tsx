@@ -1,7 +1,7 @@
 import '../global.css';
 
 import { useEffect, useState } from 'react';
-import { StatusBar } from 'react-native';
+import { StatusBar, View } from 'react-native';
 import { Slot, useRouter, useSegments } from 'expo-router';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
@@ -13,6 +13,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import ErrorBoundary from '../components/ErrorBoundary';
 import OfflineBanner from '../components/OfflineBanner';
 import LockScreen from '../components/LockScreen';
+import { ApprovalTaps } from '../components/notifications/ApprovalTaps';
 import PrivacyShield from '../components/PrivacyShield';
 import { useLockStore } from '../stores/lockStore';
 
@@ -31,8 +32,7 @@ function AuthGate() {
   const isLoading = useAuthStore((s) => s.isLoading);
   const signedIn = useAuthStore((s) => !!s.account);
   const restoreToken = useAuthStore((s) => s.restoreToken);
-  const computerId = useAuthStore((s) => s.computer?.id ?? null);
-  const settingsUserId = useSettingsStore((s) => s.settingsUserId);
+  const signingOut = useLockStore((s) => s.signOutState !== 'idle');
   const segments = useSegments();
   const router = useRouter();
   const [ready, setReady] = useState(false);
@@ -44,11 +44,7 @@ function AuthGate() {
     async function init() {
       try {
         await restoreToken();
-        const restored = useAuthStore.getState();
-        await useSettingsStore.getState().loadSettings({
-          userId: restored.computer?.id ?? null,
-          allowLegacyBiometricFallback: restored.isAuthenticated,
-        });
+        await useSettingsStore.getState().loadSettings();
       } catch (error) {
         console.warn('[AuthGate] init:failed', error);
       } finally {
@@ -59,16 +55,7 @@ function AuthGate() {
   }, []);
 
   useEffect(() => {
-    if (!ready || isLoading) return;
-    if (settingsUserId === computerId) return;
-    useSettingsStore.getState().loadSettings({
-      userId: computerId,
-      allowLegacyBiometricFallback: false,
-    }).catch(console.warn);
-  }, [ready, isLoading, computerId, settingsUserId]);
-
-  useEffect(() => {
-    if (!ready || isLoading) return;
+    if (!ready || isLoading || signingOut) return;
     const inAuth = segments[0] === '(auth)';
     const page = (segments as string[])[1];
     if (isAuthenticated) {
@@ -78,7 +65,7 @@ function AuthGate() {
     } else if (!inAuth || page === 'computers') {
       router.replace('/(auth)/login');
     }
-  }, [isAuthenticated, signedIn, isLoading, ready, segments]);
+  }, [isAuthenticated, signedIn, isLoading, ready, segments, signingOut]);
 
   const lockStatus = useLockStore((s) => s.status);
 
@@ -111,9 +98,22 @@ function AuthGate() {
   // overlay appearing.
   if (lockStatus === 'pending') return null;
 
+  // Keep the navigator mounted for replace(), but never reveal the previous
+  // protected route while the signed-out redirect is still being committed.
+  const leavingSession = !isAuthenticated && !signedIn &&
+    (segments[0] !== '(auth)' || (segments as string[])[1] === 'computers');
+  const hidden = leavingSession || lockStatus !== 'unlocked';
   return (
     <>
-      <Slot />
+      <View
+        style={{ flex: 1, opacity: hidden ? 0 : 1 }}
+        pointerEvents={hidden ? 'none' : 'auto'}
+        accessibilityElementsHidden={hidden}
+        importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
+      >
+        <Slot />
+      </View>
+      <ApprovalTaps inAuth={segments[0] === '(auth)'} />
       <PrivacyShield />
       <LockScreen />
     </>
