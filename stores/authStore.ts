@@ -75,7 +75,7 @@ interface AuthState {
   removeComputer: (id: string) => Promise<void>;
   removeDirectComputer: (id: string) => Promise<void>;
   removeOtherBinding: (deviceId: string) => Promise<void>;
-  selectComputer: (id: string) => Promise<void>;
+  selectComputer: (id: string, expectedDeviceId?: string) => Promise<void>;
   selectLan: () => Promise<void>;
 }
 
@@ -196,9 +196,15 @@ export const useAuthStore = create<AuthState>((set, get) => {
     if (useLockStore.getState().signOutState === 'busy' && !get().account) await get().disconnect();
   };
 
-  const checkSelection = (id: string) => {
+  const checkSelection = (id: string, expectedDeviceId?: string) => {
     const { computers, account } = get();
     const chosen = usableComputer(computers, id, account);
+    // A tap is tied to one cloud binding. The same pc: id may still have a
+    // working direct channel after this binding was removed or replaced.
+    if (expectedDeviceId !== undefined && (!account || chosen?.cloud?.device_id !== expectedDeviceId
+      || chosen.cloud.keyChanged || !chosen.cloud.authorized)) {
+      throw new RelayError('phone_authorization_required');
+    }
     if (chosen) return chosen;
     if (computers.find((c) => c.id === id)?.cloud?.keyChanged) throw new RelayError('computer_key_changed');
     throw new RelayError('phone_authorization_required');
@@ -392,8 +398,8 @@ export const useAuthStore = create<AuthState>((set, get) => {
       await syncComputers();
     },
 
-    selectComputer: async (id) => {
-      checkSelection(id);
+    selectComputer: async (id, expectedDeviceId) => {
+      checkSelection(id, expectedDeviceId);
       const version = beginSelection(id);
       try {
         try {
@@ -402,10 +408,17 @@ export const useAuthStore = create<AuthState>((set, get) => {
           if (version === selectionVersion) await syncComputers();
         }
         if (version !== selectionVersion) return;
-        checkSelection(id);
+        checkSelection(id, expectedDeviceId);
         await persistSelection(id, version);
         if (version !== selectionVersion) return;
-        const chosen = checkSelection(id);
+        let chosen: CloudComputer;
+        try {
+          chosen = checkSelection(id, expectedDeviceId);
+        } catch (error) {
+          // A claim can disappear while Keychain is writing the notification's selection.
+          await persistSelection(get().computer?.id ?? null, version);
+          throw error;
+        }
         if (get().computer?.id !== id) activate(cloudComputer(chosen));
         loadMeta();
       } finally {
