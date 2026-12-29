@@ -5,9 +5,11 @@ import { useThemeColors } from '../../hooks/useThemeColors';
 import { cn } from '../../lib/utils';
 import { Tap, pop, shrink } from './motion';
 
-export function Button({ variant = 'primary', size = 'md', loading = false, disabled, onPress, className, children }: {
+export function Button({ variant = 'primary', size = 'md', wrap = false, loading = false, disabled, onPress, className, children }: {
   variant?: 'primary' | 'secondary' | 'ghost';
   size?: 'sm' | 'md';
+  /** Lets a long label take more lines, and the button grow with it, instead of cutting it short. */
+  wrap?: boolean;
   loading?: boolean;
   disabled?: boolean;
   onPress: () => void;
@@ -28,11 +30,19 @@ export function Button({ variant = 'primary', size = 'md', loading = false, disa
       scaleTo={0.96}
       hitSlop={size === 'sm' ? 6 : 0}
       accessibilityState={{ disabled: disabled || loading, busy: loading }}
-      className={cn('items-center justify-center rounded-full', size === 'sm' ? 'h-9 px-4' : 'h-12 px-5', className)}
+      className={cn(
+        'items-center justify-center rounded-full',
+        size === 'sm' ? 'px-4' : 'px-5',
+        wrap ? (size === 'sm' ? 'min-h-9 py-1.5' : 'min-h-12 py-2') : size === 'sm' ? 'h-9' : 'h-12',
+        className,
+      )}
       style={{ backgroundColor: fill, opacity: disabled && !loading ? 0.4 : 1 }}
     >
       <ReAnimated.View style={label}>
-        <Text style={{ fontSize: size === 'sm' ? 14 : 16, fontWeight: '600', letterSpacing: -0.2, color }} numberOfLines={1}>
+        <Text
+          style={{ fontSize: size === 'sm' ? 14 : 16, fontWeight: '600', letterSpacing: -0.2, color, textAlign: wrap ? 'center' : undefined }}
+          numberOfLines={wrap ? undefined : 1}
+        >
           {children}
         </Text>
       </ReAnimated.View>

@@ -14,6 +14,15 @@ import { Pill } from '../ui/quiet';
 const RADIUS = 26;
 /** How far each request behind the first one peeks out. */
 const PEEK = 7;
+/** Text this much larger than normal gets the full width: nothing shares a line with it. */
+const LARGE = 1.2;
+
+/**
+ * Android remembers how tall a text is by its content and width, not by the font scale, so after the
+ * scale changes it reuses the old height and cuts the text off. Adding this invisible fraction of a
+ * point to what sets the text's width makes it measure again. It is 0 at the normal scale.
+ */
+const remeasure = (fontScale = 1) => (fontScale - 1) * 0.05;
 
 /** One request the agent is waiting on, with up to two of the `more` behind it. */
 export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalReview | AgentPermission; more?: number }) {
@@ -23,7 +32,9 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
     details: request.operation?.fields.map(({ name, value }) => ({ label: name, value })) ?? [],
   } : request;
   const colors = useThemeColors();
-  const { height } = useWindowDimensions();
+  const { height, fontScale } = useWindowDimensions();
+  const large = fontScale > LARGE;
+  const nudge = remeasure(fontScale);
   const [open, setOpen] = useState(false);
   const [choice, setChoice] = useState<string | null>(null);
   const busy = useApprovalsStore((s) => s.busy);
@@ -31,6 +42,7 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
   const { allow, deny } = useApprovalsStore.getState();
 
   const risky = review.risk === 'high' || review.risk === 'critical';
+  const risk = risky && <Pill tone="warning">{review.risk === 'critical' ? 'Critical' : 'High risk'}</Pill>;
   const working = sameCard(busy, request);
   const behind = Math.min(more, 2);
   const { details, unavailable } = review;
@@ -46,16 +58,66 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
     run();
   };
 
+  const actions = (
+    <>
+      {!!unavailable && <Text className="mt-3 text-row-sub text-ink-secondary dark:text-dark-ink-secondary">{unavailable}</Text>}
+
+      <View className={large ? 'mt-4 gap-2.5' : 'mt-4 flex-row gap-2.5'}>
+        <Button
+          variant="secondary"
+          wrap
+          className={large ? undefined : 'flex-1'}
+          disabled={working}
+          loading={working && choice === 'deny'}
+          onPress={() => press('deny', () => deny(request))}
+        >
+          Deny
+        </Button>
+        {!unavailable && method && review.choices.includes('allow_once') && (
+          <Button
+            wrap
+            className={large ? undefined : 'flex-1'}
+            disabled={working}
+            loading={working && choice === 'allow_once'}
+            onPress={() => press('allow_once', () => allow(request, 'allow_once'))}
+          >
+            Allow once
+          </Button>
+        )}
+      </View>
+
+      {unavailable ? null : !method ? (
+        <Text className="mt-3 text-center text-row-sub text-ink-tertiary dark:text-dark-ink-tertiary">
+          Set a screen lock on this phone to allow requests here.
+        </Text>
+      ) : method !== 'passcode' && review.choices.includes('allow_session') ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          wrap
+          className={large ? 'mt-2.5' : '-mb-2 mt-1.5'}
+          disabled={working}
+          loading={working && choice === 'allow_session'}
+          onPress={() => press('allow_session', () => allow(request, 'allow_session'))}
+        >
+          Allow for this session
+        </Button>
+      ) : null}
+    </>
+  );
+
   return (
     <ReAnimated.View entering={arrive} exiting={depart} style={{ marginHorizontal: 16, marginBottom: 10, marginTop: behind * PEEK }}>
       {Array.from({ length: behind }, (_, i) => behind - i).map((n) => (
         <Raised key={n} radius={RADIUS} style={{ position: 'absolute', top: -n * PEEK, left: n * 14, right: n * 14, height: 64 }} />
       ))}
-      <Raised radius={RADIUS} style={{ padding: 18 }}>
+      <Raised key={`scale-${fontScale}`} radius={RADIUS} style={{ padding: 18 + nudge }}>
         <ScrollView
           key={agent ? request.operation_sha256 : request.revision}
           style={{ maxHeight: height * 0.4, flexGrow: 0 }}
+          contentContainerStyle={large ? { paddingRight: 8 } : undefined}
           nestedScrollEnabled
+          persistentScrollbar={large}
           keyboardShouldPersistTaps="handled"
         >
           <Pressable
@@ -70,13 +132,14 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
               <Text className="flex-1 text-[17px] font-semibold tracking-[-0.02em] text-ink-primary dark:text-dark-ink-primary">
                 {title}
               </Text>
-              {risky && <Pill tone="warning">{review.risk === 'critical' ? 'Critical' : 'High risk'}</Pill>}
+              {!large && risk}
               {count > 0 && (
                 <Turn on={open} turn={180}>
                   <Icon name="expand_more" size={22} color={colors.ink.muted} />
                 </Turn>
               )}
             </View>
+            {large && risk && <View className="mt-2 flex-row">{risk}</View>}
             {!!kind && <Text className="mt-1 text-row-sub text-ink-secondary dark:text-dark-ink-secondary">{kind}</Text>}
             {!!target && (
               <Text className="mt-2 text-[15px] leading-[21px] text-ink-primary dark:text-dark-ink-primary">
@@ -101,57 +164,26 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
                 <Text className="text-row-sub leading-[18px] text-ink-secondary dark:text-dark-ink-secondary">{approvalText(review.description)}</Text>
               )}
               {details.map((detail, index) => (
-                <View key={index} className="flex-row gap-3">
-                  <Text className="w-24 text-row-sub leading-[18px] text-ink-tertiary dark:text-dark-ink-tertiary">{approvalText(detail.label) || '“”'}</Text>
-                  <Text className="flex-1 text-row-sub leading-[18px] text-ink-secondary dark:text-dark-ink-secondary" selectable>
+                <View key={index} className={large ? 'gap-0.5' : 'flex-row gap-3'}>
+                  <Text
+                    className="text-row-sub leading-[18px] text-ink-tertiary dark:text-dark-ink-tertiary"
+                    style={large ? undefined : { width: 96 + nudge }}
+                  >
+                    {approvalText(detail.label) || '“”'}
+                  </Text>
+                  <Text
+                    className={`${large ? '' : 'flex-1 '}text-row-sub leading-[18px] text-ink-secondary dark:text-dark-ink-secondary`}
+                    selectable
+                  >
                     {approvalText(detail.value) || '“”'}
                   </Text>
                 </View>
               ))}
             </View>
           </Collapse>
+          {large && actions}
         </ScrollView>
-
-        {!!unavailable && <Text className="mt-3 text-row-sub text-ink-secondary dark:text-dark-ink-secondary">{unavailable}</Text>}
-
-        <View className="mt-4 flex-row gap-2.5">
-          <Button
-            variant="secondary"
-            className="flex-1"
-            disabled={working}
-            loading={working && choice === 'deny'}
-            onPress={() => press('deny', () => deny(request))}
-          >
-            Deny
-          </Button>
-          {!unavailable && method && review.choices.includes('allow_once') && (
-            <Button
-              className="flex-1"
-              disabled={working}
-              loading={working && choice === 'allow_once'}
-              onPress={() => press('allow_once', () => allow(request, 'allow_once'))}
-            >
-              Allow once
-            </Button>
-          )}
-        </View>
-
-        {unavailable ? null : !method ? (
-          <Text className="mt-3 text-center text-row-sub text-ink-tertiary dark:text-dark-ink-tertiary">
-            Set a screen lock on this phone to allow requests here.
-          </Text>
-        ) : method !== 'passcode' && review.choices.includes('allow_session') ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-mb-2 mt-1.5"
-            disabled={working}
-            loading={working && choice === 'allow_session'}
-            onPress={() => press('allow_session', () => allow(request, 'allow_session'))}
-          >
-            Allow for this session
-          </Button>
-        ) : null}
+        {!large && actions}
       </Raised>
     </ReAnimated.View>
   );
@@ -160,11 +192,15 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
 /** Requests that need the computer's own screen. */
 export function ComputerApprovals({ labels }: { labels: string[] }) {
   const colors = useThemeColors();
-  const { height } = useWindowDimensions();
+  const { height, fontScale } = useWindowDimensions();
   if (!labels.length) return null;
   return (
     <ReAnimated.View entering={arrive} exiting={depart} style={{ marginHorizontal: 16, marginBottom: 10 }}>
-      <Raised radius={RADIUS} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 }}>
+      <Raised
+        key={`scale-${fontScale}`}
+        radius={RADIUS}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 + remeasure(fontScale) }}
+      >
         <Icon name="computer" size={22} color={colors.ink.secondary} />
         <View className="flex-1">
           <ScrollView style={{ maxHeight: height * 0.3, flexGrow: 0 }} nestedScrollEnabled>
