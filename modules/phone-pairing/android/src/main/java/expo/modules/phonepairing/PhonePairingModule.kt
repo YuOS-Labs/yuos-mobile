@@ -17,7 +17,7 @@ class PhonePairingModule : Module() {
     Name("PhonePairing")
 
     OnDestroy {
-      sockets.toList().forEach { it.close() }
+      sockets.toList().forEach { it.dispose() }
     }
 
     Class("PhoneSocket", PhoneSocket::class) {
@@ -90,10 +90,12 @@ internal class PhoneSocket(
     emit("closed", code, reason)
   }
 
-  override fun sharedObjectDidRelease() {
-    // JavaScript no longer has the object, so there is nobody to tell.
+  /** Closes without an event: JavaScript has released the object or is reloading. */
+  fun dispose() {
     ended.set(true)
     onEnded(this)
     transport.close()
   }
+
+  override fun sharedObjectDidRelease() = dispose()
 }

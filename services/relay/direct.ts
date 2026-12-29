@@ -5,12 +5,13 @@
 import { getRandomBytes } from 'expo-crypto';
 import { normalizeServerAddress } from '../../lib/pairingAddress';
 import { isLanAddress } from '../../lib/pairingScan';
-import { openDirectSocket } from './directSocket';
+import { needsNativeSocket, openNativeSocket, type RelaySocket } from './directSocket';
 import { RelayConnection, RelayError } from './transport';
 
 const LAN_PAIRING_MS = 5_000;
 const LAN_RECONNECT_MS = 3_000;
 const SERVER_MS = 10_000;
+const MAX_ADDRESSES = 4;
 
 // 32 bytes leave two unused bits in the last base64url character.
 const keyPattern = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
@@ -29,7 +30,7 @@ export interface DirectTarget {
 export interface DirectResult {
   /** Belongs to the caller, who must close() it. The signal no longer affects it. */
   connection: RelayConnection;
-  /** What to save as `direct.addresses`: the computer's own hint, or else the valid given ones. */
+  /** What to save as `direct.addresses`: the computer's own hint, or else the valid given ones. At most 4. */
   addresses: string[];
   hostname: string;
 }
@@ -52,6 +53,17 @@ export class DirectError extends RelayError {
 
 const abortError = () => Object.assign(new Error('Aborted'), { name: 'AbortError' });
 const isAbort = (error: unknown) => error instanceof Error && error.name === 'AbortError';
+
+/** Valid local addresses without repeats, at most as many as a pairing code can hold. */
+const usableAddresses = (addresses: string[]) => [...new Set(addresses.filter(isLanAddress))].slice(0, MAX_ADDRESSES);
+
+/** Stays with the given address: neither Android's own socket nor iOS's WebSocket follows a redirect. */
+function openDirectSocket(url: string): RelaySocket {
+  if (!needsNativeSocket()) return new WebSocket(url);
+  const socket = openNativeSocket(url);
+  if (!socket) throw new DirectError('app_update_required');
+  return socket;
+}
 
 const decodeKey = (text: string) =>
   Uint8Array.from(atob(`${text.replace(/-/g, '+').replace(/_/g, '/')}=`), (c) => c.charCodeAt(0));
@@ -208,7 +220,7 @@ async function open(target: DirectTarget, phoneKey: Uint8Array, signal: AbortSig
   const secretValid = bindSecret === undefined || keyPattern.test(bindSecret);
   if (!keyPattern.test(pcPublicKey) || !secretValid || phoneKey.length !== 32) throw new DirectError('invalid_target');
 
-  const addresses = [...new Set(target.addresses.filter(isLanAddress))];
+  const addresses = usableAddresses(target.addresses);
   let serverUrl: string | null = null;
   if (server !== null) {
     const normalized = normalizeServerAddress(server);
@@ -224,7 +236,7 @@ async function open(target: DirectTarget, phoneKey: Uint8Array, signal: AbortSig
       connection.close();
       throw abortError();
     }
-    const hint = [...new Set(connection.lan.filter(isLanAddress))];
+    const hint = usableAddresses(connection.lan);
     return { connection, hostname, addresses: hint.length ? hint : addresses };
   };
 

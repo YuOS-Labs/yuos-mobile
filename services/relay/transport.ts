@@ -3,6 +3,8 @@
  * directly on the local network. One WebSocket carries a Noise IK session;
  * requests are multiplexed on it.
  */
+import { isLanAddress } from '../../lib/pairingScan';
+import { needsNativeSocket, openNativeSocket, type RelaySocket } from './directSocket';
 import { initiate, type Session } from './noise';
 
 const REQ_HEAD = 1;
@@ -26,16 +28,6 @@ export class RelayError extends Error {
   }
 }
 
-/** The parts of WebSocket a connection uses. */
-export interface RelaySocket {
-  binaryType: string;
-  onopen: ((event: any) => void) | null;
-  onmessage: ((event: any) => void) | null;
-  onclose: ((event: any) => void) | null;
-  send(data: Uint8Array): void;
-  close(): void;
-}
-
 export interface RelayTarget {
   /** The relay's `/v1/relay/connect?device=` URL, or `ws://ip:port` on the local network. */
   url: string;
@@ -44,7 +36,7 @@ export interface RelayTarget {
   phoneKey: Uint8Array;
   ephemeralKey: Uint8Array;
   bindSecret?: string;
-  /** Opens the socket in place of React Native's WebSocket. */
+  /** Opens the socket in place of the default choice. */
   openSocket?: (url: string) => RelaySocket;
 }
 
@@ -79,6 +71,17 @@ function withId(kind: number, id: number, data?: Uint8Array): Uint8Array {
   return out;
 }
 
+/** React Native's WebSocket, except for a local address on Android, which it refuses in release builds. */
+function openSocket({ url, headers = {} }: RelayTarget): RelaySocket {
+  const local = url.startsWith('ws://') && isLanAddress(url.slice('ws://'.length));
+  if (local && !Object.keys(headers).length && needsNativeSocket()) {
+    const native = openNativeSocket(url);
+    if (native) return native;
+  }
+  const Socket = WebSocket as unknown as new (url: string, protocols: undefined, options: object) => RelaySocket;
+  return new Socket(url, undefined, { headers });
+}
+
 export class RelayConnection {
   readonly ready: Promise<void>;
   closed = false;
@@ -101,9 +104,7 @@ export class RelayConnection {
 
   constructor(target: RelayTarget) {
     this.ready = new Promise((resolve, reject) => {
-      const Socket = WebSocket as unknown as new (url: string, protocols: undefined, options: object) => RelaySocket;
-      const ws = target.openSocket?.(target.url)
-        ?? new Socket(target.url, undefined, { headers: target.headers ?? {} });
+      const ws = target.openSocket ? target.openSocket(target.url) : openSocket(target);
       this.ws = ws;
       ws.binaryType = 'arraybuffer';
       const payload = target.bindSecret ? encoder.encode(JSON.stringify({ bind_secret: target.bindSecret })) : new Uint8Array(0);
@@ -134,9 +135,9 @@ export class RelayConnection {
       ws.onclose = (event) => {
         const code = event.code === 4403 && event.reason ? event.reason : event.code === 4404 ? 'device_offline' : 'network';
         const error = new RelayError(code);
-        // The messages of OkHttp and SocketRocket when the reply is not a 101 upgrade.
+        // The messages of OkHttp, Java-WebSocket and SocketRocket when the reply is not a 101 upgrade.
         this.upgradeFailed = !this.opened
-          && /^Expected (HTTP 101|'|a WebSocket)|bad response code|Sec-WebSocket-Accept/i.test(event.reason ?? '');
+          && /^Expected (HTTP 101|')|bad response code|Sec-WebSocket-Accept|invalid status code|refuses handshake/i.test(event.reason ?? '');
         this.closed = true;
         clearTimeout(this.heartbeatTimer);
         reject(error);
