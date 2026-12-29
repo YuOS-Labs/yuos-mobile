@@ -144,8 +144,10 @@ async function startComputer() {
           return await pc.refuse.challenge?.() ?? pc.challenge(body, route === ROUTES.challengeAgent);
         case ROUTES.sign: {
           pc.submissions.push(body);
+          const used = pc.issued.find((s) => s.challenge === body.challenge && !s.used);
+          // A statement counts once, whatever comes of it.
+          if (used) used.used = true;
           if (pc.refuse.sign) return pc.refuse.sign();
-          const used = pc.issued.find((s) => s.challenge === body.challenge);
           if (!used) return [410, { error: 'Expired', code: 'approval_expired' }];
           pc.asked.delete(used.waiting);
           pc.reviews = pc.reviews.filter((r) => r.id !== used.waiting);
@@ -279,17 +281,23 @@ async function assertDenyOnly({ card, deny }) {
   await approver().deny(card());
   assert.deepEqual(pc.writes, [deny]);
 }
-/** The card shows what the request has become, and that can be allowed. */
-async function assertChangedCardWorks({ card, target, states, after: now }) {
-  assert.equal(card()?.target, target, 'the card does not show the new operation');
+/** Tapping "Allow" (again) asks for a new statement, unlocks for that one and submits what came of it. */
+async function assertAllowsAnew({ card, states }, now) {
   pc.refuse = {};
-  native.phone.sign = SIGNATURE;
-  const before = pc.submissions.length;
+  native.phone.sign = 'another-made-up-signature';
+  const count = () => [pc.challenges.length, pc.issued.length, native.signatures.length, pc.submissions.length];
+  const [asked, issued, signed, sent] = count();
   await tap(card());
+  assert.deepEqual(count(), [asked + 1, issued + 1, signed + 1, sent + 1], 'not one new statement, unlock and submission');
   assert.equal(states(pc.challenges.at(-1)), now);
-  assert.equal(pc.submissions.length, before + 1, 'the new operation cannot be allowed');
-  assert.equal(native.signatures.at(-1).data, pc.issued.at(-1).statement);
-  assert.deepEqual(pc.submissions.at(-1), { challenge: pc.issued.at(-1).challenge, signature: SIGNATURE });
+  const { challenge, statement } = pc.issued.at(-1);
+  assert.equal(native.signatures.at(-1).data, statement);
+  assert.deepEqual(pc.submissions.at(-1), { challenge, signature: 'another-made-up-signature' });
+}
+/** The card shows what the request has become, and that can be allowed. */
+async function assertChangedCardWorks(kind) {
+  assert.equal(kind.card()?.target, kind.target, 'the card does not show the new operation');
+  await assertAllowsAnew(kind, kind.after);
 }
 /** One message, with words in it. Whether they are the right ones is read in code review. */
 function assertTold() {
@@ -542,12 +550,13 @@ for (const [who, kind] of Object.entries(KINDS)) {
     finding('F-3', `with ${what} on the computer a request of ${who} can only be denied`, async () => {
       pc.features = features;
       await pair(pc);
+      // From here to the end of one attempt to allow: one check of the version.
       const read = pc.metaReads;
       await kind.ask();
       const offered = offers(kind.card(), 'allow_once');
       await approver().allow(kind.card(), 'allow_once');
       await idle();
-      if (missing) assert.ok(pc.metaReads > read, 'the app did not look at the version again');
+      if (missing) assert.equal(pc.metaReads - read, 1, 'the app did not look at the version again exactly once');
       assert.deepEqual(pc.challenges, [], 'the phone asked for a statement');
       assertNotAllowed();
       if (offered) assertTold();
@@ -569,7 +578,7 @@ for (const [who, kind] of Object.entries(KINDS)) {
     await kind.ask();
     await idle();
     await tap(kind.card());
-    assert.ok(pc.metaReads > read, 'the app did not look at the version again');
+    assert.equal(pc.metaReads - read, 1, 'the app did not look at the version again exactly once');
     assertSignedAsSent(kind);
   });
 }
@@ -648,7 +657,8 @@ const REFUSALS = [
   [409, 'made_up_code', 'can be tapped again'],
   [404, 'made_up_code', 'can be tapped again'],
 ];
-const GUESS = /made-up words|changed|update|expired|too long|handled|decide|cancel|no longer|already/i;
+/** What a message must not claim then. Saying that it did not work is fine. */
+const GUESS = /made-up words|changed|update|expired|too long|cancell?ed|no longer|already/i;
 for (const [who, kind] of Object.entries(KINDS)) {
   const { ask, card, change } = kind;
   for (const stage of ['challenge', 'sign']) {
@@ -676,9 +686,7 @@ for (const [who, kind] of Object.entries(KINDS)) {
         if (then === 'shows the new operation') return assertChangedCardWorks(kind);
         pc.refuse = {};
         if (then === 'can only be denied') return assertDenyOnly(kind);
-        const before = pc.submissions.length;
-        await tap(card());
-        assert.equal(pc.submissions.length, before + 1, 'it cannot be allowed any more');
+        await assertAllowsAnew(kind, kind.before);
       });
     }
 
