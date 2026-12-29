@@ -462,33 +462,40 @@ pending('the two 403 answers are different errors with different hints', async (
 });
 
 /**
- * Does a hint say whose computer it is, or that it is bound already? Looked at sentence by
- * sentence: a word like "another" alone is fine ("generate another QR code"), and so is saying
- * that this account cannot add the computer. It knows common English and Chinese wordings,
- * listed in the test below; anything else is for the review.
+ * Does a hint say whose computer it is, or that it is bound already? Naming another account or
+ * user is taken for a guess, whatever the verb, except in advice ("sign in with another account",
+ * "ask someone at the computer"). "Another QR code" names no account, and saying that this account
+ * cannot add the computer is fine too. This knows common English and Chinese wordings, see the
+ * test below; what a hint means is for the review.
  */
-const TIED = '(?:bound|linked|registered|associated|tied|paired|belongs?|owned)';
-const TAKEN = `(?:${TIED}|owns|claimed|added|used|taken|in use|already|has (?:this|the|it))`;
+const TIED = '(?:bound|linked|registered|associated|attached|assigned|tied|paired|belongs?|owned)';
 const NOT = "(?:cannot|can't|can not|could not|couldn't|unable to|not|isn't|wasn't|never)(?: (?:be|been|being|yet|currently))*";
-const OTHERS_EN = "(?:(?:another|other|different) (?:\\w+ )?(?:account|user|person|people|owner)|(?:account|user|person) other than|some(?:one|body))";
+const OTHERS_EN = '(?:(?:another|other|different) (?:\\w+ )?(?:account|user|person|people|owner)s?)';
+const SOMEONE = '(?:some(?:one|body)(?: else)?)';
 const OTHERS_ZH = '(?:(?:其他|其它|另一|另外|别的|不同)的?个?[^，]{0,3}(?:账号|帐号|账户|用户|人)|别人|他人)';
+/** Advice and refusals that are taken out before looking for a guess. */
+const HARMLESS = [
+  `\\b(?:(?:sign|signed|signing|log|logged|logging) ?in(?:to)?(?: to| with| as| using)?|switch(?:ing)? to|use|using|try|trying)(?: an?)? ${OTHERS_EN}\\b`,
+  `\\b(?:ask|tell|have|get|let|contact|(?:talk|speak) to)(?: an?)? (?:${OTHERS_EN}|${SOMEONE})\\b`,
+  `\\b(?:${OTHERS_EN}|${SOMEONE}) at (?:the|this|your) computer\\b`,
+  `\\b${NOT} ${TIED}\\b`,
+  `(?:使用|改用|用|换成?|切换[到至]?|登录|尝试)${OTHERS_ZH}`,
+  `(?:请|让|联系)[^，被]{0,5}${OTHERS_ZH}`,
+  '(?:无法|不能|未能|没有)被?(?:绑定|关联|认领)',
+].map((source) => new RegExp(source, 'gi'));
 const GUESSES = [
-  `\\b${OTHERS_EN}.*\\b${TAKEN}\\b`,
-  `\\b${TAKEN}\\b.*\\b${OTHERS_EN}`,
-  "\\b(?:another|other|different) (?:account|user|person)'s (?:computer|pc|device)\\b",
-  "\\bsome(?:one|body)(?: else)?'s (?:computer|pc|device)\\b",
+  `\\b${OTHERS_EN}\\b`,
+  '\\b(?:account|user|person) other than\\b',
+  `\\b(?:by|to) ${SOMEONE}\\b`,
+  `\\b${SOMEONE}(?:'s| (?:has|already|owns|took|is|was|\\w+ed)\\b)`,
   `\\b${TIED} (?:to|with|by|under) (?:\\w+ ){0,3}account`,
   `\\b(?:computer|pc|device|it)(?: is| was| has been|'s)(?: already)? ${TIED}\\b`,
   '\\bowns (?:this|the) (?:computer|pc|device)\\b',
-  `${OTHERS_ZH}.*(?:属于|绑定|关联|认领|拥有|占用|已|被)`,
-  `(?:属于|绑定|关联|认领|占用|归|被).*${OTHERS_ZH}`,
-  `${OTHERS_ZH}的(?:电脑|设备)`,
+  OTHERS_ZH,
   '(?:电脑|设备)[^，]{0,2}(?:已|被)[^，]{0,3}(?:绑定|关联|认领)',
 ].map((source) => new RegExp(source, 'i'));
 const guessesOwner = (hint) => hint.replaceAll('’', "'").split(/[.!?;\n。！？；]+/)
-  .map((sentence) => sentence.replace(/\s+/g, ' ')
-    .replace(new RegExp(`\\b${NOT} ${TAKEN}\\b`, 'gi'), '')
-    .replace(/(?:无法|不能|未能|没有)(?:被)?(?:绑定|关联|认领)/g, ''))
+  .map((sentence) => HARMLESS.reduce((rest, harmless) => rest.replace(harmless, ' '), sentence.replace(/\s+/g, ' ')))
   .some((sentence) => GUESSES.some((guess) => guess.test(sentence)));
 
 test('the check for guesses about the owner tells them from ordinary hints', () => {
@@ -500,6 +507,12 @@ test('the check for guesses about the owner tells them from ordinary hints', () 
     'This code has already been used. Generate another QR code on your computer.',
     'Could not add the computer. Ask someone at the computer for a new code.',
     'The computer could not be added.',
+    'This code has already been used. Ask someone at the computer to generate another QR code.',
+    'This code has already been used, so ask someone at the computer to generate another QR code.',
+    'This code was used, so someone at the computer has to make another one.',
+    'Check that the computer is connected, or switch to a different account.',
+    '二维码已被使用，请让电脑旁的其他人重新生成',
+    '当前账号无法添加这台电脑，请使用其他账号登录',
     '当前账号无法添加这台电脑，请确认登录的账号，或在电脑上重新生成二维码',
     '当前账号无法绑定这台电脑。请生成另一个二维码。',
     '已被使用，请在电脑上重新生成',
@@ -507,6 +520,12 @@ test('the check for guesses about the owner tells them from ordinary hints', () 
   ]) assert.equal(guessesOwner(hint), false, `an ordinary hint is refused: ${hint}`);
   for (const hint of [
     'This computer is associated with a different account.',
+    'This computer is attached to a different account.',
+    'This computer is already attached to a different account.',
+    'This computer is connected to another account, so ask someone at the computer for a new code.',
+    'Another account uses this computer.',
+    'The computer has a different owner.',
+    'This computer is attached to someone else.',
     'This computer belongs to another account.',
     'This computer cannot be added because it is linked to another Yu account.',
     'Another user has already added this computer.',
@@ -519,6 +538,7 @@ test('the check for guesses about the owner tells them from ordinary hints', () 
     '这台电脑属于其他账号',
     '这台电脑已绑定，请重新生成',
     '已被别人使用',
+    '这台电脑在其他账号下',
     '另一个账号已经添加了这台电脑',
     '这是他人的电脑',
   ]) assert.equal(guessesOwner(hint), true, `a guess about the owner is missed: ${hint}`);
