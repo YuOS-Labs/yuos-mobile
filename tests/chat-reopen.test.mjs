@@ -8,12 +8,15 @@ import assert from 'node:assert/strict';
 import { finding, restart, b64, random, sleep, until } from './support/harness.mjs';
 import { startCloud, computer } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
+import { stableId } from './support/bindings.mjs';
 import { mount } from './support/hooks.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 
 const ACCOUNT = { account_id: 'acc-a', email: 'a@example.test' };
 const key = random(32);
 const DEVICE = { id: 'dev-1', name: 'PC', online: true, pc_public_key: b64(publicKey(key)) };
+/** The id the app has for the computer, whatever the cloud calls its registration. */
+const PC = stableId(key);
 const history = [
   { id: 1, role: 'user', text: 'old question', ts_ms: 1 },
   { id: 2, role: 'assistant', text: 'old answer', ts_ms: 2 },
@@ -43,7 +46,7 @@ let page = null;
 const auth = () => app.auth.getState();
 const shown = () => app.chat.getState().messages.map((m) => m.content);
 /** Opens the computer, as scanning its code or tapping it in the list does. */
-const open = () => auth().selectComputer('dev-1');
+const open = () => auth().selectComputer(PC);
 /** What the chat page does when a computer was opened: its effects run, then it loads the conversation. */
 async function pageLoads() {
   await sleep(20);

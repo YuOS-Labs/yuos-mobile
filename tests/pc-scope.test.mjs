@@ -1,12 +1,14 @@
 // M6 F-1a, protocol section 4.3: chats, hand-offs, approvals and downloads belong to the stable id
-// of a computer, `pc:` and 32 hex digits, whichever way the phone reaches it. Computers on the local
-// network and of the account that have no such id yet are the controls.
+// of a computer, `pc:` and 32 hex digits, whichever way the phone reaches it. Computers that have no
+// such id are the controls: those of an account as earlier versions stored them, and the one the
+// browser build pairs with by its address, whose requests go to that address with a token.
 // The keychain here also refuses the item names Expo SecureStore refuses. How an id becomes part of
 // a name is up to the app: the tests look at what was submitted, never for a certain spelling.
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { replace, repo } from './support/harness.mjs';
+import { browserPairing } from './support/bindings.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 import * as files from './stubs/expo-file-system.mjs';
 import * as native from './stubs/local/modules__approval-key.mjs';
@@ -56,6 +58,8 @@ const cloud = JSON.stringify(new URL('../services/cloud.ts', import.meta.url).hr
 globalThis.__yuTest.local.set('services/cloud', moduleOf(`export * from ${cloud};
   export async function relayRequest(id, req, onChunk) { onChunk(__pcScopeAnswer(id, req.method, req.path)); return { status: 200, headers: {} }; }`));
 replace('modules/approval-key', 'stores/toastStore');
+// The computer at LAN is the browser's: only that build keeps a pairing by address.
+browserPairing();
 
 const storage = await repo('services/tokenStorage.ts');
 const api = await repo('services/api.ts');

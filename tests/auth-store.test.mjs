@@ -2,12 +2,15 @@
 // (Findings 2, 3, 6 and 9 of the review of stage M1, and 15, 18, 19 and 20 of its second review.) `stores/authStore.ts` decides which
 // computer is the current one. It has to agree with `services/cloud.ts` about which
 // computers can be used at all, and it must not act on answers meant for another account.
+// The account calls a computer by the id of its registration ('dev-1'). The app knows it by the id
+// of its key, and lists it among its computers once its code was scanned; what the account lists
+// besides is shown apart (`otherBindings`) and no key is kept for it.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { finding, restart, b64, random, settled, sleep, until, gate } from './support/harness.mjs';
 import { startCloud, computer } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
+import { directComputer, directPairing, stableId } from './support/bindings.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 
 // Two accounts. Each has its own list of computers on the server, and every sign-in gets
@@ -73,14 +76,12 @@ function holdNext(method, path) {
   return { get reached() { return hold.reached; }, release(answer = null) { hold.answer = answer; hold.gate.open(); } };
 }
 
-// A computer on the local network.
-const lan = http.createServer(async (req, res) => {
-  for await (const _ of req) { /* the body is not looked at */ }
-  if (req.url === '/api/auth/token') return res.end(JSON.stringify({ access_token: 'lan-token', expires_at: Math.floor(Date.now() / 1000) + 3600 }));
-  res.end(JSON.stringify({ hostname: 'lan-pc', model: 'm', provider: 'p', version: '1' }));
-});
-await new Promise((resolve) => lan.listen(0, '127.0.0.1', resolve));
-const LAN = `http://127.0.0.1:${lan.address().port}`;
+// A computer on the local network, paired directly, without the account.
+const LAN = await directComputer(() => ({ status: 200, body: JSON.stringify({ hostname: 'lan-pc', model: 'm', provider: 'p', version: '1' }) }));
+/** The id the app has for each computer: that of its key. */
+const ID = Object.fromEntries(Object.entries(keys).map(([id, key]) => [id, stableId(key)]));
+/** What the tests call the computer with this id. */
+const nameOf = (id) => Object.keys(ID).find((name) => ID[name] === id) ?? id;
 
 // The app. Every test starts it anew; `relaunch()` ends it and starts it again with what
 // the keychain holds.
@@ -92,6 +93,7 @@ async function launch() {
     store: (await load('stores/authStore.ts')).useAuthStore,
     cloud: await load('services/cloud.ts'),
     api: await load('services/api.ts'),
+    pairDirect: await directPairing(load),
   };
   await app.store.getState().restoreToken();
 }
@@ -108,21 +110,31 @@ const idle = async () => {
 after(() => {
   app?.cloud.closeRelay();
   server.close();
-  lan.closeAllConnections();
-  lan.close();
+  LAN.close();
 });
 
 const qr = (id) => `yuos://bind?p=${Object.keys(PAIRINGS).find((p) => PAIRINGS[p] === id)}&k=${b64(publicKey(keys[id]))}&t=${b64(random(32))}`;
 /** Scans a computer's code and opens it, as the computers page does. */
 async function use(id) {
   await auth().addComputer(qr(id));
-  await auth().selectComputer(id);
+  await auth().selectComputer(ID[id]);
 }
-const listed = (id) => auth().computers.find((c) => c.id === id);
+/** Scans the code the computer on the local network shows and opens it. */
+async function pairLan() {
+  assert.equal(await app.pairDirect(LAN), LAN.id);
+  await auth().selectComputer(LAN.id);
+}
+const listed = (id) => auth().computers.find((c) => c.id === ID[id]);
 function assertCurrent(id) {
-  assert.equal(auth().computer?.id, id);
+  assert.equal(auth().computer?.id, ID[id]);
   assert.equal(auth().isAuthenticated, true);
-  assert.equal(app.api.getCloudComputer(), id, 'requests do not go to the current computer');
+  assert.equal(app.api.getCloudComputer(), ID[id], 'requests do not go to the current computer');
+}
+/** The computer on the local network is the current one. */
+function assertOnLan() {
+  assert.equal(auth().computer?.id, LAN.id);
+  assert.equal(auth().isAuthenticated, true);
+  assert.equal(app.api.getCloudComputer(), LAN.id, 'requests do not go to the current computer');
 }
 function assertNoCurrent(why) {
   assert.equal(auth().isAuthenticated, false, why);
@@ -179,7 +191,7 @@ finding('F-102', 'a computer that has to be scanned again is not the current one
   await app.cloud.refreshComputers(auth().account);
   world.status[A.email] = 500;
   await relaunch();
-  assert.equal(listed('dev-1')?.scanned, false);
+  assert.equal(listed('dev-1'), undefined, 'the phone still has the computer whose key it no longer holds');
   assertNoCurrent('a computer that was never scanned was made the current one');
   await idle();
   assertNoCurrent('a computer that was never scanned was made the current one');
@@ -224,11 +236,10 @@ test('a change to another computer leaves the current one alone', async () => {
 
 test('a computer on the local network stays the current one whatever happens to the account\'s computers', async () => {
   await use('dev-1');
-  await auth().pair(LAN, 'pairing-code');
+  await pairLan();
   world.lists[A.email] = [device('dev-1', random(32))];
   await auth().refreshComputers();
-  assert.equal(auth().computer?.kind, 'lan');
-  assert.equal(auth().isAuthenticated, true);
+  assertOnLan();
 });
 
 test('a computer that can be used again after a new scan becomes the current one', async () => {
@@ -261,14 +272,14 @@ finding('F-102', 'a key change found while the computer is being opened does not
     world.lists[A.email] = [device('dev-1', random(32)), device('dev-2')];
     let tap;
     if (delay < 0) {
-      tap = auth().selectComputer('dev-1');
+      tap = auth().selectComputer(ID['dev-1']);
       tap.catch(() => {});
       await sleep(-delay);
       held.release();
     } else {
       held.release();
       await sleep(delay);
-      tap = auth().selectComputer('dev-1');
+      tap = auth().selectComputer(ID['dev-1']);
     }
     await settled(tap, 3000);
     await settled(refresh, 3000);
@@ -281,11 +292,10 @@ finding('F-102', 'a key change found while the computer is being opened does not
 
 test('signing out leaves a computer on the local network the current one', async () => {
   await use('dev-1');
-  await auth().pair(LAN, 'pairing-code');
+  await pairLan();
   await auth().signOut();
   assert.equal(auth().account, null);
-  assert.equal(auth().computer?.kind, 'lan');
-  assert.equal(auth().isAuthenticated, true);
+  assertOnLan();
 });
 
 finding('F-102', 'a computer opened while the account is signing out is not left the current one', async () => {
@@ -296,7 +306,7 @@ finding('F-102', 'a computer opened while the account is signing out is not left
   const held = holdNext('DELETE', '/v1/phones/me');
   const out = auth().signOut();
   await until(() => held.reached);
-  await settled(auth().selectComputer('dev-1'), 3000);
+  await settled(auth().selectComputer(ID['dev-1']), 3000);
   held.release();
   await out;
   await idle();
@@ -356,7 +366,7 @@ async function listOutlivesAccount() {
 async function assertSignedInAsB() {
   assert.equal(auth().account?.email, B.email, 'the account that is signed in was signed out');
   assert.equal((await app.cloud.getAccount())?.email, B.email, 'the account that is signed in was removed from the keychain');
-  assert.deepEqual(auth().computers.map((c) => c.id), ['dev-9']);
+  assert.deepEqual(ids(auth().computers), ['dev-9']);
   assertCurrent('dev-9');
 }
 
@@ -615,23 +625,23 @@ finding('F-103', '`activation` goes up every time a computer is made the current
   };
   await use('dev-1');
   wentUp('a computer was opened');
-  await auth().selectComputer('dev-1');
+  await auth().selectComputer(ID['dev-1']);
   wentUp('the same computer was opened again');
   await use('dev-1');
   wentUp('the same computer was scanned and opened again');
   await use('dev-2');
   wentUp('another computer was opened');
-  await auth().pair(LAN, 'pairing-code');
+  await pairLan();
   wentUp('a computer on the local network was paired');
-  await auth().selectComputer('dev-1');
+  await auth().selectComputer(ID['dev-1']);
   wentUp('a cloud computer was opened');
-  await auth().selectLan();
+  await auth().selectComputer(LAN.id);
   wentUp('the computer on the local network was opened');
   // Nothing was opened:
   await auth().refreshComputers();
   assert.equal(count(), last, 'activation went up on a refresh');
   await relaunch();
-  assert.equal(auth().computer?.kind, 'lan');
+  assertOnLan();
   assert.ok(count() > 0, 'activation did not go up when the launch opened the computer');
 });
 
@@ -639,20 +649,25 @@ finding('F-103', '`activation` goes up every time a computer is made the current
 // The account and its list are gone from the keychain a moment before the app shows the
 // sign-in page. What is asked for with the account in that moment belongs to nobody.
 
-const ids = (computers) => computers.map((c) => c.id);
+/** The names of these computers or registrations. */
+function ids(computers) { return computers.map((c) => nameOf(c.id)); }
 const storedIds = async () => ids(await app.cloud.getComputers());
+/** What the keychain holds of the lists of computers, in whichever of its stores. */
+const storedLists = () => keychain.all().filter((item) => item.key === 'computers').flatMap((item) => JSON.parse(item.value));
 /** Starts signing A out on a slow keychain and returns once the account and its list are gone from it. */
 async function signingOutNearlyDone() {
   keychain.latency.ms = 60;
   const out = auth().signOut();
   out.catch(() => {});
-  await until(() => !keychain.find('account') && !keychain.find('computers'));
+  await until(() => !keychain.find('account') && storedLists().length === 0);
   // (Wrapped: an async function that returns a promise waits for it.)
   return { out };
 }
+/** B has scanned its computer. Nothing the account that signed out lists is B's, scanned or not. */
 async function assertSignedInAsBWithItsList() {
   assert.equal(auth().account?.email, B.email);
   assert.deepEqual(ids(auth().computers), ['dev-9']);
+  assert.deepEqual(ids(auth().otherBindings), [], 'the list of the account that signed out is shown to the next one');
   assert.deepEqual(await storedIds(), ['dev-9'], 'the list of the account that signed out was written over the list of the next one');
 }
 
@@ -665,6 +680,7 @@ finding('F-115', 'a list the app asks for in the last moments of a sign-out is n
   await out;
   keychain.latency.ms = 0;
   await auth().signIn(B.email, 'pw');
+  await use('dev-9');
   await idle();
   world.hold = null;
   held.release();
@@ -685,6 +701,7 @@ finding('F-115', 'the same when the list is asked for with the account that is b
   keychain.latency.ms = 0;
   world.hold = null;
   await auth().signIn(B.email, 'pw');
+  await use('dev-9');
   await idle();
   held.release();
   assert.equal((await settled(late, 3000))[0], 'rejected', 'the list of an account that had signed out was taken');
@@ -697,12 +714,13 @@ finding('F-115', 'an account that has signed out cannot change the next account\
   const a = auth().account;
   await auth().signOut();
   await auth().signIn(B.email, 'pw');
+  await use('dev-9');
   await idle();
   assert.equal((await settled(app.cloud.refreshComputers(a), 3000))[0], 'rejected', 'a list was taken for an account that has signed out');
   await assertSignedInAsBWithItsList();
   assert.equal((await settled(app.cloud.claimComputer(a, qr('dev-2')), 3000))[0], 'rejected', 'a computer was added for an account that has signed out');
   await assertSignedInAsBWithItsList();
-  assert.equal((await settled(app.cloud.removeComputer(a, 'dev-9'), 3000))[0], 'rejected', 'a computer was removed for an account that has signed out');
+  assert.equal((await settled(app.cloud.removeComputer(a, ID['dev-9']), 3000))[0], 'rejected', 'a computer was removed for an account that has signed out');
   await assertSignedInAsBWithItsList();
 });
 
@@ -758,8 +776,8 @@ finding('F-120', 'a list that could not be deleted is not passed on to whoever s
   // The same person signs in again: the computers are listed, and have to be scanned again.
   await auth().signIn(A.email, 'pw');
   await idle();
-  assert.deepEqual(ids(auth().computers).sort(), ['dev-1', 'dev-2']);
-  assert.equal(listed('dev-1').scanned, false, 'the key from before the sign-out is still trusted');
+  assert.deepEqual(ids(auth().otherBindings).sort(), ['dev-1', 'dev-2']);
+  assert.equal(listed('dev-1'), undefined, 'the key from before the sign-out is still trusted');
   assert.equal(JSON.stringify(await app.cloud.getComputers()).includes(b64(publicKey(keys['dev-1']))), false);
 });
 
@@ -773,6 +791,7 @@ finding('F-120', 'answers for an account stop counting once it is gone from the 
   await settled(auth().signOut(), 3000);
   keychain.failing.keys.clear();
   await auth().signIn(B.email, 'pw');
+  await use('dev-9');
   await idle();
   held.release();
   await settled(late, 3000);
@@ -787,8 +806,8 @@ test('an account that cannot be removed from the keychain stays signed in, and s
   assert.equal((await settled(auth().signOut(), 3000))[0], 'rejected');
   assert.equal(auth().account?.email, A.email);
   assert.equal((await app.cloud.getAccount())?.email, A.email);
-  assert.deepEqual(ids(auth().computers).sort(), ['dev-1', 'dev-2']);
-  assert.equal((await app.cloud.getComputers()).find((c) => c.id === 'dev-1')?.scanned, true);
+  assert.deepEqual(ids([...auth().computers, ...auth().otherBindings]).sort(), ['dev-1', 'dev-2']);
+  assert.equal((await app.cloud.getComputers()).find((c) => c.id === ID['dev-1'])?.scanned, true);
   keychain.failing.keys.clear();
   assert.equal((await settled(auth().signOut(), 3000))[0], 'resolved');
   assert.equal(await app.cloud.getAccount(), null);
@@ -804,7 +823,7 @@ async function openingSlowly() {
   app.cloud.closeRelay();
   const slow = gate();
   server.handlers.upgrade = (req) => (req.url.includes('device=dev-2') ? slow.passed : undefined);
-  const early = auth().selectComputer('dev-2');
+  const early = auth().selectComputer(ID['dev-2']);
   early.catch(() => {});
   await sleep(100);
   return { early, open: slow.open };
@@ -813,7 +832,7 @@ finding('F-118', 'the computer that was chosen last is the current one, however 
   await use('dev-2');
   await use('dev-1');
   const { early, open } = await openingSlowly();
-  await auth().selectComputer('dev-1');
+  await auth().selectComputer(ID['dev-1']);
   assertCurrent('dev-1');
   open();
   assert.equal((await settled(early, 5000))[0], 'resolved', 'the earlier choice neither ended nor failed quietly');
@@ -838,17 +857,16 @@ finding('F-118', 'leaving the computers behind is not undone by a computer that 
 
 finding('F-118', 'going back to the computer on the local network is not undone by a computer that was still being opened', async () => {
   await use('dev-2');
-  await auth().pair(LAN, 'pairing-code');
-  await auth().selectComputer('dev-2');
+  await pairLan();
+  await auth().selectComputer(ID['dev-2']);
   const { early, open } = await openingSlowly();
-  await auth().selectLan();
+  await auth().selectComputer(LAN.id);
   open();
   assert.equal((await settled(early, 5000))[0], 'resolved', 'the earlier choice neither ended nor failed quietly');
   await idle();
-  assert.equal(auth().computer?.kind, 'lan');
-  assert.equal(app.api.getCloudComputer(), null);
+  assertOnLan();
   await relaunch();
-  assert.equal(auth().computer?.kind, 'lan');
+  assertOnLan();
 });
 
 // ── F-119: a computer that leaves the account while it is being opened ────────
@@ -858,7 +876,7 @@ finding('F-119', 'opening a computer that left the account in the meantime fails
   await use('dev-1');
   // The connection is there; the note of which computer is open is being written.
   const held = keychain.holdWrite('yu_selected_computer');
-  const opening = auth().selectComputer('dev-2');
+  const opening = auth().selectComputer(ID['dev-2']);
   opening.catch(() => {});
   await until(() => held.reached);
   world.lists[A.email] = [device('dev-1')];

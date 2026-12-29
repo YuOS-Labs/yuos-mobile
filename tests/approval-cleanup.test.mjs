@@ -2,15 +2,16 @@
 // of a computer goes when the computer does. That is its own record of the approval and the entry
 // in the phone's native key store. (The chat state of F-14 is in `computer-cleanup.test.mjs`.)
 // Approvals are set up through `stores/approvalsStore.ts`, as the settings page does, on whichever
-// computer `stores/authStore.ts` made the current one. That no record is left is checked by looking
+// computer `stores/authStore.ts` made the current one. The computers of the account are claimed with
+// their codes; the ones on the local network are paired directly, without the account. That no record is left is checked by looking
 // for its identifiers in the whole keychain, so it does not matter how records are stored.
 // The native module is a stand-in that only notes tags; keys and signatures are not covered here.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { finding, replace, restart, b64, random } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
+import { directComputer, directPairing, stableId } from './support/bindings.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 import * as native from './stubs/local/modules__approval-key.mjs';
 import { toasts } from './stubs/local/stores__toastStore.mjs';
@@ -51,7 +52,7 @@ function approvalsOf(name) {
 // ── The account and its two computers ────────────────────────────────────────
 const CLOUD = ['dev-1', 'dev-2'];
 const keys = Object.fromEntries(CLOUD.map((id) => [id, random(32)]));
-/** By the id the app has for the computer: its device id, or its address on the local network. */
+/** By the name the tests have for the computer. */
 const approvals = Object.fromEntries(CLOUD.map((id) => [id, approvalsOf(id)]));
 const pcs = Object.fromEntries(CLOUD.map((id) => [id, computer(keys[id], {
   respond: ({ method, path }) => ({ status: 200, body: JSON.stringify(approvals[id].answer(method, path) ?? {}) }),
@@ -75,24 +76,16 @@ const server = await startCloud({
 });
 
 // ── Two computers on the local network ───────────────────────────────────────
-const lanServers = [];
-async function startLanComputer(name) {
+function startLanComputer(name) {
   const known = approvalsOf(name);
-  const lan = http.createServer((req, res) => {
-    req.resume();
-    if (req.url === '/api/auth/token') {
-      return res.end(JSON.stringify({ access_token: `token-${name}`, expires_at: Math.floor(Date.now() / 1000) + 3600 }));
-    }
-    res.end(JSON.stringify(known.answer(req.method, req.url) ?? {}));
-  });
-  await new Promise((resolve) => lan.listen(0, '127.0.0.1', resolve));
-  lanServers.push(lan);
-  const address = `http://127.0.0.1:${lan.address().port}`;
-  approvals[address] = known;
-  return address;
+  approvals[name] = known;
+  return directComputer(({ method, path }) => ({ status: 200, body: JSON.stringify(known.answer(method, path) ?? {}) }));
 }
-const X = await startLanComputer('lan-x');
-const Y = await startLanComputer('lan-y');
+const LAN = { 'lan-x': await startLanComputer('lan-x'), 'lan-y': await startLanComputer('lan-y') };
+const [X, Y] = Object.keys(LAN);
+/** The id the app has for each computer: that of its key, however the phone reaches it. */
+const ID = { ...Object.fromEntries(CLOUD.map((id) => [id, stableId(keys[id])])), [X]: LAN[X].id, [Y]: LAN[Y].id };
+const nameOf = (id) => Object.keys(ID).find((name) => ID[name] === id);
 
 // ── The app ──────────────────────────────────────────────────────────────────
 let app = null;
@@ -107,6 +100,7 @@ async function startApp() {
     auth: (await load('stores/authStore.ts')).useAuthStore,
     approvals: (await load('stores/approvalsStore.ts')).useApprovalsStore,
     cloud: await load('services/cloud.ts'),
+    pairDirect: await directPairing(load),
   };
   await auth().restoreToken();
 }
@@ -122,37 +116,40 @@ beforeEach(async () => {
 after(() => {
   app?.cloud.closeRelay();
   server.close();
-  for (const lan of lanServers) {
-    lan.closeAllConnections();
-    lan.close();
-  }
+  for (const lan of Object.values(LAN)) lan.close();
 });
 
 const signIn = () => auth().signIn(ACCOUNT.email, 'pw');
 /** The app is on this computer now. Its pages start over with approvals whenever the computer changes. */
-function arrivedAt(id) {
-  assert.equal(auth().computer?.id, id, 'the test did not get to the computer it is about');
+function arrivedAt(name) {
+  assert.equal(auth().computer?.id, ID[name], 'the test did not get to the computer it is about');
   approver().reset();
 }
 /** Goes to a computer the phone already has. */
-async function open(id) {
-  await (id === auth().lanAddress ? auth().selectLan() : auth().selectComputer(id));
-  arrivedAt(id);
+async function open(name) {
+  await auth().selectComputer(ID[name]);
+  arrivedAt(name);
 }
 /** Scans the code of a computer of the account and opens it. */
 async function scan(id) {
   await auth().addComputer(`yuos://bind?p=pair-${id}&k=${b64(publicKey(keys[id]))}&t=${b64(random(32))}`);
   await open(id);
 }
-async function pairLan(address) {
-  await auth().pair(address, 'pairing-code');
-  arrivedAt(address);
+/** Scans the code a computer on the local network shows and opens it. */
+async function pairLan(name) {
+  assert.equal(await app.pairDirect(LAN[name]), ID[name]);
+  await open(name);
+}
+/** Forgets the direct connection, the only way the phone reaches a computer on the local network. */
+async function forgetLan(name) {
+  await auth().removeDirectComputer(ID[name]);
+  assert.ok(!auth().computers.some((c) => c.id === ID[name]), 'the computer is still paired');
 }
 
 // ── Approvals ────────────────────────────────────────────────────────────────
 /** Sets up approvals on the current computer. Returns what the phone calls it: { id, tag }. */
 async function enroll() {
-  const at = auth().computer.id;
+  const at = nameOf(auth().computer.id);
   await approver().enroll();
   assert.ok(approver().enrollment, `approvals could not be set up: ${JSON.stringify(toasts)}`);
   approvals[at].confirm();
@@ -251,7 +248,7 @@ for (const [when, prepare] of [
 for (const [which, removed, kept] of [['the current computer', 'dev-2', 'dev-1'], ['another computer', 'dev-1', 'dev-2']]) {
   finding('F-124', `removing ${which} clears its approvals and leaves those of the others`, async () => {
     const phones = await enrollEverywhere();
-    await auth().removeComputer(removed);
+    await auth().removeComputer(ID[removed]);
     assertGone(phones[removed]);
     await assertKept(kept, phones[kept]);
     await assertKept(X, phones[X]);
@@ -263,21 +260,24 @@ for (const [which, removed, kept] of [['the current computer', 'dev-2', 'dev-1']
 
 // ── The computer on the local network ────────────────────────────────────────
 
-finding('F-124', 'disconnecting from a computer on the local network clears its approvals and leaves those of the account', async () => {
+// Leaving such a computer (`disconnect()`) keeps it paired. It goes when its direct connection is forgotten.
+finding('F-124', 'forgetting a computer on the local network clears its approvals and leaves those of the account', async () => {
   const phones = await enrollEverywhere();
   await open(X);
-  await auth().disconnect();
-  assert.equal(auth().lanAddress, null);
+  await forgetLan(X);
   assertGone(phones[X]);
   for (const id of CLOUD) await assertKept(id, phones[id]);
   await pairLan(X);
   await assertNotSetUp();
 });
 
+// Pairing a second computer no longer takes the place of the first: each is kept under its own id
+// until it is forgotten. So the first is forgotten here, and the second starts with nothing of it.
 for (const [when, current] of [['it is in use', X], ['a computer of the account is in use', 'dev-2']]) {
-  finding('F-124', `pairing another computer on the local network while ${when} clears the approvals of the one before`, async () => {
+  finding('F-124', `pairing another computer on the local network in place of the one before, forgotten while ${when}, clears the approvals of the one before`, async () => {
     const phones = await enrollEverywhere();
     await open(current);
+    await forgetLan(X);
     await pairLan(Y);
     assertGone(phones[X]);
     await assertNotSetUp();

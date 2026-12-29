@@ -8,10 +8,10 @@
 // the card of another computer busy, or tick it.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { finding, restart, b64, random, sleep, until } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
+import { directComputer, directPairing, stableId } from './support/bindings.mjs';
 import { mount } from './support/hooks.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 
@@ -34,14 +34,10 @@ const server = await startCloud({
   },
 });
 
-// A computer on the local network.
-const lan = http.createServer(async (req, res) => {
-  for await (const _ of req) { /* the body is not looked at */ }
-  if (req.url === '/api/auth/token') return res.end(JSON.stringify({ access_token: 'lan-token', expires_at: Math.floor(Date.now() / 1000) + 3600 }));
-  res.end(JSON.stringify({ hostname: 'lan-pc', model: 'm', provider: 'p', version: '1' }));
-});
-await new Promise((resolve) => lan.listen(0, '127.0.0.1', resolve));
-const LAN = `http://127.0.0.1:${lan.address().port}`;
+// A computer on the local network, paired directly.
+const LAN = await directComputer(() => ({ status: 200, body: JSON.stringify({ hostname: 'lan-pc', model: 'm', provider: 'p', version: '1' }) }));
+/** The id the app has for each computer of the account: that of its key. Downloads are filed under it. */
+const ID = Object.fromEntries(Object.entries(keys).map(([id, key]) => [id, stableId(key)]));
 
 // The app, started anew for every test, with the user signed in and both computers scanned.
 let app = null;
@@ -68,6 +64,7 @@ beforeEach(async () => {
     transfers: await load('services/transfers.ts'),
     // Before the fix there is no such hook; the tests then fail where they mount it.
     hook: await load('hooks/useDownload.ts').catch(() => ({})),
+    pairDirect: await directPairing(load),
   };
   await auth().restoreToken();
   await auth().signIn('user@example.test', 'pw');
@@ -79,9 +76,12 @@ after(() => {
   for (const view of views.splice(0)) view.unmount();
   app?.cloud.closeRelay();
   server.close();
-  lan.closeAllConnections();
-  lan.close();
+  LAN.close();
 });
+/** Scans the code the computer on the local network shows and opens it. */
+async function pairLan() {
+  await auth().selectComputer(await app.pairDirect(LAN));
+}
 
 const PATH = '/home/user/report.txt';
 /** What the card of `path` shows: the hook's value, kept up to date as a mounted card is. */
@@ -99,22 +99,22 @@ const shows = (view, expected) => until(() => {
 }).catch(() => assert.deepEqual(view.current, expected));
 
 finding('F-121', 'the card of a file shows the download from the selected computer', async () => {
-  await auth().selectComputer('dev-1');
-  assert.equal(selected(), 'cloud:dev-1');
+  await auth().selectComputer(ID['dev-1']);
+  assert.equal(selected(), ID['dev-1']);
   const view = card();
   assert.equal(view.current, undefined, 'a file that was never asked for has something to show');
   // A card that is already on the screen follows the download as it goes.
   for (const download of [
-    { progress: 0, computer: 'cloud:dev-1' },
-    { progress: 0.4, computer: 'cloud:dev-1' },
-    { progress: 1, done: true, computer: 'cloud:dev-1' },
-    { progress: 0, error: true, computer: 'cloud:dev-1' },
+    { progress: 0, computer: ID['dev-1'] },
+    { progress: 0.4, computer: ID['dev-1'] },
+    { progress: 1, done: true, computer: ID['dev-1'] },
+    { progress: 0, error: true, computer: ID['dev-1'] },
   ]) {
     put(download);
     await shows(view, download);
   }
   // So does one that comes onto the screen later.
-  assert.deepEqual(card().current, { progress: 0, error: true, computer: 'cloud:dev-1' });
+  assert.deepEqual(card().current, { progress: 0, error: true, computer: ID['dev-1'] });
   assert.equal(card('/home/user/other.txt').current, undefined, 'the card of another file shows this download');
 });
 
@@ -125,46 +125,46 @@ const states = [
 ];
 for (const [what, download] of states) {
   finding('F-121', `a download that is ${what} on the computer the user left does not show on the card of another computer`, async () => {
-    await auth().selectComputer('dev-1');
+    await auth().selectComputer(ID['dev-1']);
     const left = { ...download, computer: selected() };
     put(left);
     const view = card();
     await shows(view, left);
-    await auth().selectComputer('dev-2');
+    await auth().selectComputer(ID['dev-2']);
     await shows(view, undefined);
     assert.equal(card().current, undefined, 'a card that comes onto the screen now shows the other computer\'s download');
     // The second computer's own download of the path shows as usual...
     const own = { progress: 0.1, computer: selected() };
-    assert.equal(own.computer, 'cloud:dev-2');
+    assert.equal(own.computer, ID['dev-2']);
     put(own);
     await shows(view, own);
     // ...and not on the first computer, once the user is back there.
-    await auth().selectComputer('dev-1');
+    await auth().selectComputer(ID['dev-1']);
     await shows(view, undefined);
   });
 
   finding('F-121', `a download that is ${what} on a computer of the account does not show on the card of a computer on the local network, nor the other way round`, async () => {
-    await auth().selectComputer('dev-1');
+    await auth().selectComputer(ID['dev-1']);
     const left = { ...download, computer: selected() };
     put(left);
     const view = card();
     await shows(view, left);
-    await auth().pair(LAN, 'pairing-code');
-    assert.equal(selected(), `lan:${LAN}`);
+    await pairLan();
+    assert.equal(selected(), LAN.id);
     await shows(view, undefined);
     const own = { ...download, computer: selected() };
     put(own);
     await shows(view, own);
-    await auth().selectComputer('dev-1');
+    await auth().selectComputer(ID['dev-1']);
     await shows(view, undefined);
     // Back on the local network, what was put there shows again.
-    await auth().selectLan();
+    await auth().selectComputer(LAN.id);
     await shows(view, own);
   });
 }
 
 finding('F-121', 'no card shows a download when no computer is selected', async () => {
-  await auth().pair(LAN, 'pairing-code');
+  await pairLan();
   const left = { progress: 0.4, computer: selected() };
   put(left);
   const view = card();

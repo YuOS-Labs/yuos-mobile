@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { finding, restart, b64, random, until, gate } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
+import { stableId } from './support/bindings.mjs';
 import { mount } from './support/hooks.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 import { device as phone, prompts, reset as resetPhone } from './stubs/expo-local-authentication.mjs';
@@ -25,8 +26,10 @@ const TEN_MINUTES = 10 * 60 * 1000;
 const HALF_AN_HOUR = 30 * 60 * 1000;
 const TASKS = '/(tabs)/today/tasks';
 
-// Two computers of one account.
+// Two computers of one account. The account and its notifications call them 'dev-1' and 'dev-2';
+// the app knows each by the id of its key.
 const keys = { 'dev-1': random(32), 'dev-2': random(32) };
+const ID = Object.fromEntries(Object.entries(keys).map(([id, key]) => [id, stableId(key)]));
 const META = JSON.stringify({ hostname: 'pc', model: 'model', provider: 'provider', version: '1.0' });
 const pcs = Object.fromEntries(Object.entries(keys).map(([id, key]) => [id, computer(key, { respond: () => ({ status: 200, body: META }) })]));
 const PAIRINGS = { 'pair-1': 'dev-1', 'pair-2': 'dev-2' };
@@ -153,9 +156,9 @@ async function becomes(status, why) {
 }
 /** The user chooses a computer; its settings, if it has any, have been read when this returns. */
 async function choose(id) {
-  await app.auth().selectComputer(id);
+  await app.auth().selectComputer(ID[id]);
   await settle();
-  assert.equal(app.auth().computer.id, id);
+  assert.equal(app.auth().computer.id, ID[id]);
 }
 
 /** The app is started on dev-1 with the lock on, and the person holding the phone dismisses the prompt. */
@@ -165,7 +168,7 @@ async function startLocked() {
   phone.answer = 'user_cancel';
   await start();
   await becomes('locked', 'the app is not locked after the prompt was dismissed');
-  assert.equal(app.auth().computer.id, 'dev-1');
+  assert.equal(app.auth().computer.id, ID['dev-1']);
 }
 /** The lock screen's button is pressed and the prompt, if there is one, passed. */
 async function unlock() {
@@ -211,7 +214,7 @@ finding('F-6', 'the lock and its timeout stay as they were set when another comp
   await app.settings().setBiometricEnabled(true);
   await app.settings().setBiometricLockTimeoutMs(TEN_MINUTES);
   await choose('dev-2');
-  assert.equal(app.auth().computer.id, 'dev-2');
+  assert.equal(app.auth().computer.id, ID['dev-2']);
   assert.equal(app.settings().biometricEnabled, true, 'the lock went off with the change of computer');
   assert.equal(app.settings().biometricLockTimeoutMs, TEN_MINUTES);
 });
@@ -224,7 +227,7 @@ finding('F-6', 'a lock switched on at one computer asks when the app is started 
   phone.answer = 'user_cancel';
   await start();
   await becomes('locked', 'the app is not locked');
-  assert.equal(app.auth().computer.id, 'dev-2');
+  assert.equal(app.auth().computer.id, ID['dev-2']);
   assert.ok(prompts.length > 0, 'the app did not ask');
   assert.equal(app.settings().biometricLockTimeoutMs, TEN_MINUTES);
 });
@@ -273,7 +276,7 @@ finding('F-6', 'a locked app stays locked when another computer becomes the curr
   await choose('dev-2');
   await app.reload();
   await settle();
-  assert.equal(app.auth().computer.id, 'dev-2');
+  assert.equal(app.auth().computer.id, ID['dev-2']);
   assert.ok(!app.seen.includes('unlocked'), `the app opened by itself: ${app.seen.join(' → ')}`);
   await becomes('locked', 'the app is not locked');
   await unlock();
@@ -338,15 +341,15 @@ function assertNothingHappened(why) {
   assert.deepEqual(replaced, [], `${why}: a page was opened`);
   assert.deepEqual(alerts, [], `${why}: a message was shown`);
   assert.deepEqual(asked, [], `${why}: the app went to another computer`);
-  assert.equal(app.auth().computer.id, 'dev-1', `${why}: the computer was changed`);
-  assert.equal(keychain.find('yu_selected_computer')?.value, 'dev-1', `${why}: another computer was stored as the chosen one`);
+  assert.equal(app.auth().computer.id, ID['dev-1'], `${why}: the computer was changed`);
+  assert.equal(keychain.find('yu_selected_computer')?.value, ID['dev-1'], `${why}: another computer was stored as the chosen one`);
 }
 /** The waiting requests of `id` were opened, once; with the lock on, locking and unlocking does not open them again. */
 async function assertOpenedOnce(id) {
   await settle();
   assert.deepEqual(pushed, [TASKS], 'the waiting requests were not opened exactly once after the unlock');
   assert.deepEqual(replaced, [], 'another page was opened as well');
-  assert.equal(app.auth().computer.id, id);
+  assert.equal(app.auth().computer.id, ID[id]);
   phone.answer = 'success';
   await becomes('unlocked', 'the app is not open');
   if (app.settings().biometricEnabled) {
@@ -356,7 +359,7 @@ async function assertOpenedOnce(id) {
   assert.deepEqual(pushed, [TASKS], 'the same tap was acted on again');
   assert.deepEqual(replaced, [], 'the same tap was acted on again');
   assert.deepEqual(alerts, []);
-  assert.equal(app.auth().computer.id, id);
+  assert.equal(app.auth().computer.id, ID[id]);
 }
 
 for (const [which, id] of [['the current computer', 'dev-1'], ['another computer', 'dev-2']]) {
@@ -424,5 +427,5 @@ finding('F-6', 'a tap that waited for the unlock says why when its computer cann
   assert.deepEqual(alerts.map(({ title, message }) => ({ title, message })), [{ title: 'PC dev-2', message: 'Your computer is offline.' }], 'the user was not told, once, why the switch failed');
   assert.deepEqual(pushed, [], 'the page opened with the requests of another computer');
   assert.deepEqual(replaced, [], 'a page was opened although the switch failed');
-  assert.equal(app.auth().computer.id, 'dev-1');
+  assert.equal(app.auth().computer.id, ID['dev-1']);
 });

@@ -2,11 +2,14 @@
 // (Finding 4 of the review of stage M1.) The notification names the computer that waits.
 // The page it opens shows the requests of the current computer, so it must not open
 // before that computer is the current one, and not at all when it cannot become it.
+// A notification names the computer by the id of its registration with the account ('dev-1');
+// the app knows a computer by the id of its key.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { finding, repo, b64, random, sleep, until, gate } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
+import { stableId } from './support/bindings.mjs';
 import { mount } from './support/hooks.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 import { tap, clearLastNotificationResponse } from './stubs/expo-notifications.mjs';
@@ -17,6 +20,8 @@ const keys = { 'dev-1': random(32), 'dev-2': random(32) };
 const pcs = Object.fromEntries(Object.entries(keys).map(([id, key]) => [id, computer(key)]));
 const device = (id, key = keys[id]) => ({ id, name: `PC ${id}`, online: true, pc_public_key: b64(publicKey(key)) });
 const PAIRINGS = { 'pair-1': 'dev-1', 'pair-2': 'dev-2' };
+/** The id the app has for each computer. */
+const ID = Object.fromEntries(Object.entries(keys).map(([id, key]) => [id, stableId(key)]));
 const world = { devices: [], offline: [] };
 const server = await startCloud({
   api: ({ path }) => {
@@ -58,7 +63,7 @@ beforeEach(async () => {
   await auth().signIn('user@example.test', 'pw');
   for (const id of ['dev-2', 'dev-1']) {
     await auth().addComputer(qr(id));
-    await auth().selectComputer(id);
+    await auth().selectComputer(ID[id]);
   }
   pushed.length = 0;
   replaced.length = 0;
@@ -72,7 +77,7 @@ test('a tap on a notification of the current computer opens its waiting requests
   tap(waiting('dev-1'));
   await until(() => pushed.length > 0);
   assert.deepEqual(pushed, [TASKS]);
-  assert.equal(auth().computer.id, 'dev-1');
+  assert.equal(auth().computer.id, ID['dev-1']);
   assert.deepEqual(alerts, []);
 });
 
@@ -82,20 +87,20 @@ test('a notification that does not name a computer selects and opens nothing', a
   await aMoment();
   assert.equal(select.mock.callCount(), 0);
   assert.deepEqual(pushed, []);
-  assert.equal(auth().computer.id, 'dev-1');
+  assert.equal(auth().computer.id, ID['dev-1']);
 });
 
 test('a notification about something else opens nothing', async () => {
   tap({ kind: 'task.done', device_id: 'dev-2' });
   await aMoment();
   assert.deepEqual(pushed, []);
-  assert.equal(auth().computer.id, 'dev-1');
+  assert.equal(auth().computer.id, ID['dev-1']);
 });
 
 test('a tap on a notification of another computer switches to it and opens its waiting requests', async () => {
   tap(waiting('dev-2'));
   await until(() => pushed.length > 0);
-  await until(() => auth().computer?.id === 'dev-2');
+  await until(() => auth().computer?.id === ID['dev-2']);
   assert.deepEqual(pushed, [TASKS]);
   assert.deepEqual(alerts, []);
 });
@@ -108,11 +113,11 @@ finding('F-104', 'the waiting requests open only once the other computer is the 
   tap(waiting('dev-2'));
   await aMoment();
   assert.deepEqual(pushed, [], 'the page opened while the app was still on the other computer');
-  assert.equal(auth().computer.id, 'dev-1');
+  assert.equal(auth().computer.id, ID['dev-1']);
   slow.open();
   await until(() => pushed.length > 0);
   assert.deepEqual(pushed, [TASKS]);
-  assert.equal(auth().computer.id, 'dev-2', 'the page opened before the computer of the notification was the current one');
+  assert.equal(auth().computer.id, ID['dev-2'], 'the page opened before the computer of the notification was the current one');
   assert.deepEqual(alerts, []);
 });
 
@@ -125,7 +130,7 @@ async function assertToldAndStayed(title, message) {
   assert.equal(alerts.length, 1);
   assert.equal(alerts[0].title, title);
   assert.equal(alerts[0].message, message);
-  assert.equal(auth().computer.id, 'dev-1');
+  assert.equal(auth().computer.id, ID['dev-1']);
   assert.equal(auth().isAuthenticated, true);
 }
 
@@ -159,7 +164,7 @@ test('a second tap while the first is still switching ends on the computer of th
   slow.open();
   await until(() => pushed.length > 0);
   await aMoment();
-  assert.equal(auth().computer.id, 'dev-2');
+  assert.equal(auth().computer.id, ID['dev-2']);
   assert.ok(pushed.length >= 1 && pushed.every((href) => href === TASKS));
 });
 
@@ -188,12 +193,12 @@ for (const [which, later, opened] of [
     if (opened.length) await until(() => pushed.length > 0);
     else await aMoment();
     assert.deepEqual(pushed, opened);
-    assert.equal(auth().computer.id, 'dev-1');
+    assert.equal(auth().computer.id, ID['dev-1']);
     open();
     await aWhile();
-    assert.equal(auth().computer.id, 'dev-1', 'the earlier tap took the user to its computer after all');
+    assert.equal(auth().computer.id, ID['dev-1'], 'the earlier tap took the user to its computer after all');
     assert.deepEqual(pushed, opened, 'the earlier tap opened the page');
     assert.deepEqual(alerts, []);
-    assert.equal(keychain.find('yu_selected_computer')?.value, 'dev-1', 'after a restart the app would open the computer of the earlier tap');
+    assert.equal(keychain.find('yu_selected_computer')?.value, ID['dev-1'], 'after a restart the app would open the computer of the earlier tap');
   });
 }

@@ -3,15 +3,16 @@
 // computer or disconnecting) that is about the download cache. F-14 itself is closed with the
 // chat state in computer-cleanup.test.mjs, so this part has an id of its own.
 // Files are downloaded with `services/transfers.ts` from whichever computer `stores/authStore.ts`
-// made the current one. What is left is found by the content of the files anywhere on the disk,
+// made the current one. The computers of the account are claimed with their codes; the ones on the
+// local network are paired directly, without the account. What is left is found by the content of the files anywhere on the disk,
 // so it does not matter how the cache is laid out. Approval keys are not covered here.
 import { createHash } from 'node:crypto';
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { finding, replace, restart, b64, random, text } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
+import { directComputer, directPairing, stableId } from './support/bindings.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 import { disk, reset as resetDisk } from './stubs/expo-file-system.mjs';
 
@@ -28,7 +29,6 @@ const fetched = {};
 function answer(name, target) {
   const url = new URL(target, 'http://computer');
   const json = (value, status = 200) => ({ status, body: JSON.stringify(value) });
-  if (url.pathname === '/api/auth/token') return json({ access_token: `token-${name}`, expires_at: Math.floor(Date.now() / 1000) + 3600 });
   if (!url.pathname.startsWith('/api/transfers/')) return json({ features: { file_digest: 1 }, hostname: name, model: 'm', provider: 'p', version: '1' });
   const path = url.searchParams.get('path');
   const content = filesOf(name)[PATHS.indexOf(path)];
@@ -66,19 +66,11 @@ const server = await startCloud({
 });
 
 // ── Two computers on the local network ───────────────────────────────────────
-const lanServers = [];
-async function startLanComputer(name) {
-  const lan = http.createServer((req, res) => {
-    req.resume();
-    const { status, body } = answer(name, req.url);
-    res.writeHead(status).end(body);
-  });
-  await new Promise((resolve) => lan.listen(0, '127.0.0.1', resolve));
-  lanServers.push(lan);
-  return `http://127.0.0.1:${lan.address().port}`;
-}
+const startLanComputer = (name) => directComputer((request) => answer(name, request.path));
 const LAN = { 'lan-x': await startLanComputer('lan-x'), 'lan-y': await startLanComputer('lan-y') };
 const EVERY = [...CLOUD, ...Object.keys(LAN)];
+/** The id the app has for each computer: that of its key, however the phone reaches it. */
+const ID = Object.fromEntries(EVERY.map((name) => [name, LAN[name]?.id ?? stableId(keys[name])]));
 
 // ── The app ──────────────────────────────────────────────────────────────────
 let app = null;
@@ -91,6 +83,7 @@ async function launch() {
     store: (await load('stores/authStore.ts')).useAuthStore,
     cloud: await load('services/cloud.ts'),
     transfers: (await load('services/transfers.ts')).useTransferStore,
+    pairDirect: await directPairing(load),
   };
   await auth().restoreToken();
 }
@@ -104,30 +97,33 @@ beforeEach(async () => {
 after(() => {
   app?.cloud.closeRelay();
   server.close();
-  for (const lan of lanServers) {
-    lan.closeAllConnections();
-    lan.close();
-  }
+  for (const lan of Object.values(LAN)) lan.close();
 });
 
-const assertCurrent = (id) => assert.equal(auth().computer?.id, id, 'the test did not get to the computer it is about');
+const assertCurrent = (name) => assert.equal(auth().computer?.id, ID[name], 'the test did not get to the computer it is about');
 const signIn = () => auth().signIn(ACCOUNT.email, 'pw');
 async function signOut() {
   await auth().signOut();
   assert.equal(auth().account, null);
 }
-async function select(id) {
-  await auth().selectComputer(id);
-  assertCurrent(id);
+async function select(name) {
+  await auth().selectComputer(ID[name]);
+  assertCurrent(name);
 }
 /** Scans the code of a computer of the account and opens it. */
 async function scan(id) {
   await auth().addComputer(`yuos://bind?p=pair-${id}&k=${b64(publicKey(keys[id]))}&t=${b64(random(32))}`);
   await select(id);
 }
+/** Scans the code a computer on the local network shows and opens it. */
 async function pairLan(name) {
-  await auth().pair(LAN[name], 'pairing-code');
-  assertCurrent(LAN[name]);
+  assert.equal(await app.pairDirect(LAN[name]), ID[name]);
+  await select(name);
+}
+/** Forgets the direct connection, the only way the phone reaches a computer on the local network. */
+async function forgetLan(name) {
+  await auth().removeDirectComputer(ID[name]);
+  assert.ok(!auth().computers.some((c) => c.id === ID[name]), 'the computer is still paired');
 }
 
 // ── Downloads ────────────────────────────────────────────────────────────────
@@ -180,8 +176,7 @@ test('switching between computers keeps the downloads of each', async () => {
     assertKept('lan-x', ...CLOUD);
     await assertReused(id);
   }
-  await auth().selectLan();
-  assertCurrent(LAN['lan-x']);
+  await select('lan-x');
   assertKept('lan-x', ...CLOUD);
   await assertReused('lan-x');
 });
@@ -198,25 +193,23 @@ test('signing out keeps the downloads of the computer on the local network, whic
   await downloadFromAll();
   await signOut();
   assertKept('lan-x');
-  await auth().selectLan();
-  assertCurrent(LAN['lan-x']);
+  await select('lan-x');
   await assertReused('lan-x');
 });
 
 test('removing a computer keeps the downloads of the others', async () => {
   await downloadFromAll();
-  await auth().removeComputer('dev-1');
+  await auth().removeComputer(ID['dev-1']);
   assertKept('lan-x', 'dev-2');
   assertCurrent('dev-2');
   await assertReused('dev-2');
 });
 
-test('disconnecting from the computer on the local network keeps the downloads of the account\'s computers', async () => {
+// Leaving such a computer (`disconnect()`) keeps it paired. It goes when its direct connection is forgotten.
+test('forgetting the computer on the local network keeps the downloads of the account\'s computers', async () => {
   await downloadFromAll();
-  await auth().selectLan();
-  assertCurrent(LAN['lan-x']);
-  await auth().disconnect();
-  assert.equal(auth().lanAddress, null);
+  await select('lan-x');
+  await forgetLan('lan-x');
   assertKept(...CLOUD);
   await select('dev-1');
   await assertReused('dev-1');
@@ -236,11 +229,10 @@ finding('F-123', 'signing out deletes the downloads of every computer of the acc
 
 finding('F-123', 'signing out while the computer on the local network is in use deletes only the downloads of the account\'s computers', async () => {
   await downloadFromAll();
-  await auth().selectLan();
-  assertCurrent(LAN['lan-x']);
+  await select('lan-x');
   await signOut();
   assertGone(...CLOUD);
-  assertCurrent(LAN['lan-x']);
+  assertCurrent('lan-x');
   assertKept('lan-x');
 });
 
@@ -258,7 +250,7 @@ finding('F-123', 'signing out deletes downloads made before the app was restarte
 for (const [which, removed, kept] of [['the current computer', 'dev-2', 'dev-1'], ['another computer', 'dev-1', 'dev-2']]) {
   finding('F-123', `removing ${which} deletes its downloads and no others`, async () => {
     await downloadFromAll();
-    await auth().removeComputer(removed);
+    await auth().removeComputer(ID[removed]);
     assertGone(removed);
     assertKept('lan-x', kept);
   });
@@ -266,22 +258,22 @@ for (const [which, removed, kept] of [['the current computer', 'dev-2', 'dev-1']
 
 // ── The computer on the local network ────────────────────────────────────────
 
-finding('F-123', 'disconnecting from the computer on the local network deletes its downloads and no others', async () => {
+finding('F-123', 'forgetting the computer on the local network deletes its downloads and no others', async () => {
   await downloadFromAll();
-  await auth().selectLan();
-  assertCurrent(LAN['lan-x']);
-  await auth().disconnect();
-  assert.equal(auth().lanAddress, null);
+  await select('lan-x');
+  await forgetLan('lan-x');
   assertGone('lan-x');
   assertKept(...CLOUD);
 });
 
-// The first computer is never disconnected; pairing the second one replaces it.
+// Pairing a second computer no longer takes the place of the first: each is kept under its own id
+// until it is forgotten. So the first is forgotten here, and the second gets nothing of it.
 for (const [when, from] of [['while it is in use', 'lan-x'], ['while a computer of the account is in use', 'dev-2']]) {
-  finding('F-123', `pairing another computer on the local network ${when} deletes the downloads of the one it replaces`, async () => {
+  finding('F-123', `pairing another computer on the local network in place of the one before, forgotten ${when}, deletes the downloads of the one it replaces`, async () => {
     await downloadFromAll();
-    if (from === 'lan-x') await auth().selectLan();
-    assertCurrent(LAN[from] ?? from);
+    if (from === 'lan-x') await select('lan-x');
+    assertCurrent(from);
+    await forgetLan('lan-x');
     await pairLan('lan-y');
     assertGone('lan-x');
     assertKept(...CLOUD);
