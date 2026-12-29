@@ -1,7 +1,7 @@
 # Yu Mobile
 
-Phone companion for your own Yu OS computer. The app pairs directly with the
-Yu agent web server running on the computer (`yu agent serve`) and gives you:
+Phone companion for your own Yu OS computer. Pair over the local network,
+connect to an HTTPS server you run, or link a Yu cloud account. The app offers:
 
 - Chat with the Yu agent (streamed replies, image attachments, new chat)
 - Chat with a coding agent installed on the computer (Copilot, Claude Code,
@@ -23,12 +23,10 @@ keeps under Today, and lists stay open beside the page they lead to. The layout
 follows the window width (`hooks/useWide.ts`), so a narrow split view gets the
 phone layout.
 
-Cloud accounts and encrypted relay connections are optional. To enable them,
-build with the URL of a YuOS Cloud server in `YUOS_CLOUD_SERVER`. Without it,
-local computer pairing still works, while account and relay features are
-unavailable. When the phone is on the same Wi-Fi as a cloud computer, the app
-connects to it directly (TCP 47913) over the same encrypted channel instead of
-going through the relay.
+Cloud accounts and relay connections are optional. The phone recognizes each
+computer by its public key across all connection methods. It tries saved LAN
+addresses first, then the HTTPS server, then the relay. A cloud-only computer
+can also switch from the relay to a direct connection on the same network.
 
 ## Tech Stack
 
@@ -38,6 +36,7 @@ Expo SDK 54 · React Native 0.81 · Expo Router · NativeWind · Zustand · Type
 
 ```bash
 npm install --cache /tmp/npm-cache
+# Optional, for Yu cloud accounts and relay access
 export YUOS_CLOUD_SERVER=https://your-cloud-server.example.com
 npx expo start
 npx expo start --web      # web browser
@@ -45,7 +44,11 @@ npm run ios               # iOS simulator (dev client)
 npm run android           # Android emulator (dev client)
 ```
 
-Type check: `npx tsc --noEmit`.
+Run `npm run typecheck` to check TypeScript.
+
+Rebuild the native app or development client after pulling the pairing changes.
+Android needs the bundled PhonePairing socket module. Reloading JavaScript or
+opening the project in Expo Go does not install it.
 
 Set `YUOS_CLOUD_SERVER` at build time to an absolute HTTPS URL with a host.
 Custom ports and path prefixes are supported, for example
@@ -66,30 +69,61 @@ env:
 For local builds, put the same variables in `.env.local` (not committed); Expo
 loads it automatically.
 
-Builds without `YUOS_CLOUD_SERVER` connect directly to `yu agent serve`, either
-on the local network or on a server you run (see below). The official server
-URL is not stored in this source repository, but it is included in the released
-app binary so the app can connect to it.
+Both direct pairing methods work without `YUOS_CLOUD_SERVER`. This variable
+configures the optional cloud service. Enter your own computer's HTTPS address
+in the app.
 
 ## Pairing With Your Computer
 
-1. On the computer, start the agent web server: `yu agent serve`
-   (listens on `127.0.0.1:7878` by default). To reach it from a phone on the
-   network, bind to a non-loopback address; that requires TLS:
-   `yu agent serve --bind 0.0.0.0 --port 7878 --tls-cert cert.pem --tls-key key.pem`.
-   You provide the certificate, and the phone must trust it: use a publicly
-   trusted certificate for a domain you control, or install and trust your own
-   certificate authority on the phone.
-2. The pairing code is the bootstrap secret in
-   `~/.local/share/yuos/apps/desktop-shell/agent/web/serve.token`.
-3. In the app, choose "Connect on local network", enter the computer address
-   (e.g. `https://192.168.1.20:7878` or `https://yu.example.com:7878`) and the
-   pairing code, or scan a QR code containing
-   `{"url": "...", "code": "..."}` or `yuos://pair?url=...&code=...`.
+Update Yu OS on the computer first. The native app removes the previous
+server-token pairing on startup. If prompted, pair again using one of the
+methods below. Open **Scan QR code or enter server address** on the sign-in
+page, **Connect computer** on an empty list, or **+** in **Computers**.
 
-The app exchanges the pairing code for short-lived bearer tokens
-(`POST /api/auth/token`) and refreshes them automatically. Credentials are kept
-in secure storage; "Disconnect" in Settings removes them.
+### Same local network
+
+Run `yu cloud pair --lan` on the computer or choose local pairing in
+**Connect phone**. Tap **Scan QR code** on the phone, check the addresses,
+and confirm within five minutes. Allow the phone to reach the computer on
+TCP port 47913. This works without an account or HTTPS certificate.
+
+### Self-hosted HTTPS server
+
+1. Run `yu agent serve`. The default listener is `127.0.0.1:7878`. Put it behind
+   an HTTPS reverse proxy or configure TLS on the server itself. Use a certificate
+   trusted by the phone for the hostname you enter.
+2. In a second terminal, use the same OS user and `YUOS_USER_DATA_DIR` as the
+   server. Run `yu cloud pair --code`. To also display a QR code, use
+   `yu cloud pair --code --url https://yu.example.com/yu` with your public URL.
+3. Enter the HTTPS address and the 12-character, single-use code in the app,
+   or scan the code. Check the address and confirm. The code expires after
+   five minutes. Keep the server running for future connections.
+
+For a reverse proxy, strip the optional path prefix (such as `/yu`), forward
+`/api/phone-pairing` and support HTTP/1.1 WebSocket upgrades at
+`/api/phone-link`. Disable caching, redirects and additional sign-in for these
+paths. Set the idle timeout above 30 seconds.
+
+### Cloud access and computer settings
+
+Sign in to Yu, run `yu cloud pair` or `yu cloud authorize-phone` on the
+computer, then scan and confirm the pairing ID. Only a cloud binding enables
+remote push notifications. Direct connections still work after sign-out.
+
+In **Settings**, tap the computer name to open **Computers**. Tap a row to
+connect or the info button to edit an address, forget both direct addresses
+on this phone, or remove the cloud binding separately. A new address must
+match the saved computer key. To revoke direct access on the computer, also
+run `yu cloud remove-phone <fingerprint> --via direct` there. Other cloud
+bindings are listed under the matching computer or, for unsaved computers,
+under **Account**. Scan a fresh code to use one.
+
+### Browser
+
+The web app uses the server address and the token from
+`~/.local/share/yuos/apps/desktop-shell/agent/web/serve.token`.
+Only the browser exchanges this token at `POST /api/auth/token`. The tokens
+stay in page memory. Reloading the page or choosing **Disconnect** ends access.
 
 ## Project Structure
 
