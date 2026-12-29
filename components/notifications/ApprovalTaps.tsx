@@ -14,6 +14,10 @@ function sender(computers: CloudComputer[], deviceId: string) {
   return computers.find(({ cloud }) => cloud?.device_id === deviceId && cloud.authorized && !cloud.keyChanged);
 }
 
+function alertNotAuthorized() {
+  Alert.alert('Computer', 'This phone is not authorized on this computer yet.');
+}
+
 /** Only this phone's current cloud claim can identify the destination. */
 async function selectTarget(deviceId: unknown, current: () => boolean): Promise<Target | undefined> {
   if (typeof deviceId !== 'string' || !deviceId.trim()) return;
@@ -27,7 +31,8 @@ async function selectTarget(deviceId: unknown, current: () => boolean): Promise<
     // Say why, in the app's own words: nothing from the notification is shown.
     const changed = saved.find(({ cloud }) => cloud?.device_id === deviceId && cloud.keyChanged);
     if (changed) Alert.alert(changed.name, relayErrorMessage(new RelayError('computer_key_changed')));
-    else Alert.alert('Computer', 'This phone is not authorized on this computer yet.');
+    // A claim that was usable at the tap and has since been removed or replaced ends the tap quietly.
+    else if (!match) alertNotAuthorized();
     return;
   }
   if (!match || sender(saved, deviceId)?.id !== match.id || sender(auth.computers, deviceId)?.id !== match.id) return;
@@ -36,7 +41,8 @@ async function selectTarget(deviceId: unknown, current: () => boolean): Promise<
       await selectComputer(match.id, deviceId);
     } catch (e) {
       if (current() && useLockStore.getState().status === 'unlocked' && useAuthStore.getState().account === account) {
-        Alert.alert(match.name, e instanceof RelayError ? relayErrorMessage(e) : 'Could not open this computer.');
+        if (e instanceof RelayError && e.code === 'phone_authorization_required') alertNotAuthorized();
+        else Alert.alert(match.name, e instanceof RelayError ? relayErrorMessage(e) : 'Could not open this computer.');
       }
       return;
     }
