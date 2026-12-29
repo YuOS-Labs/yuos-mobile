@@ -1,16 +1,16 @@
 // F-21: a downloaded file is handed out only when its SHA-256 is the one the computer named.
 // Files are opened with `services/transfers.ts` as the card of a file does, from computers that
-// are chosen through `stores/authStore.ts` and reached over real HTTP or the relay, on this
-// machine. The computers here do what the protocol says and nothing older: without `digest=1`
+// are chosen through `stores/authStore.ts` and reached over real sockets on this machine: paired
+// directly on the local network, or claimed for the account and reached through the relay. The computers here do what the protocol says and nothing older: without `digest=1`
 // or `sha256` they answer 426. A computer stops answering after LIMIT transfer requests, so a
 // phone that asks without end fails a test and does not hang it.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import http from 'node:http';
 import { gate, finding, replace, restart, b64, random, settled, sleep, until, text, utf8 } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
+import { directComputer, directPairing, stableId } from './support/bindings.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 import { disk, CACHE, reset as resetDisk } from './stubs/expo-file-system.mjs';
 import { shared } from './stubs/react-native.mjs';
@@ -43,7 +43,7 @@ function fileServer() {
         files: new Map(), links: new Map(),
         /** How many of the next `stat` requests find the digest not ready yet. */
         hashing: 0,
-        /** No connection gets an answer. */
+        /** No request gets an answer: the connection is cut. */
         down: false,
         /** Called before an answer; what it returns is the answer: 'drop' or { status, body }. */
         onStat: null, onRead: null,
@@ -93,7 +93,6 @@ function fileServer() {
     answer(target) {
       const url = new URL(target, 'http://computer');
       if (pc.down) return 'drop';
-      if (url.pathname === '/api/auth/token') return { status: 200, body: JSON.stringify({ access_token: 'made-up', expires_at: Math.floor(Date.now() / 1000) + 3600 }) };
       if (url.pathname.startsWith('/api/transfers/')) return pc.transfer(url);
       if (url.pathname !== '/api/meta') return { status: 200, body: '{}' };
       pc.metaReads++;
@@ -105,19 +104,15 @@ function fileServer() {
   return pc;
 }
 
+// Computers on the local network, paired directly. Their files can be of any size and content.
 const listeners = [];
 async function onLan() {
   const pc = fileServer();
-  const listener = http.createServer(async (req, res) => {
-    req.resume();
-    const answer = await pc.answer(req.url);
-    if (answer === 'drop') return req.socket.destroy();
-    // No idle connections: their timers would be among those that `quick` runs at once.
-    res.writeHead(answer.status, { Connection: 'close' }).end(answer.body);
-  });
-  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
+  const listener = await directComputer(({ path }) => pc.answer(path));
   listeners.push(listener);
-  pc.address = `http://127.0.0.1:${listener.address().port}`;
+  pc.code = listener.code;
+  /** The id the app has for the computer. */
+  pc.id = listener.id;
   return pc;
 }
 const pc = await onLan();
@@ -133,6 +128,7 @@ const relayEnd = computer(key, {
   },
 });
 const device = { id: 'dev-1', name: 'PC dev-1', online: true, pc_public_key: b64(publicKey(key)) };
+relayed.id = stableId(key);
 let claimed = false;
 const cloudServer = await startCloud({
   api: ({ path }) => {
@@ -155,8 +151,22 @@ async function launch() {
     auth: (await load('stores/authStore.ts')).useAuthStore,
     cloud: await load('services/cloud.ts'),
     transfers: (await load('services/transfers.ts')).useTransferStore,
+    pairDirect: await directPairing(load),
   };
   await auth().restoreToken();
+}
+/** Goes to a computer the phone has; its details have been read again when this returns. */
+async function select(target) {
+  const before = target.metaReads;
+  await auth().selectComputer(target.id);
+  assert.equal(auth().computer?.id, target.id);
+  await until(() => target.metaReads > before);
+  await sleep(30);
+}
+/** Scans the code a computer on the local network shows and opens it. */
+async function use(target) {
+  assert.equal(await app.pairDirect(target), target.id);
+  await select(target);
 }
 beforeEach(async () => {
   keychain.reset();
@@ -165,29 +175,33 @@ beforeEach(async () => {
   claimed = false;
   for (const each of [pc, other, relayed]) each.reset();
   await launch();
-  await auth().pair(pc.address, 'made-up-code');
+  await use(pc);
 });
 after(() => {
   app?.cloud.closeRelay();
   cloudServer.close();
-  for (const listener of listeners) {
-    listener.closeAllConnections();
-    listener.close();
-  }
+  for (const listener of listeners) listener.close();
 });
 async function useRelayed() {
   await auth().signIn(ACCOUNT.email, 'pw');
   await auth().addComputer(`yuos://bind?p=pair-1&k=${device.pc_public_key}&t=${b64(random(32))}`);
-  await auth().selectComputer('dev-1');
-  assert.equal(auth().computer?.id, 'dev-1');
+  await auth().selectComputer(relayed.id);
+  assert.equal(auth().computer?.id, relayed.id);
 }
 
 // The app pauses for one second between two questions about a digest, and for 1 to 15 seconds
-// before it tries again after a failure. While `quick` is on, timers of that length run at once.
+// before it tries again after a failure. While `quick` is on, the timers of that length that
+// `services/transfers.ts` sets run at once. The time a connection is given to come about is of
+// the same length and is left as it is: a download may have to connect again.
 const realSetTimeout = globalThis.setTimeout;
 let quick = false;
+/** Whether the code that is setting a timer is that file itself, not something it called or waits for. */
+const setByTransfers = () => {
+  const caller = new Error().stack.split('\n').slice(1).find((frame) => !frame.includes('download-digest.test.mjs'));
+  return /[\\/]services[\\/]transfers\.ts/.test(caller ?? '');
+};
 globalThis.setTimeout = (callback, ms, ...args) => {
-  if (!quick || !(ms >= 900 && ms <= 15_000)) return realSetTimeout(callback, ms, ...args);
+  if (!quick || !(ms >= 900 && ms <= 15_000) || !setByTransfers()) return realSetTimeout(callback, ms, ...args);
   return realSetTimeout(callback, 1, ...args);
 };
 after(() => { globalThis.setTimeout = realSetTimeout; });
@@ -254,19 +268,19 @@ function assertNothingAsked(at = pc) {
 for (const [what, features] of [['no features', undefined], ['features without this one', { approval_statement: 2, enrollment_code: 2 }]]) {
   finding('F-21', `a computer that reports ${what} is asked again, then the user is told to update it`, async () => {
     pc.features = features;
-    await auth().pair(pc.address, 'made-up-code');
+    await select(pc);
     const before = pc.metaReads;
     await assertRefused();
     assertNothingAsked();
     assert.ok(pc.metaReads > before, 'the app did not look at the version again');
     // Only downloads are off.
-    assert.equal(auth().computer?.id, pc.address);
+    assert.equal(auth().computer?.id, pc.id);
   });
 }
 for (const value of [0, 2, '1', true, null]) {
   finding('F-21', `nothing is downloaded from a computer with version ${JSON.stringify(value)} of the digest`, async () => {
     pc.features = { file_digest: value };
-    await auth().pair(pc.address, 'made-up-code');
+    await select(pc);
     await assertRefused();
     assertNothingAsked();
   });
@@ -284,7 +298,7 @@ finding('F-21', 'nothing is downloaded while the version of the computer cannot 
 
 finding('F-21', 'a computer that was updated since the app connected can be used at once', async () => {
   pc.features = undefined;
-  await auth().pair(pc.address, 'made-up-code');
+  await select(pc);
   pc.features = { file_digest: 1 };
   await assertOpens();
 });
@@ -292,7 +306,7 @@ finding('F-21', 'a computer that was updated since the app connected can be used
 finding('F-21', 'the version of one computer does not count for another', async () => {
   await assertOpens();
   other.features = undefined;
-  await auth().pair(other.address, 'made-up-code');
+  await use(other);
   await assertRefused();
   assertNothingAsked(other);
 });
@@ -347,7 +361,7 @@ finding('F-21', 'the phone stops asking for the digest when the user goes to ano
   running.catch(() => {}).then(() => { ended = true; });
   await until(() => ended || pc.stats.length >= 2, 5000).catch(() => {});
   assert.ok(pc.stats.length >= 2, 'the phone did not ask a second time');
-  await auth().pair(other.address, 'made-up-code');
+  await use(other);
   const asked = pc.stats.length;
   await running;
   assert.equal(pc.stats.length, asked);
@@ -576,11 +590,11 @@ finding('F-21', 'computers with the same file at the same path each have their o
   await assertOpens(HELLO, PATH, { skipPauses: false });
   assert.deepEqual(offsets(relayed), [0], 'the copy of the other computer was used');
   assert.notEqual(uriOf(shared[1]), uriOf(shared[0]));
-  // Leaving the first computer takes its copy away and not the second's.
-  await auth().selectLan();
-  await auth().disconnect();
+  // Forgetting the first computer takes its copy away and not the second's.
+  await select(pc);
+  await auth().removeDirectComputer(pc.id);
   assert.deepEqual(stored().map(([uri]) => uri), [uriOf(shared[1])]);
-  await auth().selectComputer('dev-1');
+  await auth().selectComputer(relayed.id);
   await assertOpens(HELLO, PATH, { skipPauses: false });
   assert.deepEqual(offsets(relayed), [0], 'the copy was fetched again');
 });
@@ -591,7 +605,7 @@ finding('F-21', 'a part from one computer is not finished with the file of anoth
   await assertOpens(HELLO, PATH, { skipPauses: false });
   assert.deepEqual(offsets(relayed), [0]);
   // The first computer's part is still there to go on with.
-  await auth().selectLan();
+  await select(pc);
   await assertOpens();
   assert.deepEqual(offsets(), [3]);
 });
@@ -617,7 +631,7 @@ for (const replaceDownload of [false, true]) {
       assert.deepEqual(offsets(), [0, MIB]);
       await useRelayed();
       if (replaceDownload) await assertOpens(HELLO, PATH, { skipPauses: false });
-      await auth().selectLan();
+      await select(pc);
       if (replaceDownload) {
         await assertOpens(content);
         shown = state();

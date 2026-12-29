@@ -92,7 +92,8 @@ async function checkAccount(account: CloudAccount, version: number) {
   }
 }
 
-async function saveBindings(before: Binding[], after: Binding[]) {
+/** Resolves with the computers removed here whose data could not be cleared yet. */
+async function saveBindings(before: Binding[], after: Binding[]): Promise<string[]> {
   // Cancel refusals immediately, even when the subsequent keychain write fails.
   for (const b of after) {
     if (b.cloud?.keyChanged && !before.find((old) => old.id === b.id)?.cloud?.keyChanged) {
@@ -108,9 +109,16 @@ async function saveBindings(before: Binding[], after: Binding[]) {
     if (!next) cancelRelay(b.id, 'phone_authorization_required');
     else if (b.cloud && !next.cloud) cancelCloud(b.id, 'phone_authorization_required');
   }
+  if (!removed.length) return [];
   // Close every lost channel first. Failures stay in the private cleanup list.
-  if (removed.length) await retryComputerCleanup(after).catch(() => {});
+  const failed = await retryComputerCleanup(after).catch(() => removed);
+  return removed.filter((id) => failed.includes(id));
 }
+
+// A sign-out that removed the account and could not finish clearing up. Only kept in memory:
+// the same session may call signOut() again, and any sign-in ends that.
+let unfinished: { accountId: string; token: string; version: number; ids: string[] } | undefined;
+
 
 async function changeAccount(next: CloudAccount | null, isCurrent: () => boolean) {
   return inRegistry(async () => {
@@ -118,16 +126,33 @@ async function changeAccount(next: CloudAccount | null, isCurrent: () => boolean
     const before = await readBindings();
     if (!isCurrent()) return false;
     stopCleanup();
-    if (!next || next.accountId !== previous?.accountId) {
+    const direct = before.filter((b) => b.direct).map((b) => ({ ...b, cloud: null }));
+    if (next) {
+      unfinished = undefined;
       // Strip the old account's channels before making a different account visible.
-      await saveBindings(before, before.filter((b) => b.direct).map((b) => ({ ...b, cloud: null })));
+      if (next.accountId !== previous?.accountId) await saveBindings(before, direct);
     }
+    // A sign-out removes the account first. If that fails, its computers and their data are untouched.
     await writeAccount(next);
     for (const b of before) if (b.cloud) cancelCloud(b.id, 'network');
     accountVersion++;
     lastScan.clear();
     listed.clear();
     deletedAt.clear();
+    if (next) return true;
+
+    // Whatever fails from here on is reported, and the session that signed out may try again.
+    const owner = previous ?? unfinished;
+    const retry = owner && { accountId: owner.accountId, token: owner.token, version: accountVersion, ids: unfinished?.ids ?? [] };
+    unfinished = retry;
+    const failed = await saveBindings(before, direct);
+    // Computers an earlier attempt removed are no longer among the bindings.
+    const earlier = (retry?.ids ?? []).filter((id) => !failed.includes(id));
+    const still = earlier.length ? await retryComputerCleanup(direct).catch(() => earlier) : [];
+    failed.push(...earlier.filter((id) => still.includes(id)));
+    if (retry) retry.ids = failed;
+    if (failed.length) throw new Error('Could not clear the data of this account. Please try again.');
+    unfinished = undefined;
     return true;
   });
 }
@@ -205,13 +230,21 @@ export async function registerPush(account: CloudAccount) {
 export async function signOut(account: CloudAccount, isCurrent?: () => boolean) {
   const session = accountVersion;
   loginAttempt++;
-  await inRegistry(() => checkAccount(account, session));
+  const signedIn = await inRegistry(async () => {
+    // Only the session whose sign-out removed the account and could not finish may complete it.
+    if (unfinished?.version === session && unfinished.accountId === account.accountId
+        && unfinished.token === account.token && !await readAccount()) return false;
+    await checkAccount(account, session);
+    return true;
+  });
   const current = () => session === accountVersion && isCurrent?.() !== false;
-  const phone = await getPhonePublicKey().catch(() => null);
-  if (!current()) return;
-  if (phone) await call('DELETE', '/v1/phones/me', { public_key: phone }, account.token).catch(() => {});
-  if (!current()) return;
-  await call('DELETE', '/v1/sessions/current', undefined, account.token).catch(() => {});
+  if (signedIn) {
+    const phone = await getPhonePublicKey().catch(() => null);
+    if (!current()) return;
+    if (phone) await call('DELETE', '/v1/phones/me', { public_key: phone }, account.token).catch(() => {});
+    if (!current()) return;
+    await call('DELETE', '/v1/sessions/current', undefined, account.token).catch(() => {});
+  }
   if (current()) await changeAccount(null, current);
 }
 
