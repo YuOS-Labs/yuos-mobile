@@ -19,11 +19,18 @@ async function selectTarget(deviceId: unknown, current: () => boolean): Promise<
   if (typeof deviceId !== 'string' || !deviceId.trim()) return;
   const { account, computers, selectComputer } = useAuthStore.getState();
   const match = sender(computers, deviceId);
-  if (!account || !match) return;
-  const saved = await getComputers().catch(() => []);
+  if (!account) return;
+  const saved = await getComputers().catch(() => undefined);
   const auth = useAuthStore.getState();
-  if (!current() || auth.account !== account || useLockStore.getState().status !== 'unlocked'
-      || sender(saved, deviceId)?.id !== match.id || sender(auth.computers, deviceId)?.id !== match.id) return;
+  if (!saved || !current() || auth.account !== account || useLockStore.getState().status !== 'unlocked') return;
+  if (!sender(saved, deviceId)) {
+    // Say why, in the app's own words: nothing from the notification is shown.
+    const changed = saved.find(({ cloud }) => cloud?.device_id === deviceId && cloud.keyChanged);
+    if (changed) Alert.alert(changed.name, relayErrorMessage(new RelayError('computer_key_changed')));
+    else Alert.alert('Computer', 'This phone is not authorized on this computer yet.');
+    return;
+  }
+  if (!match || sender(saved, deviceId)?.id !== match.id || sender(auth.computers, deviceId)?.id !== match.id) return;
   if (auth.computer?.id !== match.id) {
     try {
       await selectComputer(match.id, deviceId);
