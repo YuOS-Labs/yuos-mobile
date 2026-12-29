@@ -68,6 +68,17 @@ let appliedList = 0;
 let listed = new Map<string, Device>();
 let currentIds = new Set<string>();
 
+// A request can finish a handshake or clean up an old id outside the selection screen.
+const listeners = new Set<() => void>();
+export function onBindingsChanged(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function bindingsChanged() {
+  for (const listener of listeners) listener();
+}
+
 function accountChanged() {
   return new Error('The account has changed. Please try again.');
 }
@@ -422,6 +433,7 @@ async function deleteOther(account: CloudAccount, session: number, deviceId: str
       await saveBindings(before, after);
     }
     forgetListed(deviceId);
+    bindingsChanged();
   });
 }
 
@@ -446,6 +458,7 @@ async function updateAuthorization(computer: Binding, authorized: boolean, attem
     await saveBindings(before, before.map((b) => b.id === binding.id ? updated : b));
     return updated;
   });
+  bindingsChanged();
   if (!attempt.cancelled && authorized) retryCleanup(account, session, saved);
 }
 
@@ -574,6 +587,7 @@ async function rememberAddresses(computer: Binding, addresses: string[], attempt
       pc_public_key: saved.pc_public_key, name: saved.name, addresses, server: null,
     });
     await saveBindings(before, after);
+    bindingsChanged();
   });
 }
 
