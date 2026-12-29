@@ -107,6 +107,6 @@ test('Expo forces only the patched Android file system project to build from sou
   // SettingsManager.configurePublication uses Kotlin Regex.matches on project.name.
   const selected = modules.flatMap((mod) => (mod.projects ?? [])
     .filter((project) => patterns.some((pattern) => new RegExp('^(?:' + pattern + ')$').test(project.name)))
-    .map((project) => [mod.packageName, project.name, path.resolve(project.sourceDir)]));
-  assert.deepEqual(selected, [['expo-file-system', 'expo-file-system', path.resolve(repo, moduleDir, 'android')]]);
+    .map((project) => [mod.packageName, project.name, fs.realpathSync(project.sourceDir)]));
+  assert.deepEqual(selected, [['expo-file-system', 'expo-file-system', fs.realpathSync(path.join(repo, moduleDir, 'android'))]]);
 });
