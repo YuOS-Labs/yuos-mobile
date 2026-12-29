@@ -94,7 +94,16 @@ function cloudComputer(c: CloudComputer): Computer {
 }
 
 function usableComputer(computers: CloudComputer[], id: string | null, account: CloudAccount | null) {
-  return computers.find((c) => c.id === id && (c.direct || (account && c.cloud?.scanned && !c.cloud.keyChanged)));
+  return computers.find((c) => c.id === id && (c.direct || (account && c.cloud?.scanned
+    && !c.cloud.keyChanged && (c.cloud.authorized || c.cloud.bindSecret))));
+}
+
+function visibleComputers(computers: CloudComputer[], account: CloudAccount | null) {
+  // An account read may be unavailable, or this build may have cloud access disabled.
+  // Leave the stored channels intact and only offer direct computers in that case.
+  return account ? computers : computers.filter((c) => c.direct).map((c) => ({
+    ...c, cloud: null, online: false, authorized: true, keyChanged: undefined, bindSecret: undefined,
+  }));
 }
 
 export const useAuthStore = create<AuthState>((set, get) => {
@@ -137,7 +146,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
   const syncComputers = async (fromList = false) => {
     const { account } = get();
-    const computers = await cloud.getComputers();
+    const computers = visibleComputers(await cloud.getComputers(), account);
     if (get().account !== account) return;
     const otherBindings = account ? cloud.getOtherBindings() : [];
     const removed = fromList && get().computers.find((b) =>
@@ -282,14 +291,14 @@ export const useAuthStore = create<AuthState>((set, get) => {
       setPairing(null);
       let legacyPairingRemoved = false;
       const [savedAccount, savedComputers, selected] = await Promise.all([
-        cloud.getAccount().catch(() => undefined),
+        cloud.CLOUD_SERVER ? cloud.getAccount().catch(() => undefined) : undefined,
         cloud.getComputers().catch(() => undefined),
         getSelectedComputer().catch(() => null),
         getPairing(() => { legacyPairingRemoved = true; }).catch(() => null),
       ]);
       if (version !== selectionVersion) return;
       const account = savedAccount ?? null;
-      const computers = savedComputers ?? [];
+      const computers = visibleComputers(savedComputers ?? [], account);
       set({ account, computers, legacyPairingRemoved, lanAddress: null });
       // Only a previously selected, locally claimed entry may translate a legacy id.
       const legacy = selected && selected !== 'lan' && !selected.startsWith('pc:')

@@ -726,7 +726,7 @@ async function openConnection(pcId: string, attempt: RelayAttempt): Promise<Rela
     return openCloud(computer, attempt, phoneKey);
   }
   // Give a pending claim one short relay attempt. Never send its secret to a direct address.
-  let canUseRelay = !!channel && !channel.keyChanged && !!CLOUD_SERVER;
+  let canUseRelay = !!channel && !channel.keyChanged && !!(channel.authorized || channel.bindSecret) && !!CLOUD_SERVER;
   if (canUseRelay && channel?.bindSecret) {
     try {
       return await openCloud(computer, attempt, phoneKey, 'probe');

@@ -1,11 +1,12 @@
 import { useCallback } from 'react';
 import { Alert, Text } from 'react-native';
-import { router, useFocusEffect, useSegments } from 'expo-router';
+import { Redirect, router, useFocusEffect, useSegments } from 'expo-router';
 import { BarButton, Page } from '../../../components/layout/Page';
 import { OtherBindings } from '../../../components/OtherBindings';
 import { SignIn } from '../../../components/SignIn';
 import { ListRow, RowGroup } from '../../../components/ui/quiet';
 import { useWide } from '../../../hooks/useWide';
+import { CLOUD_SERVER } from '../../../services/cloud';
 import { useAuthStore } from '../../../stores/authStore';
 import { useToastStore } from '../../../stores/toastStore';
 
@@ -18,6 +19,7 @@ export default function AccountScreen() {
     useToastStore.getState().show('Could not update cloud bindings. Pull down to retry.', 'error');
   }), [refreshComputers]);
   useFocusEffect(useCallback(() => { if (account) void refresh(); }, [account, refresh]));
+  if (!CLOUD_SERVER) return <Redirect href={back} />;
   if (!account) {
     return (
       <SignIn

@@ -102,7 +102,9 @@ export class PairingSession {
     return {
       pc_public_key: target.pcPublicKey,
       name: target.kind === 'change' ? target.name : result.hostname,
-      addresses: result.addresses,
+      // Editing changes just the verified endpoint. An empty list on an
+      // HTTPS edit lets the registry retain the saved LAN addresses.
+      addresses: target.kind === 'change' ? target.addresses : result.addresses,
       server: target.server,
     };
   }
