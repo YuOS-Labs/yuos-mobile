@@ -2,6 +2,7 @@
 // (F-1xx are findings of the reviews of whole stages; this is finding 5 of the review of
 // stage M1.) A transfer is a row of requests. Each of them has to go to the computer the
 // transfer started with, and a computer that needs a new scan is not worth waiting for.
+import { createHash } from 'node:crypto';
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -40,6 +41,7 @@ function fileServer(files) {
       await hold.gate.passed;
     }
     if (url.pathname === '/api/auth/token') return json({ access_token: 'a new token', expires_at: Math.floor(Date.now() / 1000) + 3600 });
+    if (url.pathname === '/api/meta') return json({ features: { file_digest: 1 } });
     if (!url.pathname.startsWith('/api/transfers/')) return json({});
     if (state.expired > 0) {
       state.expired -= 1;
@@ -51,7 +53,11 @@ function fileServer(files) {
     }
     const content = files[url.searchParams.get('path')];
     if (url.pathname === '/api/transfers/file/stat') {
-      return content === undefined ? json({ error: 'No such file.' }, 404) : json({ name: 'report.txt', size: content.length, modified: state.modified });
+      if (content === undefined) return json({ error: 'No such file.' }, 404);
+      return json({
+        state: 'ready', path: url.searchParams.get('path'), sha256: createHash('sha256').update(content).digest('hex'),
+        name: 'report.txt', size: content.length, modified: state.modified
+      });
     }
     if (url.pathname === '/api/transfers/file') {
       if (content === undefined) return json({ error: 'No such file.' }, 404);
@@ -825,5 +831,5 @@ test('a request that is not part of a transfer is answered as before when the us
   await until(() => held.reached);
   api.setCloudComputer('dev-2');
   held.release();
-  assert.deepEqual(await settled(asked, 5000), ['resolved', {}]);
+  assert.deepEqual(await settled(asked, 5000), ['resolved', { features: { file_digest: 1 } }]);
 });

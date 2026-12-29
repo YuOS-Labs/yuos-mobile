@@ -4,6 +4,7 @@
 // that cannot be read, is not.
 // Where "large" begins and what the question says is up to the app. That a finished or
 // partial copy is kept apart by computer, path, size and date is not checked here.
+import { createHash } from 'node:crypto';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { finding, repo, replace, utf8, text } from './support/harness.mjs';
@@ -29,7 +30,10 @@ beforeEach(() => {
 
 const asked = (prefix) => calls.filter((call) => call.path.startsWith(prefix)).length;
 const notFound = () => Object.assign(new Error('No such file'), { status: 404 });
-const stat = (size) => ({ name: 'file.bin', size, modified: DATE });
+const stat = (size) => ({
+  state: 'ready', path: '/home/user/file.bin', sha256: createHash('sha256').update(SMALL).digest('hex'),
+  name: 'file.bin', size, modified: DATE
+});
 /** The bytes of the small file from the offset that was asked for, at most `most` of them. */
 const piece = (url, most = Infinity) => {
   const offset = Number(new URL(url, 'http://x').searchParams.get('offset'));

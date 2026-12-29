@@ -1,4 +1,5 @@
 // F-4: where a downloaded file is written. The file name comes from the computer.
+import { createHash } from 'node:crypto';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { finding, repo, replace, utf8, text } from './support/harness.mjs';
@@ -20,7 +21,10 @@ async function download(name, content = `content of download ${serial + 1}`) {
   const path = `/home/user/file-${++serial}`;
   const bytes = utf8(content);
   const before = new Set(disk.keys());
-  routes.set('/api/transfers/file/stat', () => ({ name, size: bytes.length, modified: 1_766_000_000 }));
+  routes.set('/api/transfers/file/stat', () => ({
+    state: 'ready', path, sha256: createHash('sha256').update(bytes).digest('hex'),
+    name, size: bytes.length, modified: 1_766_000_000
+  }));
   routes.set('/api/transfers/file?', (url) => bytes.slice(Number(new URL(url, 'http://x').searchParams.get('offset'))));
   await useTransferStore.getState().open(path);
   const files = [...disk.entries()].filter(([uri, value]) => value instanceof Uint8Array && !before.has(uri));

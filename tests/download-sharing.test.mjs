@@ -1,6 +1,7 @@
 // F-5: how a finished download reaches the share panel. On Android, React Native's
 // Share ignores `url`, so the file has to go through expo-sharing instead.
 // This checks what the app hands over; the native panel itself is not run here.
+import { createHash } from 'node:crypto';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { finding, replace, restart, utf8, text } from './support/harness.mjs';
@@ -33,7 +34,10 @@ function serve(files) {
   const at = (url) => new URL(url, 'http://computer.test').searchParams;
   routes.set('/api/transfers/file/stat', (url) => {
     const { name, content } = files[at(url).get('path')];
-    return { name, size: utf8(content).length, modified: 1_766_000_000 };
+    return {
+      state: 'ready', path: at(url).get('path'), sha256: createHash('sha256').update(content).digest('hex'),
+      name, size: utf8(content).length, modified: 1_766_000_000
+    };
   });
   routes.set('/api/transfers/file?', (url) => {
     const query = at(url);

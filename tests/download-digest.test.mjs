@@ -77,6 +77,8 @@ function fileServer() {
         return { status: 200, body: JSON.stringify({ state: 'ready', name: file.name, size, modified: file.modified, path, sha256: digest }) };
       }
       if (url.pathname !== '/api/transfers/file') return error(404, 'not_found');
+      assert.match(query.get('offset') ?? '', /^\d+$/, 'offset must be explicit and non-negative');
+      assert.ok(Number.isSafeInteger(Number(query.get('offset'))));
       const read = { path: asked, offset: Number(query.get('offset')), length: Number(query.get('length')), sha256: query.get('sha256') };
       pc.reads.push(read);
       if (read.sha256 === null) { pc.unversioned++; return error(426, 'version_mismatch'); }
@@ -156,13 +158,7 @@ async function launch() {
   };
   await auth().restoreToken();
 }
-// TEMPORARY, REMOVE WITH THE IMPLEMENTATION OF F-21 (this constant and the `t.todo` below).
-// fixed.json already lists F-21 for the tests in download-policy.test.mjs, so the tests here would
-// fail every run until the digest is implemented. They still run in full; only `--strict all`
-// enforces them, `--strict F-21` does not.
-const DIGEST_PENDING = !(process.env.YU_TEST_STRICT ?? '').split(',').includes('all');
-beforeEach(async (t) => {
-  if (DIGEST_PENDING && t.name.startsWith('F-21: ')) t.todo('file digests are not implemented yet');
+beforeEach(async () => {
   keychain.reset();
   resetDisk();
   shared.length = toasts.length = 0;

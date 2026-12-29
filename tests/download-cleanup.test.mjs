@@ -5,6 +5,7 @@
 // Files are downloaded with `services/transfers.ts` from whichever computer `stores/authStore.ts`
 // made the current one. What is left is found by the content of the files anywhere on the disk,
 // so it does not matter how the cache is laid out. Approval keys are not covered here.
+import { createHash } from 'node:crypto';
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -28,11 +29,14 @@ function answer(name, target) {
   const url = new URL(target, 'http://computer');
   const json = (value, status = 200) => ({ status, body: JSON.stringify(value) });
   if (url.pathname === '/api/auth/token') return json({ access_token: `token-${name}`, expires_at: Math.floor(Date.now() / 1000) + 3600 });
-  if (!url.pathname.startsWith('/api/transfers/')) return json({ hostname: name, model: 'm', provider: 'p', version: '1' });
+  if (!url.pathname.startsWith('/api/transfers/')) return json({ features: { file_digest: 1 }, hostname: name, model: 'm', provider: 'p', version: '1' });
   const path = url.searchParams.get('path');
   const content = filesOf(name)[PATHS.indexOf(path)];
   if (content === undefined) return json({ error: 'No such file.' }, 404);
-  if (url.pathname === '/api/transfers/file/stat') return json({ name: path.split('/').pop(), size: content.length, modified: 1_766_000_000 });
+  if (url.pathname === '/api/transfers/file/stat') return json({
+    state: 'ready', path, sha256: createHash('sha256').update(content).digest('hex'),
+    name: path.split('/').pop(), size: content.length, modified: 1_766_000_000
+  });
   if (url.pathname !== '/api/transfers/file') return json({ error: 'Not found.' }, 404);
   fetched[name] = (fetched[name] ?? 0) + 1;
   const offset = Number(url.searchParams.get('offset'));

@@ -10,8 +10,10 @@ const TOKEN_TTL_SECONDS = 60 * 60;
 const TOKEN_REFRESH_MARGIN_MS = 60_000;
 
 let pairing: Pairing | null = null;
+let selection = 0;
 
 export function setPairing(next: Pairing | null) {
+  if (!cloudComputerId && pairing?.baseUrl !== next?.baseUrl) selection++;
   pairing = next;
 }
 
@@ -23,6 +25,7 @@ let cloudComputerId: string | null = null;
 
 /** Routes requests through the relay to this cloud computer instead of the LAN pairing. */
 export function setCloudComputer(id: string | null) {
+  if (cloudComputerId !== id) selection++;
   cloudComputerId = id;
 }
 
@@ -147,6 +150,7 @@ type CheckComputer = (accessUrl?: string) => void;
 
 /** Keep a transfer on one computer while allowing its LAN token to change. */
 export function requestsForCurrentComputer() {
+  const selectedAt = selection;
   const id = cloudComputerId;
   const baseUrl = pairing?.baseUrl;
   if (!id && !pairing) throw new Error('Not connected to a computer');
@@ -169,6 +173,13 @@ export function requestsForCurrentComputer() {
   }
 
   return {
+    // Downloads also stop if the user left and returned between two checks.
+    checkComputer() {
+      checkComputer();
+      if (selection !== selectedAt) {
+        throw new ComputerChangedError('The transfer stopped because you switched to another computer.');
+      }
+    },
     computer: id ? `cloud:${id}` : `lan:${baseUrl}`,
     request: <T>(path: string, init?: RequestInit) => request<T>(path, init, checkComputer).then(checkedResult),
     requestBytes: (path: string, init?: BytesInit) => requestBytes(path, init, checkComputer).then(checkedResult),
@@ -236,7 +247,7 @@ function post<T>(path: string, body: unknown = {}): Promise<T> {
 // ── Computer ──────────────────────────────────────────────────────────────
 
 export interface ComputerMeta {
-  features?: { enrollment_code?: number };
+  features?: { enrollment_code?: number; file_digest?: number };
   hostname: string;
   model: string;
   provider: string;
