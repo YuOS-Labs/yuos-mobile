@@ -19,9 +19,9 @@ function readClocks(): LockTimestamp {
   return { wall: Date.now(), monotonic: performance.now() };
 }
 
-function hasSession() {
-  const { isAuthenticated, account } = useAuthStore.getState();
-  return isAuthenticated || !!account;
+function hasSession(state = useAuthStore.getState()) {
+  // The chooser exposes saved addresses and can reconnect even without a current selection.
+  return state.isAuthenticated || !!state.account || state.computers.some((c) => !!c.direct);
 }
 
 async function writeLastBackgroundedAt(ms: number): Promise<void> {
@@ -141,10 +141,11 @@ export function useBiometricLock() {
       }
     });
     const stopAuth = useAuthStore.subscribe((state, prev) => {
-      const wasProtected = prev.isAuthenticated || !!prev.account;
-      if (wasProtected && !hasSession()) clearSession();
-      if (!wasProtected && hasSession()) lock.setStatus('pending');
-      if (wasProtected !== hasSession() || state.isLoading !== prev.isLoading) decide();
+      const wasProtected = hasSession(prev);
+      const protectedNow = hasSession(state);
+      if (wasProtected && !protectedNow) clearSession();
+      if (!wasProtected && protectedNow) lock.setStatus('pending');
+      if (wasProtected !== protectedNow || state.isLoading !== prev.isLoading) decide();
     });
     decide();
     return () => {

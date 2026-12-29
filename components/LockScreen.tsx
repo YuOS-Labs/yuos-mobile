@@ -1,4 +1,3 @@
-import { useRef } from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
 import ReAnimated, { withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,8 +7,6 @@ import { useThemeColors } from '../hooks/useThemeColors';
 import * as Notifications from 'expo-notifications';
 import { useAuthStore } from '../stores/authStore';
 import { useSettingsStore } from '../stores/settingsStore';
-import { removePairing } from '../services/tokenStorage';
-import { setPairing } from '../services/api';
 import { useLockStore } from '../stores/lockStore';
 import { Button } from './ui/button';
 import { YuMark } from './ui/YuMark';
@@ -31,7 +28,8 @@ export default function LockScreen() {
   const insets = useSafeAreaInsets();
   const signOutState = useLockStore((s) => s.signOutState);
   const readFailed = useSettingsStore((s) => s.lockRead === 'failed');
-  const disconnectingLan = useRef(false);
+  const signedIn = useAuthStore((s) => !!s.account);
+  const hasDirect = useAuthStore((s) => s.computers.some((c) => !!c.direct));
   if (status !== 'locked' && status !== 'unlocking') return null;
 
   const signOut = async () => {
@@ -40,32 +38,25 @@ export default function LockScreen() {
     useLockStore.setState({ signOutState: 'busy' });
     try {
       Notifications.clearLastNotificationResponse();
-      const auth = useAuthStore.getState();
-      if (auth.computer?.kind === 'lan') {
-        disconnectingLan.current = true;
-        await auth.disconnect();
-        disconnectingLan.current = false;
-      } else if (disconnectingLan.current) {
-        // disconnect() clears the current computer before its storage writes.
-        // On retry it can no longer tell that it was disconnecting LAN.
-        await auth.disconnect();
-        await removePairing();
-        setPairing(null);
-        useAuthStore.setState({ lanAddress: null });
-        disconnectingLan.current = false;
-      }
-      if (auth.account || auth.computer?.kind === 'cloud') await auth.signOut();
+      await useAuthStore.getState().signOut();
       const remaining = useAuthStore.getState();
       if (remaining.account || remaining.isAuthenticated) throw new Error('Session still active');
       Notifications.clearLastNotificationResponse();
-      lock.reset();
+      if (remaining.computers.some((c) => !!c.direct)) {
+        // A cloud sign-out is not proof of presence for the saved computers.
+        useLockStore.setState({ status: 'locked', signOutState: 'idle' });
+      } else {
+        lock.reset();
+      }
     } catch {
       useLockStore.setState({ signOutState: 'failed' });
       Alert.alert('Could not sign out', 'Tap Sign out to try again.');
     }
   };
 
-  const confirmSignOut = () => Alert.alert('Sign out of Yu?', 'This will disconnect the current computer and keep your App Lock settings.', [
+  const confirmSignOut = () => Alert.alert('Sign out of Yu?', hasDirect
+    ? 'Your direct connections will stay saved and locked. Unlock Yu to use them.'
+    : 'This will disconnect the current computer and keep your App Lock settings.', [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Sign out', style: 'destructive', onPress: signOut },
   ]);
@@ -88,9 +79,11 @@ export default function LockScreen() {
         <Button className="h-[52px]" loading={unlocking} disabled={signOutState !== 'idle'} onPress={requestBiometricUnlock}>
           Unlock
         </Button>
-        <Button variant="ghost" loading={signOutState === 'busy'} disabled={unlocking} onPress={confirmSignOut}>
-          Sign out
-        </Button>
+        {(signedIn || signOutState !== 'idle') && (
+          <Button variant="ghost" loading={signOutState === 'busy'} disabled={unlocking} onPress={confirmSignOut}>
+            Sign out
+          </Button>
+        )}
       </View>
     </ReAnimated.View>
   );
