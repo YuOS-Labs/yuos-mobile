@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { AppState, BackHandler, Keyboard, Text, View, type TextInput } from 'react-native';
+import { AppState, BackHandler, Keyboard, Platform, Text, View, type TextInput } from 'react-native';
 import { useFocusEffect, useNavigation } from 'expo-router';
 import { useThemeColors } from '../hooks/useThemeColors';
 import { parsePairingScan } from '../lib/pairingScan';
@@ -11,6 +11,7 @@ import {
   type ExistingComputer, type Target, type VerifiedDirect,
 } from './pairing/connection';
 import { usePairingScanner } from './pairing/usePairingScanner';
+import { waitForActive } from './pairing/waitForActive';
 import { Button } from './ui/button';
 import { Icon } from './ui/Icon';
 import { FormError, SecretField, UnderlineField } from './ui/UnderlineField';
@@ -99,7 +100,7 @@ function PairingForm({ onVerified, onCancel, initialScan, existing, onCloudScan 
         setError('Scan a pairing QR code from Yu OS.');
     }
   }, [existing, onCloudScan, review]);
-  const { start, stop, opening, scanner } = usePairingScanner(readScan, setError);
+  const { start, stop, opening, scanner, requestingPermission } = usePairingScanner(readScan, setError);
 
   useFocusEffect(useCallback(() => {
     const raw = initial.current;
@@ -125,15 +126,18 @@ function PairingForm({ onVerified, onCancel, initialScan, existing, onCloudScan 
     if (attempt.current?.saving) return;
     abort();
     setStage(null);
-    // iOS may report both inactive and background for the same interruption.
+    // Both blur and background can report the same interruption.
     setError((message) => used || message === cancelled ? cancelled : '');
   }, [abort, stop]);
 
   useLayoutEffect(() => {
     const off = navigation.addListener('blur', discard);
     const subscription = AppState.addEventListener('change', (state) => {
-      // The camera permission dialog can briefly make iOS inactive.
-      if (state === 'background' || (state === 'inactive' && attempt.current)) discard();
+      // iOS permission prompts only make the app inactive. Android pauses the host
+      // activity while asking for camera access, so keep that request until it returns.
+      if (state !== 'background') return;
+      if (Platform.OS === 'android' && !attempt.current && requestingPermission()) return;
+      discard();
     });
     return () => {
       off();
@@ -141,7 +145,7 @@ function PairingForm({ onVerified, onCancel, initialScan, existing, onCloudScan 
       abort();
       session.current = null;
     };
-  }, [navigation, discard, abort]);
+  }, [navigation, discard, abort, requestingPermission]);
 
   const cancel = useCallback(() => {
     if (attempt.current?.saving) return;
@@ -181,12 +185,13 @@ function PairingForm({ onVerified, onCancel, initialScan, existing, onCloudScan 
     try {
       const pairing = session.current ??= new PairingSession();
       const verified = await pairing.verify(target, controller.signal, setStage);
+      clearTimeout(timeout);
+      await waitForActive(controller.signal);
       if (attempt.current !== active) return;
-      if (!navigation.isFocused() || AppState.currentState !== 'active') {
+      if (!navigation.isFocused()) {
         discard();
         return;
       }
-      clearTimeout(timeout);
       active.saving = true;
       setStage('saving');
       await onVerified(verified);
