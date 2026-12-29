@@ -10,6 +10,7 @@ export default function AuthLayout() {
         <Stack.Protected guard={Platform.OS !== 'web'}>
           <Stack.Screen name="login" />
           <Stack.Screen name="computers" />
+          <Stack.Screen name="account" />
         </Stack.Protected>
         <Stack.Screen name="lan" />
       </Stack>

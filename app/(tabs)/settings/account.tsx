@@ -1,26 +1,40 @@
+import { useCallback } from 'react';
 import { Alert, Text } from 'react-native';
-import { router } from 'expo-router';
-import { Page } from '../../../components/layout/Page';
+import { router, useFocusEffect, useSegments } from 'expo-router';
+import { BarButton, Page } from '../../../components/layout/Page';
+import { OtherBindings } from '../../../components/OtherBindings';
 import { SignIn } from '../../../components/SignIn';
 import { ListRow, RowGroup } from '../../../components/ui/quiet';
 import { useWide } from '../../../hooks/useWide';
 import { useAuthStore } from '../../../stores/authStore';
+import { useToastStore } from '../../../stores/toastStore';
 
 export default function AccountScreen() {
-  const { account, signOut, deleteAccount } = useAuthStore();
+  const { account, signOut, deleteAccount, refreshComputers } = useAuthStore();
   const wide = useWide();
+  const inAuth = useSegments()[0] === '(auth)';
+  const back = inAuth ? '/(auth)/computers' : '/(tabs)/settings';
+  const refresh = useCallback(() => refreshComputers().catch(() => {
+    useToastStore.getState().show('Could not update cloud bindings. Pull down to retry.', 'error');
+  }), [refreshComputers]);
+  useFocusEffect(useCallback(() => { if (account) void refresh(); }, [account, refresh]));
   if (!account) {
-    return <SignIn back={wide ? undefined : '/(tabs)/settings'} onSignedIn={() => router.replace('/(tabs)/settings/computers')} />;
+    return (
+      <SignIn
+        back={wide && !inAuth ? undefined : back}
+        onSignedIn={() => router.replace(inAuth ? '/(auth)/computers' : '/(tabs)/settings/computers')}
+      />
+    );
   }
 
   const confirmSignOut = () => {
-    Alert.alert('Sign out?', undefined, [
+    Alert.alert('Sign out?', 'Your direct connections will stay on this phone.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign out', style: 'destructive', onPress: signOut },
+      { text: 'Sign out', style: 'destructive', onPress: () => signOut().catch(() => Alert.alert('Could not sign out', 'Please try again.')) },
     ]);
   };
   const confirmDelete = () => {
-    Alert.alert('Delete account?', 'Your computers will be unlinked from this account.', [
+    Alert.alert('Delete account?', 'Your computers will be unlinked from this account. Direct connections will stay on this phone.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
@@ -31,7 +45,12 @@ export default function AccountScreen() {
   };
 
   return (
-    <Page title="Account" back="/(tabs)/settings">
+    <Page
+      title="Account"
+      back={back}
+      onRefresh={refresh}
+      actions={wide && inAuth && <BarButton icon="close" label="Back to computers" onPress={() => router.replace(back)} />}
+    >
       <RowGroup>
         <ListRow
           big
@@ -43,6 +62,7 @@ export default function AccountScreen() {
           title={account.email}
         />
       </RowGroup>
+      <OtherBindings />
       <RowGroup index={1} className="mt-5">
         <ListRow icon="logout" title="Sign out" right={null} onPress={confirmSignOut} />
         <ListRow icon="delete" title="Delete account" destructive right={null} onPress={confirmDelete} />

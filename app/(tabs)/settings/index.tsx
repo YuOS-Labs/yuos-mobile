@@ -1,4 +1,4 @@
-import { Alert, Text } from 'react-native';
+import { Text } from 'react-native';
 import Constants from 'expo-constants';
 import { Page } from '../../../components/layout/Page';
 import { openPage, useOpenPage } from '../../../components/layout/SplitView';
@@ -8,6 +8,7 @@ import { ListRow, RowGroup } from '../../../components/ui/quiet';
 import { useWide } from '../../../hooks/useWide';
 import { securityTitle, useBiometricLabel } from '../../../lib/biometricLabel';
 import { useAuthStore } from '../../../stores/authStore';
+import { CLOUD_SERVER } from '../../../services/cloud';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import NotificationsScreen from './notifications';
 
@@ -30,16 +31,9 @@ export function SettingsHome() {
     onPress: () => openPage(`/(tabs)/settings/${page}`),
     selected: wide ? page === open : undefined,
   });
-  const { computer, account, disconnect } = useAuthStore();
+  const { computer, account } = useAuthStore();
   const { colorScheme, setColorScheme } = useSettingsStore();
   const biometrics = useBiometricLabel();
-
-  const confirmDisconnect = () => {
-    Alert.alert('Disconnect this phone from your computer?', undefined, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Disconnect', style: 'destructive', onPress: disconnect },
-    ]);
-  };
 
   return (
     <Page title="Settings">
@@ -49,8 +43,8 @@ export function SettingsHome() {
             big
             strokeIcon={<ComputerMark size={34} />}
             title={computer.hostname || computer.baseUrl}
-            subtitle={computer.kind === 'lan' ? new URL(computer.baseUrl).host : undefined}
-            {...(account && link('computers'))}
+            subtitle="Manage computers"
+            {...link('computers')}
           />
         </RowGroup>
       )}
@@ -69,10 +63,7 @@ export function SettingsHome() {
       </RowGroup>
       <RowGroup index={6} className="mt-7">
         <ListRow icon="help" title="Help & Support" {...link('help')} />
-        <ListRow icon="person" title={account?.email ?? 'Sign in to Yu'} {...link('account')} />
-        {computer?.kind === 'lan' && (
-          <ListRow icon="link_off" title="Disconnect" destructive right={null} onPress={confirmDisconnect} />
-        )}
+        {!!CLOUD_SERVER && <ListRow icon="person" title={account?.email ?? 'Sign in to Yu'} {...link('account')} />}
       </RowGroup>
       <Text className="mt-9 text-center text-caption text-ink-muted dark:text-dark-ink-muted">
         Yu v{Constants.expoConfig?.version}

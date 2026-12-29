@@ -74,7 +74,9 @@ function AuthGate() {
       // Saving the first direct computer updates the list before selection completes.
       return;
     } else if (canChoose) {
-      if (!inAuth || page !== 'computers') router.replace('/(auth)/computers');
+      if (!inAuth || (page !== 'computers' && !(page === 'account' && CLOUD_SERVER))) {
+        router.replace('/(auth)/computers');
+      }
     } else if (!inAuth || page !== 'login') {
       router.replace('/(auth)/login');
     }
