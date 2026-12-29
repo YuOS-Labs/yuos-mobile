@@ -3,8 +3,10 @@
 // A phone reaches its computer over the encrypted direct channel and keeps no token. The computer
 // here is a stand-in that speaks that protocol on this machine; the app's own pairing, transport and
 // stores run unchanged. The browser still pairs with an address and a code: `browserBuild()`.
+import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { registerHooks } from 'node:module';
+import { after, afterEach } from 'node:test';
 import { startLan } from './fake-cloud.mjs';
 import { ikResponder, cipher, publicKey } from './noise-ref.mjs';
 import { b64, random, until } from './harness.mjs';
@@ -38,11 +40,21 @@ export const streams = [];
 const encoder = new TextEncoder();
 const servers = [];
 
+// What went wrong while a computer answered. Thrown there, it would only look like a lost connection
+// to the app, so it is kept and fails the test that is running.
+const failures = [];
+function report() {
+  if (failures.length) throw new AggregateError(failures.splice(0), 'a computer of this test could not answer');
+}
+afterEach(report);
+after(report);
+
 /**
  * A computer on the local network. `answer(method, path, body)` gives `[status, json]` for each
- * request of the app; status 0, or a thrown error, cuts the connection, with every request and event
- * stream on it. Status null ends that one request without an answer. What the phone asks while it
- * connects, to check its authorization, is answered here and not passed on.
+ * request of the app; status 0 cuts the connection, with every request and event stream on it, and
+ * status null ends that one request without an answer. These are the only ways to fail on purpose:
+ * an error thrown by `answer` fails the test. What the phone asks while it connects, to check its
+ * authorization, is answered here and not passed on.
  */
 export async function startDirectComputer(answer) {
   const key = random(32);
@@ -66,7 +78,7 @@ export async function startDirectComputer(answer) {
       send(out);
     };
     const respond = async ({ id, method, path, headers }, body) => {
-      if (headers.Accept === 'text/event-stream') {
+      if (headers.Accept === 'text/event-stream' && method === 'POST' && /^\/api\/external-agents\/sessions\/[^/]+\/events$/.test(path)) {
         const stream = {
           url: `http://${LAN}${path}`,
           emit: (...events) => frame(5, id, encoder.encode(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''))),
@@ -83,7 +95,9 @@ export async function startDirectComputer(answer) {
       else {
         try {
           [status, json] = await answer(method, path, body);
-        } catch {
+          assert.ok(status === null || Number.isInteger(status), `no status for ${method} ${path}`);
+        } catch (error) {
+          failures.push(error);
           status = 0;
         }
       }
