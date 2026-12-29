@@ -48,8 +48,13 @@ after(() => {
 // ── The computer ─────────────────────────────────────────────────────────────
 /** Path -> content. */
 const files = new Map();
-/** Every request for content: { path, offset }. */
+/**
+ * Every request for content: { path, offset, hashed }. `hashed` is how many bytes each native
+ * digest that was at work had taken in at that moment.
+ */
 const reads = [];
+const taken = ({ chunks }) => chunks.reduce((sum, { length }) => sum + length, 0);
+const atWork = () => hashers.filter((record) => !record.released && !record.digests && taken(record) > 0);
 /** May answer a request for content in place of the computer. */
 let onRead = null;
 routes.set('/api/transfers/file/stat', (url) => {
@@ -59,7 +64,7 @@ routes.set('/api/transfers/file/stat', (url) => {
 });
 routes.set('/api/transfers/file?', async (url) => {
   const query = new URL(url, 'http://x').searchParams;
-  const read = { path: query.get('path'), offset: Number(query.get('offset')) };
+  const read = { path: query.get('path'), offset: Number(query.get('offset')), hashed: atWork().map(taken) };
   assert.ok(reads.push(read) <= 60, 'the phone asks without end');
   const end = read.offset + Number(query.get('length'));
   return (await onRead?.(read)) ?? new Uint8Array(files.get(read.path).subarray(read.offset, end));
@@ -89,8 +94,9 @@ beforeEach((t) => {
   onRead = null;
   hashedInJs = reads.length = toasts.length = shared.length = sharing.sharedFiles.length = 0;
 });
-/** Forgets what was seen so far, not what is on the disk. */
+/** Forgets what was seen so far, not what is on the disk. No native digest may be left behind by then. */
 function forget() {
+  assertReleased(0);
   hashedInJs = reads.length = toasts.length = shared.length = sharing.sharedFiles.length = hashers.length = 0;
 }
 const state = (path = PATH) => store.getState().downloads[path];
@@ -123,19 +129,34 @@ async function leavePart() {
   onRead = null;
   const uri = partUri();
   same(disk.get(uri), LONG.subarray(0, MIB), 'setup: the part');
+  if (modules.has('TransferDigest')) assertGiven(LONG.subarray(0, MIB));
   forget();
   await launch();
   return uri;
 }
 
-/** The native objects whose result was asked for were given exactly these contents, one each, in this order. */
-function assertChecked(...contents) {
-  const used = hashers.filter(({ digests }) => digests > 0);
-  assert.equal(used.length, contents.length, `the native digest was used ${used.length} times, not ${contents.length}`);
+/** All native objects that did any work, whether or not their result was asked for. */
+const working = () => hashers.filter((record) => record.digests > 0 || taken(record) > 0);
+/** Every byte that came earlier in the file was in the digest before the next piece was asked for. */
+function assertKeptUp() {
+  for (const { offset, hashed } of reads) {
+    assert.deepEqual(hashed, offset ? [offset] : [], `what the native digests had taken in when the content at ${offset} was asked for`);
+  }
+}
+/** The native objects were given exactly these contents, one each, in this order, and nothing was hashed besides. */
+function assertGiven(...contents) {
+  const used = working();
+  assert.equal(used.length, contents.length, `${used.length} native digests did work, not ${contents.length}`);
   used.forEach(({ chunks }, i) => same(Buffer.concat(chunks), contents[i], `what native digest ${i + 1} was given`));
+  assertKeptUp();
   assertReleased();
   // Names of folders are still hashed in JavaScript; content is not.
   assert.ok(hashedInJs < 10_000, `${hashedInJs} bytes went through the JavaScript digest`);
+}
+/** As assertGiven, and the result of each was asked for. */
+function assertChecked(...contents) {
+  assertGiven(...contents);
+  assert.ok(working().every(({ digests }) => digests > 0), 'content was hashed and the result not looked at');
 }
 function assertReleased(least = 1) {
   assert.ok(hashers.length >= least, `${hashers.length} native digests were made, expected at least ${least}`);
@@ -213,6 +234,22 @@ for (const os of ['android', 'ios']) {
     assertChecked(Buffer.alloc(0), Buffer.alloc(0));
   });
 
+  for (const cached of [false, true]) {
+    native(`an empty file ${cached ? 'that is already here ' : ''}is not shared when its digest is another`, async () => {
+      files.set(PATH, Buffer.alloc(0));
+      if (cached) {
+        await assertOpens();
+        forget();
+        await launch();
+      }
+      hooks.digest = () => sha(utf8('something else'));
+      await assertRefused();
+      assert.deepEqual(offsets(), []);
+      // The copy that was here, then the two tries that every download has.
+      assertChecked(...Array(cached ? 3 : 2).fill(Buffer.alloc(0)));
+    });
+  }
+
   native('going on with a part takes in what is on the disk first, then the rest', async () => {
     const uri = await leavePart();
     disk.set(uri, disk.get(uri).slice(0, MIB - 3));
@@ -283,6 +320,11 @@ for (const os of ['android', 'ios']) {
           assert.ok(offsets().filter((each) => each === offset).length <= 2, `the content at ${offset} was asked for more than twice`);
         }
         assertReleased(hooks.construct ? 0 : 1);
+        // One digest for the copy that was here and one for each start of a download, never past the file.
+        const tries = (cached ? 1 : 0) + offsets().filter((each) => each === 0).length;
+        assert.ok(working().length <= tries, `${working().length} native digests did work in ${tries} tries`);
+        for (const record of working()) same(Buffer.concat(record.chunks), LONG.subarray(0, taken(record)), 'what the failed digest was given');
+        assertKeptUp();
         // Once the digest works again, so does the download, and it is checked.
         Object.assign(hooks, { construct: null, update: null, digest: null });
         forget();
@@ -298,7 +340,7 @@ for (const os of ['android', 'ios']) {
     await assertRefused();
     assert.deepEqual(offsets(), [0, ...Array(8).fill(MIB)]);
     same(disk.get(partUri()), LONG.subarray(0, MIB), 'the part');
-    assertReleased();
+    assertGiven(LONG.subarray(0, MIB));
     onRead = null;
     forget();
     await assertOpens();
@@ -319,7 +361,7 @@ for (const os of ['android', 'ios']) {
     }
     assert.deepEqual(offsets(), [0, MIB]);
     assert.deepEqual(sharedUris(), []);
-    assertReleased();
+    assertGiven(LONG.subarray(0, MIB));
   });
 
   native('a copy that cannot be read to its end is not shared, and its digest is released', async () => {
@@ -328,7 +370,7 @@ for (const os of ['android', 'ios']) {
     forget();
     hooks.update = () => { disk.set(uri, disk.get(uri).slice(0, MIB)); };
     await assertRefused();
-    assertReleased();
+    assertGiven(LONG.subarray(0, MIB));
   });
 
   // Two downloads whose pieces arrive in turns.
@@ -338,24 +380,29 @@ for (const os of ['android', 'ios']) {
       files.set(second, sample(2 * MIB + 7, 2));
       const held = gate();
       onRead = ({ offset }) => (offset === MIB ? held.passed : undefined);
-      if (broken) hooks.update = ({ chunks }) => { if (chunks[0]?.equals(LONG.subarray(0, MIB))) fail(); };
+      const given = ({ chunks }) => Buffer.concat(chunks);
+      const byHash = (list) => list.map(sha).sort();
+      // The digest of the first file fails once it has the first 1 MiB, however that was handed over.
+      if (broken) hooks.update = (record) => { if (taken(record) >= MIB && given(record).subarray(0, MIB).equals(LONG.subarray(0, MIB))) fail(); };
       const running = [open(), open(second)];
-      let alive;
+      let halfway;
       try {
         await until(() => offsets().length === 2 && offsets(second).length === 2);
-        alive = hashers.filter(({ released }) => !released).length;
+        halfway = atWork().map(given);
       } finally {
         held.open();
         await Promise.all(running);
       }
-      assert.equal(alive, 2, 'each download has a native digest of its own');
+      assert.equal(halfway.length, 2, 'each download has a native digest of its own');
+      assert.deepEqual(byHash(halfway), byHash([LONG, files.get(second)].map((bytes) => bytes.subarray(0, MIB))), 'each digest has the first piece of its own file');
       assert.equal(state(second)?.done, true);
       assert.equal(broken ? state()?.error : state()?.done, true);
       assert.equal(toasts.length, broken ? 1 : 0);
       const expected = broken ? [files.get(second)] : [LONG, files.get(second)];
-      const byHash = (list) => list.map(sha).sort();
       assert.deepEqual(byHash(sharedUris().map((uri) => disk.get(uri))), byHash(expected));
-      assert.deepEqual(byHash(hashers.filter(({ digests }) => digests).map(({ chunks }) => Buffer.concat(chunks))), byHash(expected));
+      assert.deepEqual(byHash(hashers.filter(({ digests }) => digests).map(given)), byHash(expected));
+      // Nothing was hashed besides: the digest that failed had only the first piece.
+      assert.deepEqual(byHash(working().map(given)), byHash(broken ? [LONG.subarray(0, MIB), ...expected] : expected));
       assertReleased(2);
       assert.ok(hashedInJs < 10_000, `${hashedInJs} bytes went through the JavaScript digest`);
     });
