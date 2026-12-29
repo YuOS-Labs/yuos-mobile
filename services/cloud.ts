@@ -703,7 +703,7 @@ function retryAuthorization(computer: Binding) {
   if (!active?.direct || active.socket?.disconnected || active.authorization) return;
   const job = new Handshake();
   active.authorization = job;
-  getPhoneKey().then((key) => openCloud(computer, job, key)).catch(() => {
+  getPhoneKey().then((key) => openCloud(computer, job, key, 'background')).catch(() => {
     // Transport failures leave the secret available for the next refresh or reconnect.
   }).finally(() => {
     job.cancel('network');
@@ -712,9 +712,13 @@ function retryAuthorization(computer: Binding) {
 }
 
 async function openConnection(pcId: string, attempt: RelayAttempt): Promise<RelayConnection> {
-  const computer = await inRegistry(async () => (await readBindings()).find((b) => b.id === pcId));
-  if (!computer) throw new RelayError('phone_authorization_required');
-  if (attempt.cancelled) throw attempt.cancelled;
+  const currentBinding = () => inRegistry(async () => {
+    const binding = (await readBindings()).find((b) => b.id === pcId);
+    if (attempt.cancelled) throw attempt.cancelled;
+    if (!binding) throw new RelayError('phone_authorization_required');
+    return binding;
+  });
+  const computer = await currentBinding();
   const channel = computer.cloud;
   const phoneKey = await getPhoneKey();
   if (!computer.direct) {
@@ -722,13 +726,15 @@ async function openConnection(pcId: string, attempt: RelayAttempt): Promise<Rela
     return openCloud(computer, attempt, phoneKey);
   }
   // Give a pending claim one short relay attempt. Never send its secret to a direct address.
-  const claimFirst = !!channel?.bindSecret && !!CLOUD_SERVER;
-  if (claimFirst) {
+  let canUseRelay = !!channel && !channel.keyChanged && !!CLOUD_SERVER;
+  if (canUseRelay && channel?.bindSecret) {
     try {
-      return await openCloud(computer, attempt, phoneKey, 3000);
-    } catch {
+      return await openCloud(computer, attempt, phoneKey, 'probe');
+    } catch (error) {
       if (attempt.cancelled) throw attempt.cancelled;
       attempt.closeSocket();
+      // Handshake timeouts use 'network'. Never retry a rejected claim.
+      canUseRelay = error instanceof RelayError && (error.code === 'network' || error.code === 'device_offline');
     }
   }
   try {
@@ -745,15 +751,17 @@ async function openConnection(pcId: string, attempt: RelayAttempt): Promise<Rela
     return result.connection;
   } catch (error) {
     if (attempt.cancelled) throw attempt.cancelled;
-    if (claimFirst || !channel || channel.keyChanged || !CLOUD_SERVER) {
+    if (!canUseRelay) {
       throw error instanceof RelayError ? error : new RelayError('network');
     }
-    return openCloud(computer, attempt, phoneKey);
+    // The probe may have saved authorization just before losing its socket.
+    const latest = channel?.bindSecret ? await currentBinding() : computer;
+    return openCloud(latest, attempt, phoneKey);
   }
 }
 
 async function openCloud(
-  computer: Binding, attempt: Handshake, phoneKey: Uint8Array, timeout = HANDSHAKE_TIMEOUT_MS,
+  computer: Binding, attempt: Handshake, phoneKey: Uint8Array, mode: 'connect' | 'probe' | 'background' = 'connect',
 ): Promise<RelayConnection> {
   const channel = computer.cloud;
   if (!channel?.scanned) throw new RelayError('phone_authorization_required');
@@ -761,8 +769,9 @@ async function openCloud(
   if (!CLOUD_SERVER) throw new RelayError('cloud_server_not_configured');
   const account = await getAccount();
   if (!account) throw new RelayError('phone_authorization_required');
-  // Only a cloud-only claim waits for the computer's connector to start.
-  const deadline = channel.bindSecret && !computer.direct ? Date.now() + 30_000 : 0;
+  // The final relay path gets the full handshake and startup window even after a failed direct attempt.
+  const timeout = mode === 'probe' ? 3000 : HANDSHAKE_TIMEOUT_MS;
+  const deadline = channel.bindSecret && mode === 'connect' ? Date.now() + 30_000 : 0;
   for (;;) {
     if (attempt.cancelled) throw attempt.cancelled;
     const relay = new RelayConnection({
