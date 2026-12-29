@@ -1,9 +1,21 @@
-// F-13: a token refresh that finishes after the pairing it belongs to is gone.
+// F-13: a token refresh that finishes after the pairing it belongs to is gone. Only the browser build
+// pairs with an address and a code and refreshes a token.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { finding, repo, sleep, until } from './support/harness.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
+import { browserBuild } from './support/approval-pairing.mjs';
+
+browserBuild();
+const site = new Map();   // localStorage
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+  getItem: (key) => site.get(key) ?? null,
+  setItem: (key, value) => { site.set(key, String(value)); },
+  removeItem: (key) => { site.delete(key); },
+} });
+/** Everything the browser and the phone have stored, to search for a value that must not be there. */
+const dump = () => `${keychain.dump()}\n${[...site].join('\n')}`;
 
 const CODE = 'serve-token-0123456789abcdef';
 let hold = null;         // while set, the token endpoint waits for it
@@ -29,8 +41,10 @@ const storage = await repo('services/tokenStorage.ts');
 const expired = () => ({ baseUrl, code: CODE, token: 'access-old', expiresAt: Date.now() - 1 });
 const tokenRequests = () => log.filter((entry) => entry.path === '/api/auth/token');
 
-beforeEach(() => {
+beforeEach(async () => {
+  await storage.removePairing();
   keychain.reset();
+  site.clear();
   api.setPairing(null);
   hold = null;
   log.length = 0;
@@ -71,8 +85,8 @@ finding('F-13', 'a refresh that ends after the user disconnected does not bring 
     await storage.removePairing();
   });
   assert.equal(api.getPairingState(), null, 'the pairing is back in memory');
-  assert.equal(await storage.getPairing(), null, 'the pairing is back in the keychain');
-  assert.ok(!keychain.dump().includes(CODE), 'the pairing code is back in the keychain');
+  assert.equal(await storage.getPairing(), null, 'the pairing is back in storage');
+  assert.ok(!dump().includes(CODE), 'the pairing code is in storage');
 });
 
 // stores/authStore.ts, pair(): the new pairing takes the place of the old one directly.

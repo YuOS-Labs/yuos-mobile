@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import ts from 'typescript';
 import { finding, repo, restart, REPO } from './support/harness.mjs';
+import * as SecureStore from './stubs/expo-secure-store.mjs';
 
 /**
  * A browser Storage that remembers everything ever written to it, also what was
@@ -83,6 +84,11 @@ beforeEach(async () => {
   elsewhere.length = 0;
 });
 
+/** A phone takes no pairing with a token: the computer has to give it a new pairing code. */
+const assertRefusesPairing = () => assert.rejects(native.savePairing(pairing), /new pairing code/);
+/** Puts a pairing in the module under test. The phone refuses it and keeps nothing of it. */
+const givePairing = (storage) => (storage === native ? assertRefusesPairing() : storage.savePairing(pairing));
+
 /** What a page finds after a reload: the same browser storage, nothing in memory. */
 const reloaded = () => restart()('services/tokenStorage.web.ts');
 /** Another tab of the same browser: its own memory, the same localStorage. */
@@ -120,7 +126,7 @@ function assertNoSecretIn(text, where) {
 
 for (const [name, storage] of [['browser', web], ['native', native]]) {
   test(`the ${name} module keeps the chat session, the hand-off and the selected computer`, async () => {
-    await storage.savePairing(pairing);
+    await givePairing(storage);
     await storage.saveChatSessionId('chat-1');
     await storage.savePendingTask(task);
     await storage.saveSelectedComputer('lan');
@@ -135,22 +141,32 @@ for (const [name, storage] of [['browser', web], ['native', native]]) {
     assert.equal(await storage.getSelectedComputer(), null);
   });
 
-  test(`the ${name} module gives back the pairing it was given until it is removed`, async () => {
-    await storage.savePairing(pairing);
-    assert.deepEqual(await storage.getPairing(), pairing);
+  const keeps = storage === native
+    ? 'refuses a pairing with a token and erases one an earlier version kept'
+    : 'gives back the pairing it was given until it is removed';
+  test(`the ${name} module ${keeps}`, async () => {
+    await givePairing(storage);
+    if (storage === native) {
+      assert.equal(await storage.getPairing(), null);
+      await SecureStore.setItemAsync('yu_pairing', JSON.stringify(pairing));
+      assert.equal(await storage.getPairing(), null, 'the phone signed in with a token it had kept');
+      assert.ok(!SecureStore.dump().includes(CODE), 'the pairing code is still in the keychain');
+    } else {
+      assert.deepEqual(await storage.getPairing(), pairing);
+    }
     await storage.removePairing();
     assert.equal(await storage.getPairing(), null);
   });
 
   test(`removing the pairing from the ${name} module ends the chat session and the hand-off`, async () => {
-    await storage.savePairing(pairing);
+    await givePairing(storage);
     await storage.saveChatSessionId('chat-1');
     await storage.savePendingTask(task);
     await storage.removePairing();
     assert.equal(await storage.getChatSessionId(), null);
     assert.equal(await storage.getPendingTask(), null);
     // They are gone, not only out of sight.
-    await storage.savePairing(pairing);
+    await givePairing(storage);
     assert.equal(await storage.getChatSessionId(), null);
     assert.equal(await storage.getPendingTask(), null);
   });
@@ -198,14 +214,16 @@ finding('F-9', 'a pairing that an earlier version left in localStorage is taken 
   const legacy = { ...pairing, token: 'access-token-1', expiresAt: Date.now() - 1000 };
   seedOld(legacy);
   const page = await reloaded();
-  // The user stays paired on the page that finds it...
-  assert.deepEqual(await page.getPairing(), legacy);
-  assert.deepEqual(await page.getPairing(), legacy);
-  assert.equal(await page.getChatSessionId(), 'chat-1');
-  // ...but nothing of it is left in the browser's storage, so the next page has to pair.
+  // The page that finds it does not sign in with it...
+  assert.equal(await page.getPairing(), null);
+  assert.equal(await page.getPairing(), null);
+  // ...and nothing of it is left in the browser's storage, so the user has to pair.
   assertNoSecretIn(stored(), 'still in browser storage');
   assertNoSecretIn(session.written.join('\n') + cookies.join('\n'), 'written to sessionStorage or a cookie');
   assert.equal(await (await reloaded()).getPairing(), null);
+  // Pairing again with that computer finds its chat.
+  await page.savePairing(legacy);
+  assert.equal(await page.getChatSessionId(), 'chat-1');
   await page.removePairing();
   assert.equal(await page.getPairing(), null);
 
@@ -432,15 +450,17 @@ for (const [how, breakStorage] of broken) {
   });
 }
 
-finding('F-9', 'a browser storage that refuses writes does not lose a pairing taken over from an earlier version', async () => {
+finding('F-9', 'a browser storage that refuses writes does not keep the pairing an earlier version left', async () => {
   seedOld();
   local.state.full = true;
   const page = await reloaded();
-  assert.deepEqual(await page.getPairing(), pairing);
-  assert.deepEqual(await page.getPairing(), pairing);
+  assert.equal(await page.getPairing(), null);
+  assert.equal(await page.getPairing(), null);
   assert.equal(localStorage.getItem('yu_pairing'), null, 'the old record was left in localStorage');
   // The old chat could not be moved to its computer. It is dropped, not left where it was.
   assertOldKeysGone('after the old pairing was taken over');
+  await page.savePairing(pairing);
+  await assertChatKept(page, false, 'the dropped chat came back');
 });
 
 // Two addresses that differ anywhere are two computers.
@@ -463,10 +483,11 @@ for (const [where, baseUrl] of sameHost) {
 finding('F-9', 'the chat of a pairing taken over from an earlier version stays with its computer', async () => {
   seedOld();
   const page = await reloaded();
-  assert.deepEqual(await page.getPairing(), pairing);
-  await assertChatKept(page, true, 'taking over the old pairing dropped its chat');
+  assert.equal(await page.getPairing(), null);
   // It is kept under its computer now, and no longer where every page finds it.
   assertOldKeysGone('after the old pairing was taken over');
+  await page.savePairing(pairing);
+  await assertChatKept(page, true, 'taking over the old pairing dropped its chat');
   await page.savePairing({ ...pairing, token: 'access-token-2' });
   await assertChatKept(page, true, 'renewing the token dropped the chat');
   const later = await reopened();
@@ -548,7 +569,8 @@ for (const [has, saveNewer, assertNewer] of [
     await saveNewer(web);
     seedOld();
     const page = await reloaded();
-    assert.deepEqual(await page.getPairing(), pairing);
+    assert.equal(await page.getPairing(), null);
+    await page.savePairing(pairing);
     await assertNewer(page);
     assertOldKeysGone('after the old pairing was taken over');
   });

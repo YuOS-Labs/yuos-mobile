@@ -3,22 +3,20 @@
 // and only then asks to unlock (docs: the statement of version 2, `approval_statement: 2`).
 // Requests of coding agents come in through `services/agentChat.ts` as events, those of Yu through
 // the list of `stores/approvalsStore.ts`. Both are decided in that store, as the card does it. The
-// computer is on the local network and reached over real HTTP; only the event stream and the native
-// module are stand-ins. Nothing is signed: the "signature" is a made-up text.
+// computer is paired with the phone and reached over the real encrypted direct channel; only the
+// computer itself and the native module are stand-ins. Nothing is signed: the "signature" is a made-up text.
 // Not covered here: how `ApprovalCard.tsx` draws a request (all fields, control characters, the
 // words for `computer` and `none`), and unlocking on a real phone.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import http from 'node:http';
 import { finding, replace, restart, gate, sleep, until, b64 } from './support/harness.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 import * as native from './stubs/local/modules__approval-key.mjs';
 import { toasts } from './stubs/local/stores__toastStore.mjs';
-import { XMLHttpRequest, streams } from './stubs/xml-http-request.mjs';
+import { closeDirectComputers, connectPhone, nativeApp, startDirectComputer, streams } from './support/approval-pairing.mjs';
 
 replace('modules/approval-key', 'stores/toastStore');
-globalThis.XMLHttpRequest = XMLHttpRequest;
 
 // ── What is asked ────────────────────────────────────────────────────────────
 const sha256 = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
@@ -59,7 +57,6 @@ const ROUTES = {
 };
 
 // ── The computers ────────────────────────────────────────────────────────────
-const servers = [];
 async function startComputer() {
   const pc = {
     reset() {
@@ -117,7 +114,6 @@ async function startComputer() {
     },
     async answer(method, path, body) {
       const route = `${method} ${path}`;
-      if (route === 'POST /api/auth/token') return [200, { access_token: 'made-up', expires_at: Math.floor(Date.now() / 1000) + 3600 }];
       if (method !== 'GET') pc.writes.push(route);
       switch (route) {
         case 'GET /api/meta':
@@ -159,16 +155,7 @@ async function startComputer() {
     },
   };
   pc.reset();
-  const server = http.createServer(async (req, res) => {
-    let body = '';
-    for await (const chunk of req) body += chunk;
-    const [status, json] = await pc.answer(req.method, req.url, body ? JSON.parse(body) : undefined);
-    if (status === 0) return req.socket.destroy();
-    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(json));
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  servers.push(server);
-  pc.address = `http://127.0.0.1:${server.address().port}`;
+  Object.assign(pc, await startDirectComputer((method, path, body) => pc.answer(method, path, body ? JSON.parse(body) : undefined)));
   return pc;
 }
 const pc = await startComputer();
@@ -179,7 +166,7 @@ let app;
 const auth = () => app.auth.getState();
 const approver = () => app.approvals.getState();
 const permissions = () => app.agents.getState().permissions;
-const pair = (to) => auth().pair(to.address, 'made-up-code');
+const pair = (to) => connectPhone(app, to);
 async function allowPhone() {
   await approver().enroll();
   pc.confirm();
@@ -188,6 +175,7 @@ async function allowPhone() {
 }
 beforeEach(async () => {
   app?.chat.closeAgentChat();
+  app?.cloud.closeRelay();
   streams.length = 0;
   keychain.reset();
   native.reset();
@@ -196,7 +184,7 @@ beforeEach(async () => {
   other.reset();
   const load = restart();
   app = {
-    auth: (await load('stores/authStore.ts')).useAuthStore,
+    ...await nativeApp(load),
     approvals: (await load('stores/approvalsStore.ts')).useApprovalsStore,
     agents: (await load('stores/agentStore.ts')).useAgentStore,
     chat: await load('services/agentChat.ts'),
@@ -210,10 +198,8 @@ beforeEach(async () => {
 });
 after(() => {
   app?.chat.closeAgentChat();
-  for (const server of servers) {
-    server.closeAllConnections();
-    server.close();
-  }
+  app?.cloud.closeRelay();
+  closeDirectComputers();
 });
 
 /** The agent sends these events; resolves when the app has dealt with them (it collects them for 50 ms). */
@@ -562,7 +548,7 @@ for (const [who, kind] of Object.entries(KINDS)) {
       if (offered) assertTold();
       await assertDenyOnly(kind);
       // Only allowing is off.
-      assert.equal(auth().computer?.id, pc.address);
+      assert.equal(auth().computer?.id, pc.id);
       if (features?.enrollment_code !== 2) return;
       await approver().turnOff();
       await approver().enroll();

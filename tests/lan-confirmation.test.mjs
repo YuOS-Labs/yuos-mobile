@@ -1,5 +1,6 @@
 // F-1: pairing over the local network must not send the pairing code in the clear without the
-// user's consent. `stores/authStore.ts`, `pair(address, code, options)`, is what both a typed
+// user's consent. Only the browser build pairs with an address and a code, and it keeps the pairing
+// in the page. `stores/authStore.ts`, `pair(address, code, options)`, is what both a typed
 // address and a scanned code go through. `{ allowInsecureHttp: true }` says that the user has just
 // confirmed this address for this attempt; nothing may remember it. No request leaves this process:
 // `fetch` is replaced, and addresses and codes are made up.
@@ -7,6 +8,15 @@ import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { finding, restart } from './support/harness.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
+import { browserBuild } from './support/approval-pairing.mjs';
+
+browserBuild();
+const site = new Map();   // localStorage, which outlives a reload of the page
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+  getItem: (key) => site.get(key) ?? null,
+  setItem: (key, value) => { site.set(key, String(value)); },
+  removeItem: (key) => { site.delete(key); },
+} });
 
 const CODE = 'made-up-code-0123456789';
 const WRONG_CODE = 'made-up-wrong-code';
@@ -37,7 +47,7 @@ after(() => { globalThis.fetch = realFetch; });
 
 // ── The app ──────────────────────────────────────────────────────────────────
 let app;
-/** Starts the app (again) with what the keychain holds. */
+/** Loads the page (again) with what the browser has stored. */
 async function launch() {
   const load = restart();
   app = {
@@ -51,14 +61,15 @@ const pair = (...args) => app.store.getState().pair(...args);
 const attempt = (...args) => pair(...args).then(() => 'paired', () => 'refused');
 const originOf = (address) => new URL(address).origin;
 
-/** Everything pairing changes, in memory and in the keychain. */
+/** Everything pairing changes, in memory and in the browser's storage. */
 function pairingState() {
   const { computer, activation, isAuthenticated, lanAddress } = app.store.getState();
   return structuredClone({
     computer, activation, isAuthenticated, lanAddress,
     inUse: app.api.getPairingState(),
     cloudComputer: app.api.getCloudComputer(),
-    stored: keychain.all().map(({ service, key, value }) => ({ service, key, value })),
+    stored: [...site],
+    keychain: keychain.all().map(({ service, key, value }) => ({ service, key, value })),
   });
 }
 
@@ -98,6 +109,7 @@ async function assertPairs(address, ...options) {
 
 beforeEach(async () => {
   keychain.reset();
+  site.clear();
   requests.length = 0;
   await launch();
 });
