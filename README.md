@@ -47,9 +47,15 @@ npm run android           # Android emulator (dev client)
 
 Type check: `npx tsc --noEmit`.
 
-The server URL is a build-time setting. Official release automation can provide
-it as a GitHub Actions secret named `YUOS_CLOUD_SERVER` and expose it to the
-Expo build step, together with the Apple team ID used for the shared keychain:
+Set `YUOS_CLOUD_SERVER` at build time to an absolute HTTPS URL with a host.
+Custom ports and path prefixes are supported, for example
+`https://cloud.example.test:8443/yu`. The build removes trailing slashes
+and rejects malformed URLs and HTTP URLs, including HTTP on localhost.
+Leave the variable unset or blank to build without cloud features.
+
+Official release automation can pass the URL to the Expo build step as a
+GitHub Actions secret named `YUOS_CLOUD_SERVER`, together with the Apple
+team ID used for the shared keychain:
 
 ```yaml
 env:
