@@ -278,3 +278,56 @@ test('selection waits for unlock and navigation waits for successful selection',
   } finally { write.release(); }
   await check({ current: B, routes: [TASKS], selected: [B] });
 });
+
+test('a computer removed while its switch waits for the unlock never opens tasks', async (t) => {
+  const { cloud, load, auth, lock, asked } = await listener(t);
+  await (await load('services/approvalKeys.ts')).saveKey({ owner: `cloud:${B}`, id: 'phone-id', tag: 'tag', method: 'face' });
+  const selection = keychain.holdWrite('yu_selected_computer');
+  let cleanup, removal;
+  try {
+    tap({ ...waiting, device_id: B });
+    await until(() => selection.reached);
+    // The computer is already off the stored list while the rest of its data is being cleared.
+    cleanup = keychain.holdWrite('approval_keys');
+    removal = auth().removeComputer(B);
+    await until(() => cleanup.reached);
+    assert.deepEqual((await cloud.getComputers()).map((c) => c.id), [A]);
+    lock('locked');
+    selection.release();
+    await until(() => auth().computer?.id === B);
+    await turn();
+    assert.deepEqual(pushed, []);
+    lock('unlocked');
+    await turn();
+    await turn();
+    assert.deepEqual(pushed, [], 'tasks opened for a removed computer');
+  } finally {
+    selection.release();
+    cleanup?.release();
+    await removal;
+  }
+  await turn();
+  assert.deepEqual([pushed, asked()], [[], [B]]);
+});
+
+test('the next connection restores a shared list whose write failed', async (t) => {
+  const { cloud } = await setup(t);
+  // The private record is written first, then the shared list. Refuse only the second write.
+  const own = keychain.holdWrite('computers');
+  const failed = assert.rejects(cloud.connectComputer(A), /refused the write/);
+  await until(() => own.reached);
+  const extension = keychain.holdWrite('computers');
+  own.release();
+  await until(() => extension.reached);
+  keychain.failing.writes = 1;
+  extension.release();
+  await failed;
+  assert.equal((await cloud.getComputers()).find((c) => c.id === A).authorized, true);
+  assertList();
+  const refreshes = () => server.log.filter((r) => r.path === '/v1/devices').length;
+  const before = refreshes();
+  await cloud.connectComputer(A);
+  assertList(entry(A));
+  assert.equal(refreshes(), before);
+  assert.deepEqual(pcs[A].seen.payloads.map((p) => 'bind_secret' in JSON.parse(p || '{}')), [true, false]);
+});

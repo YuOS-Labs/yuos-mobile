@@ -124,6 +124,22 @@ function queueComputerWrite<T>(write: () => Promise<T>) {
   return result;
 }
 
+/** What the notification extension may read: it identifies a sender by its key, so only trusted computers. */
+const senderList = (computers: CloudComputer[]) => JSON.stringify(computers
+  .filter((c) => c.scanned === true && c.authorized === true && !c.keyChanged)
+  .map(({ id, name, pcPublicKey }) => ({ id, name, pc_public_key: pcPublicKey })));
+
+/** Rewrites the shared list if an earlier write of it failed after the private list was saved. */
+async function repairSenderList() {
+  if (!notificationGroup) return;
+  await queueComputerWrite(async () => {
+    // Read inside the queue, so this always reflects the current account's own list.
+    const expected = senderList(await getComputers());
+    const stored = await SecureStore.getItemAsync(COMPUTERS_KEY, NOTIFICATION_STORE);
+    if ((stored ?? '[]') !== expected) await SecureStore.setItemAsync(COMPUTERS_KEY, expected, NOTIFICATION_STORE);
+  }).catch((e) => console.warn('[push] could not update the notification list', e)); // The next connection retries.
+}
+
 function editComputers(change: (current: CloudComputer[]) => CloudComputer[], version = accountVersion) {
   return queueComputerWrite(async () => {
     if (version !== accountVersion) throw new Error('The account has signed out.');
@@ -132,11 +148,7 @@ function editComputers(change: (current: CloudComputer[]) => CloudComputer[], ve
     // Every edit writes the entire list, including any outstanding changes.
     unsavedKeyChanges.clear();
     if (notificationGroup) {
-      // The extension identifies a sender by its key, so list only computers this phone trusts.
-      const senders = computers
-        .filter((c) => c.scanned === true && c.authorized === true && !c.keyChanged)
-        .map(({ id, name, pcPublicKey }) => ({ id, name, pc_public_key: pcPublicKey }));
-      await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(senders), NOTIFICATION_STORE);
+      await SecureStore.setItemAsync(COMPUTERS_KEY, senderList(computers), NOTIFICATION_STORE);
     }
     return computers;
   });
@@ -520,6 +532,8 @@ async function openRelay(deviceId: string, attempt: RelayAttempt): Promise<Relay
       if (attempt.cancelled) throw attempt.cancelled;
       if (!computer.authorized || computer.bindSecret) {
         await updateAuthorization(computer, true, attempt);
+      } else {
+        await repairSenderList();
       }
       if (attempt.cancelled) throw attempt.cancelled;
       attempt.established = true;
@@ -608,4 +622,6 @@ export async function relayRequestBytes(
 /** Makes sure the phone can reach and is authorized on the computer. */
 export async function connectComputer(deviceId: string): Promise<void> {
   await relayFor(deviceId).connect();
+  // A connection that was already open has no handshake to repair the list after.
+  await repairSenderList();
 }

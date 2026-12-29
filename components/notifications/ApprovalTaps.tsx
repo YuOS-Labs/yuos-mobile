@@ -3,6 +3,7 @@ import { Alert } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
 import { relayErrorMessage } from '../../services/api';
+import { getComputers } from '../../services/cloud';
 import { RelayError } from '../../services/relay/transport';
 import { useLockStore } from '../../stores/lockStore';
 import { useAuthStore } from '../../stores/authStore';
@@ -61,8 +62,17 @@ export function ApprovalTaps({ inAuth = false }: { inAuth?: boolean } = {}) {
       return;
     }
     if (inAuth || status !== 'unlocked' || useLockStore.getState().status !== 'unlocked') return;
-    setTarget(undefined);
-    router.push('/(tabs)/today/tasks');
+    // The computer may have been removed since the tap. The stored list changes first;
+    // the store follows only after the rest of the computer's data is cleared.
+    let stale = false;
+    void getComputers().catch(() => []).then((computers) => {
+      // A lock runs this effect again after the unlock.
+      if (stale || useLockStore.getState().status !== 'unlocked') return;
+      setTarget(undefined);
+      if (useAuthStore.getState().computer?.id !== target || !computers.some((c) => c.id === target)) return;
+      router.push('/(tabs)/today/tasks');
+    });
+    return () => { stale = true; };
   }, [target, inAuth, status, hasSession, computerId]);
 
   return null;
