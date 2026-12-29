@@ -1,30 +1,25 @@
 /**
- * Client for the Yu agent web API of the selected computer: directly on the
- * local network (`yu agent serve`) or through the encrypted Yu cloud relay.
+ * The native client uses a pinned computer over direct or relay transport.
+ * Only the browser uses the agent's bearer token API.
  */
 import { computerOwner } from '../lib/computerScope';
-import { savePairing, type Pairing } from './tokenStorage';
+import type { Pairing } from './tokenStorage';
+import { getAccess, getPairingState, setBrowserPairing } from './webPairing';
 import { relayRequest, relayRequestBytes } from './cloud';
 import { RelayError } from './relay/transport';
 
-const TOKEN_TTL_SECONDS = 60 * 60;
-const TOKEN_REFRESH_MARGIN_MS = 60_000;
+export { getAccess, getPairingState };
 
-let pairing: Pairing | null = null;
 let selection = 0;
 
 export function setPairing(next: Pairing | null) {
-  if (!cloudComputerId && pairing?.baseUrl !== next?.baseUrl) selection++;
-  pairing = next;
-}
-
-export function getPairingState(): Pairing | null {
-  return pairing;
+  if (!cloudComputerId && getPairingState()?.baseUrl !== next?.baseUrl) selection++;
+  setBrowserPairing(next);
 }
 
 let cloudComputerId: string | null = null;
 
-/** Routes requests through the relay to this cloud computer instead of the LAN pairing. */
+/** Routes native requests by stable id, independent of the current transport. */
 export function setCloudComputer(id: string | null) {
   if (cloudComputerId !== id) selection++;
   cloudComputerId = id;
@@ -36,30 +31,17 @@ export function getCloudComputer(): string | null {
 
 export function relayErrorMessage(err: RelayError): string {
   if (err.code === 'device_offline') return 'Your computer is offline.';
-  if (err.code === 'phone_authorization_required') return 'This phone is not authorized on this computer yet.';
+  if (err.code === 'phone_authorization_required' || err.code === 'direct_authorization_required') {
+    return 'This phone needs authorization. Pair it with the computer again.';
+  }
+  if (err.code === 'handshake_failed') return 'Could not verify the saved computer. Check its address or pair again.';
+  if (err.code === 'app_update_required') return 'Update the app to connect to this computer.';
+  if (err.code === 'websocket_unavailable') return 'The server did not accept a WebSocket connection. Check the proxy settings.';
   if (err.code === 'computer_key_changed') return "This computer's key has changed. Scan its code again to keep using it.";
   if (err.code === 'cloud_server_not_configured') {
     return 'Cloud access is not configured in this build. Set YUOS_CLOUD_SERVER and rebuild.';
   }
   return 'Could not reach your computer.';
-}
-
-export function parsePairingAddress(address: string) {
-  const value = address.trim();
-  const invalid = new Error('Enter the full computer address, including http:// or https://.');
-  if (!/^https?:\/\/[^/\\\s]/i.test(value)) throw invalid;
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw invalid;
-  }
-  if (url.username || url.password || /[?#]/.test(value)) throw invalid;
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname.toLowerCase());
-  return {
-    baseUrl: url.href.replace(/\/+$/, ''),
-    requiresConfirmation: url.protocol === 'http:' && !loopback,
-  };
 }
 
 async function errorFromResponse(resp: Response): Promise<Error> {
@@ -77,50 +59,10 @@ function errorFromText(status: number, text: string): Error & { status: number }
   return Object.assign(new Error(message), { status, errorCode });
 }
 
-/** Exchange the computer's pairing code for a short-lived access token. */
-export async function exchangeToken(baseUrl: string, code: string): Promise<Pairing> {
-  const resp = await fetch(`${baseUrl}/api/auth/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bootstrap ${code}` },
-    body: JSON.stringify({ ttl_seconds: TOKEN_TTL_SECONDS }),
-  });
-  if (resp.status === 401 || resp.status === 403) throw new Error('Invalid pairing code');
-  if (!resp.ok) throw await errorFromResponse(resp);
-  const data = await resp.json();
-  return { baseUrl, code, token: data.access_token, expiresAt: data.expires_at * 1000 };
-}
-
-let refreshPromise: Promise<Pairing> | null = null;
-
-async function refreshToken(): Promise<Pairing> {
-  if (!pairing) throw new Error('Not connected to a computer');
-  if (!refreshPromise) {
-    const { baseUrl, code } = pairing;
-    refreshPromise = exchangeToken(baseUrl, code)
-      .then(async (next) => {
-        pairing = next;
-        await savePairing(next);
-        return next;
-      })
-      .finally(() => { refreshPromise = null; });
-  }
-  return refreshPromise;
-}
-
-/** Base URL and a valid bearer token, refreshing the token when it is about to expire. */
-export async function getAccess(forceRefresh = false): Promise<{ baseUrl: string; token: string }> {
-  if (!pairing) throw new Error('Not connected to a computer');
-  let current = pairing;
-  if (forceRefresh || !current.token || !current.expiresAt || current.expiresAt - TOKEN_REFRESH_MARGIN_MS < Date.now()) {
-    current = await refreshToken();
-  }
-  return { baseUrl: current.baseUrl, token: current.token! };
-}
-
 function rethrowRelayError(err: unknown): never {
   if (!(err instanceof RelayError)) throw err;
   const error = new Error(relayErrorMessage(err));
-  if (err.code === 'computer_key_changed' || err.code === 'phone_authorization_required') {
+  if (err.code === 'computer_key_changed' || err.code === 'phone_authorization_required' || err.code === 'direct_authorization_required') {
     throw Object.assign(error, { status: 403 });
   }
   // Several relay failures share a display message. Keep the code for transfer retries.
@@ -153,10 +95,12 @@ type CheckComputer = (accessUrl?: string) => void;
 export function requestsForCurrentComputer() {
   const selectedAt = selection;
   const id = cloudComputerId;
+  const pairing = getPairingState();
   const baseUrl = pairing?.baseUrl;
   if (!id && !pairing) throw new Error('Not connected to a computer');
 
   function checkComputer(accessUrl?: string) {
+    const pairing = getPairingState();
     if (!cloudComputerId && !pairing) {
       throw new ComputerChangedError('The transfer stopped because the computer was disconnected.');
     }

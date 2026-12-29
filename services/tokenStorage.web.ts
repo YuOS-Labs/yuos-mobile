@@ -119,8 +119,8 @@ export async function savePairing(pairing: Pairing): Promise<void> {
 }
 
 export async function getPairing(): Promise<Pairing | null> {
-  const legacy = migrateLegacyState();
-  currentPairing ??= legacy;
+  // Only migrate chat. A new page must never sign in with a token from localStorage.
+  migrateLegacyState();
   return currentPairing;
 }
 

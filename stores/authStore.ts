@@ -9,16 +9,15 @@ import {
   setComputerScope,
 } from '../services/tokenStorage';
 import {
-  exchangeToken,
   getMeta,
   getPairingState,
-  parsePairingAddress,
   resetAppViews,
   setApprovalVersion,
   setCloudComputer,
   setPairing,
   type ComputerMeta,
 } from '../services/api';
+import { exchangeToken, parsePairingAddress } from '../services/webPairing';
 import * as cloud from '../services/cloud';
 import type { CloudAccount, CloudComputer, Device, DirectComputer } from '../services/cloud';
 import { RelayError, type RelayConnection } from '../services/relay/transport';
