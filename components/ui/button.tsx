@@ -28,7 +28,8 @@ export function Button({ variant = 'primary', size = 'md', wrap = false, loading
       onPress={onPress}
       disabled={disabled || loading}
       scaleTo={0.96}
-      hitSlop={size === 'sm' ? 6 : 0}
+      // A wrapping button sits close under others: it must not take the taps meant for them.
+      hitSlop={size === 'sm' ? (wrap ? { top: 4, bottom: 6, left: 6, right: 6 } : 6) : 0}
       accessibilityState={{ disabled: disabled || loading, busy: loading }}
       className={cn(
         'items-center justify-center rounded-full',
