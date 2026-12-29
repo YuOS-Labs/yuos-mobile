@@ -136,12 +136,9 @@ struct PushMessage {
   let body: String
 
   private struct Fields: Decodable {
-    let v: Int
     let message_id: String
     let notification_id: String
     let kind: String
-    let sent_at: Int64
-    let expires_at: Int64
     let title: String
     let body: String
   }
@@ -150,22 +147,66 @@ struct PushMessage {
     // JSONDecoder also accepts UTF-16 and UTF-32. Both put zero bytes into JSON, UTF-8 never does.
     guard !json.contains(0), String(data: json, encoding: .utf8) != nil,
           let fields = try? JSONDecoder().decode(Fields.self, from: json),
-          fields.v == 2,
+          let integers = Self.integers(in: [UInt8](json)),
+          integers["v"] == 2, let sent = integers["sent_at"], let expires = integers["expires_at"],
           fields.message_id.utf8.count == 32,
           fields.message_id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
           (1...128).contains(fields.notification_id.utf8.count),
           fields.kind.utf8.count <= 64,
           fields.title.utf8.count <= 200,
           fields.body.utf8.count <= 1500,
-          (0...Self.maxTime).contains(fields.sent_at),
-          fields.expires_at == fields.sent_at + Self.lifetime else { return nil }
+          (0...Self.maxTime).contains(sent),
+          expires == sent + Self.lifetime else { return nil }
     messageID = fields.message_id
     notificationID = fields.notification_id
     kind = fields.kind
-    sentAt = fields.sent_at
-    expiresAt = fields.expires_at
+    sentAt = sent
+    expiresAt = expires
     title = fields.title
     body = fields.body
+  }
+
+  /// The object's own members that are written as integers. JSONDecoder cannot tell: it also
+  /// reads `2.0`, or a fraction too small for a Double, as an integer. Expects JSON that it
+  /// has accepted. Nil if a name occurs twice, as the value is then ambiguous.
+  private static func integers(in json: [UInt8]) -> [String: Int64]? {
+    var found: [String: Int64] = [:]
+    var names = Set<String>()
+    var name: String?
+    var depth = 0
+    var index = 0
+    while index < json.count {
+      let start = index
+      index += 1
+      switch json[start] {
+      case UInt8(ascii: "\""):
+        while index < json.count, json[index] != UInt8(ascii: "\"") {
+          index += json[index] == UInt8(ascii: "\\") ? 2 : 1
+        }
+        guard index < json.count else { return nil }
+        index += 1
+        // The first string of a member is its name, which may contain escapes.
+        guard depth == 1, name == nil else { continue }
+        let array = Data("[".utf8) + Data(json[start..<index]) + Data("]".utf8)
+        guard let decoded = try? JSONDecoder().decode([String].self, from: array).first,
+              names.insert(decoded).inserted else { return nil }
+        name = decoded
+      case UInt8(ascii: "{"), UInt8(ascii: "["):
+        depth += 1
+      case UInt8(ascii: "}"), UInt8(ascii: "]"):
+        depth -= 1
+      case UInt8(ascii: ","):
+        if depth == 1 { name = nil }
+      case UInt8(ascii: "-"), UInt8(ascii: "0")...UInt8(ascii: "9"):
+        while index < json.count, "0123456789+-.eE".utf8.contains(json[index]) { index += 1 }
+        if depth == 1, let name = name {
+          found[name] = Int64(String(decoding: json[start..<index], as: UTF8.self))
+        }
+      default:
+        break
+      }
+    }
+    return found
   }
 
   func isCurrent(at now: Double) -> Bool {
@@ -261,13 +302,16 @@ enum SeenMessages {
     // Nothing is added when full, so only the list can tell that this one was shown before.
     guard kept.count < capacity else { return kept.contains(account) ? .duplicate : .failed }
 
+    let expiry = Data(String(message.expiresAt).utf8)
     // Adding is the check: of several deliveries at once, the keychain accepts one.
     let item: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: service,
       kSecAttrAccount as String: account,
       kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-      kSecValueData as String: Data(String(message.expiresAt).utf8),
+      kSecValueData as String: expiry,
+      // The same again, where one query can read it for all records.
+      kSecAttrGeneric as String: expiry,
     ]
     switch SecItemAdd(item as CFDictionary, nil) {
     case errSecSuccess: return .registered
@@ -277,12 +321,12 @@ enum SeenMessages {
   }
 
   /// Deletes the expired records and returns the accounts of the others. Nil if they cannot be read.
+  /// The keychain does not return the data of several passwords at once, only their attributes.
   private static func removeExpired() -> Set<String>? {
     let query: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: service,
       kSecReturnAttributes as String: true,
-      kSecReturnData as String: true,
       kSecMatchLimit as String: kSecMatchLimitAll,
     ]
     var result: AnyObject?
@@ -295,7 +339,7 @@ enum SeenMessages {
     for item in items {
       guard let account = item[kSecAttrAccount as String] as? String else { return nil }
       // A record without a readable time is not known to have expired, so it stays.
-      if let data = item[kSecValueData as String] as? Data,
+      if let data = item[kSecAttrGeneric as String] as? Data,
          let expiresAt = String(data: data, encoding: .utf8).flatMap(Int64.init),
          now >= Double(expiresAt), remove(account) {
         continue
