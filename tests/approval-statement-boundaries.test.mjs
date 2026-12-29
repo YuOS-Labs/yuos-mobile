@@ -191,7 +191,10 @@ async function setup(t, checkingVersion, openChat = true) {
     emit(event);
     await until(() => checkingVersion ? card() : card()?.choices.length);
   }
-  return Object.assign(world, { store, card, emit, chat, pair, agents: agents.getState, allow: () => store().allow(card(), 'allow_once') });
+  return Object.assign(world, {
+    store, card, emit, chat, pair, subscribe: approvals.subscribe, agents: agents.getState,
+    allow: () => store().allow(card(), 'allow_once'),
+  });
 }
 
 test('duplicate taps and a status snapshot of the same request lead to one submission', async (t) => {
@@ -328,6 +331,219 @@ test('the same clock tolerance applies after unlocking, without extending expiry
 });
 
 const supported = () => Response.json({ features: { approval_statement: 2 } });
+
+async function unlockingYu(t, meta) {
+  const app = await setup(t, meta, false);
+  await app.store().refresh();
+  const card = app.store().reviews[0];
+  const snapshots = [];
+  t.after(app.subscribe(({ reviews }) => snapshots.push(reviews[0])));
+  const unlock = gate();
+  t.after(unlock.open);
+  native.phone.sign = async () => { await unlock.passed; return 'unlocked'; };
+  const decision = app.store().allow(card, 'allow_once');
+  await until(() => native.signatures.length);
+  app.offline = true;
+  await app.store().refresh();
+  app.offline = false;
+  return { app, card, unlock, decision, snapshots };
+}
+
+for (const [source, meta] of [['known', undefined], ['reread', supported]]) {
+  test(`a recovered poll keeps the same Yu card throughout unlock with a ${source} version`, async (t) => {
+    const { app, card, unlock, decision, snapshots } = await unlockingYu(t, meta);
+    assert.equal(app.store().reviews[0], card);
+    await app.store().refresh();
+    assert.ok(snapshots.length && snapshots.every((shown) => shown === card), 'the pending card disappeared or was replaced');
+    assert.equal(app.store().busy, card);
+    const repeated = app.store().allow(card, 'allow_once');
+    unlock.open();
+    await Promise.all([decision, repeated]);
+    assert.deepEqual([app.asks.length, native.signatures.length, app.signatures.length], [1, 1, 1]);
+    assert.equal(app.reads, meta ? 2 : 0);
+    assert.deepEqual(app.store().reviews, []);
+    assert.equal(app.store().busy, null);
+    assert.deepEqual(toasts, []);
+  });
+}
+
+for (const [result, reply, hint] of [
+  ['supported', supported],
+  ['unsupported', () => Response.json({ features: { approval_statement: 1 } }), /update.*computer/i],
+  ['offline', () => { throw new TypeError('fetch failed'); }, /reconnect/i],
+  ['expired', supported, /expired/i],
+]) {
+  test(`unlock waits for the recovering Yu version check before submitting: ${result}`, async (t) => {
+    const version = gate();
+    t.after(version.open);
+    const { app, card, unlock, decision } = await unlockingYu(t, async ({ reads }) => {
+      if (reads === 1) return supported();
+      await version.passed;
+      return reply();
+    });
+    const recovering = app.store().refresh();
+    await until(() => app.reads === 2);
+    assert.equal(app.store().reviews[0], card);
+    unlock.open();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(app.signatures, []);
+    if (result === 'expired') app.offset = 60_000;
+    version.open();
+    await Promise.all([recovering, decision]);
+    assert.deepEqual([app.reads, app.asks.length, native.signatures.length], [2, 1, 1]);
+    assert.equal(app.signatures.length, result === 'supported' ? 1 : 0);
+    if (result === 'expired') assert.match(toasts.at(-1).message, hint);
+    else if (hint) {
+      assert.match(app.store().reviews[0].unavailable, hint);
+      assert.deepEqual(app.store().reviews[0].choices, []);
+    }
+  });
+}
+
+for (const stage of ['tap', 'challenge']) {
+  test(`a version downgrade while recovering at the ${stage} cannot start a Yu unlock`, async (t) => {
+    const [version, challenge] = [gate(), gate()];
+    t.after(version.open);
+    t.after(challenge.open);
+    const app = await setup(t, async ({ reads }) => {
+      if (reads === 1) return supported();
+      await version.passed;
+      return Response.json({ features: {} });
+    }, false);
+    await app.store().refresh();
+    const card = app.store().reviews[0];
+    const tap = () => app.store().allow(card, 'allow_once');
+    let decision;
+    if (stage === 'challenge') {
+      app.holdChallenge = challenge.passed;
+      decision = tap();
+      await until(() => app.asks.length === 1);
+    }
+    app.offline = true;
+    await app.store().refresh();
+    app.offline = false;
+    const recovering = app.store().refresh();
+    await until(() => app.reads === 2);
+    assert.equal(app.store().reviews[0], card);
+    if (stage === 'tap') decision = tap();
+    challenge.open();
+    await new Promise((resolve) => setImmediate(resolve));
+    version.open();
+    await Promise.all([recovering, decision]);
+    assert.equal(app.asks.length, stage === 'tap' ? 0 : 1);
+    assert.deepEqual(native.signatures, []);
+    assert.deepEqual(app.signatures, []);
+    assert.match(app.store().reviews[0].unavailable, /update.*computer/i);
+  });
+}
+
+test('a second missed poll cannot bypass a version check already running during unlock', async (t) => {
+  const version = gate();
+  t.after(version.open);
+  const { app, card, unlock, decision } = await unlockingYu(t, async ({ reads }) => {
+    if (reads !== 2) return supported();
+    await version.passed;
+    return Response.json({ features: {} });
+  });
+  const recovering = app.store().refresh();
+  await until(() => app.reads === 2);
+  app.offline = true;
+  await app.store().refresh();
+  assert.equal(app.store().reviews[0], card);
+  unlock.open();
+  await new Promise((resolve) => setImmediate(resolve));
+  version.open();
+  await Promise.all([recovering, decision]);
+  assert.deepEqual(app.signatures, []);
+  assert.match(app.store().reviews[0].unavailable, /update.*computer/i);
+  app.offline = false;
+  await app.store().refresh();
+  assert.equal(app.reads, 3);
+  assert.ok(app.store().reviews[0].choices.includes('allow_once'));
+});
+
+test('a late successful Yu denial removes the same request even if the version became unavailable first', async (t) => {
+  const [version, deny] = [gate(), gate()];
+  t.after(version.open);
+  t.after(deny.open);
+  const { app, card, unlock, decision } = await unlockingYu(t, async ({ reads }) => {
+    if (reads === 1) return supported();
+    await version.passed;
+    return Response.json({ features: {} });
+  });
+  const recovering = app.store().refresh();
+  await until(() => app.reads === 2);
+  app.holdDeny = deny.passed;
+  const denied = app.store().deny(card);
+  await until(() => app.denials.length === 1);
+  version.open();
+  await recovering;
+  assert.equal(app.store().busy, app.store().reviews[0]);
+  assert.deepEqual(app.store().reviews[0].choices, []);
+  const secondTap = app.store().deny(app.store().reviews[0]);
+  deny.open();
+  unlock.open();
+  await Promise.all([decision, denied, secondTap]);
+  assert.deepEqual(app.store().reviews, []);
+  assert.deepEqual(app.signatures, []);
+  assert.equal(app.denials.length, 1);
+});
+
+test('a late successful Yu denial cannot remove a newer request after reconnecting', async (t) => {
+  const { app, card, unlock, decision } = await unlockingYu(t, supported);
+  const deny = gate();
+  t.after(deny.open);
+  app.holdDeny = deny.passed;
+  const denied = app.store().deny(card);
+  await until(() => app.denials.length === 1);
+  app.reviews = [{ ...yu, revision: '2' }];
+  await app.store().refresh();
+  const next = app.store().reviews[0];
+  assert.equal(next.revision, '2');
+  deny.open();
+  unlock.open();
+  await Promise.all([decision, denied]);
+  assert.equal(app.store().reviews[0], next);
+  assert.deepEqual(app.signatures, []);
+});
+
+for (const change of ['computer', 'revision', 'task', 'details', 'choices', 'removal', 'denial']) {
+  test(`a late Yu version result during unlock cannot undo a change of ${change}`, async (t) => {
+    const version = gate();
+    t.after(version.open);
+    const { app, card, unlock, decision } = await unlockingYu(t, async ({ reads }) => {
+      if (reads === 2) await version.passed;
+      return supported();
+    });
+    const recovering = app.store().refresh();
+    await until(() => app.reads === 2);
+    if (change === 'denial') {
+      await app.store().deny(card);
+      assert.deepEqual(app.denials, [{ revision: yu.revision, choice: 'deny' }]);
+    } else {
+      if (change === 'computer') await app.pair('http://127.0.0.1:31002', 2);
+      if (change === 'revision') app.reviews = [{ ...yu, revision: '2' }];
+      if (change === 'task') app.reviews = [{ ...yu, task_id: 'another-task' }];
+      if (change === 'details') app.reviews = [{ ...yu, details: [{ label: 'New', value: 'File' }] }];
+      if (change === 'choices') app.reviews = [{ ...yu, choices: ['deny'] }];
+      if (change === 'removal') app.reviews = [];
+    }
+    const next = change === 'denial' ? undefined : app.store().refresh();
+    await new Promise((resolve) => setImmediate(resolve));
+    unlock.open();
+    version.open();
+    await Promise.all([decision, recovering, next]);
+    assert.deepEqual(app.signatures, []);
+    const shown = app.store().reviews[0];
+    if (change === 'denial' || change === 'removal') return assert.equal(shown, undefined);
+    assert.notEqual(shown, card);
+    assert.equal(shown.revision, app.reviews[0].revision);
+    assert.equal(shown.task_id, app.reviews[0].task_id);
+    assert.deepEqual(shown.details, app.reviews[0].details);
+    assert.deepEqual(shown.choices, app.reviews[0].choices);
+  });
+}
+
 for (const [problem, first, hint] of [
   ['an old computer', () => Response.json({ features: { enrollment_code: 2 } }), /update.*computer/i],
   ['a lost connection', () => { throw new TypeError('fetch failed'); }, /could not.*check|reconnect/i],

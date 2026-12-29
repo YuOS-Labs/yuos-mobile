@@ -80,8 +80,10 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
   const discard = (key: PhoneKey) => writeKey(() => forgetKey(key)).catch(() => toast('Could not remove the approval key.'));
 
   let refreshId = 0;
+  let reconnecting = false;
   let reviewChecks = new Map<string, { revision: string; task: string | null; read: Promise<boolean | null> }>();
-  let deciding: { card: Approval; canDeny: boolean } | null = null;
+  type Decision = { card: Approval; stage: 'allow' | 'deny' | 'submit' };
+  let deciding: Decision | null = null;
   const unconfirmed = new Set<string>();
   const shown = (card: Approval) => 'session' in card
     ? useAgentStore.getState().session?.id === card.session && useAgentStore.getState().permissions.some((p) => sameCard(p, card))
@@ -115,7 +117,7 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
   };
 
   const decide = async (card: Approval, choice?: SignedChoice) => {
-    if (deciding && shown(deciding.card) && (choice || !deciding.canDeny || !sameCard(deciding.card, card))) return;
+    if (deciding && shown(deciding.card) && (choice || deciding.stage !== 'allow' || !sameCard(deciding.card, card))) return;
     const owner = approvalOwner();
     if (!owner || !shown(card)) return;
     // A denial can span a version read. An allow must come from the exact published card.
@@ -124,13 +126,12 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
       if (card.unavailable) toast(card.unavailable);
       return;
     }
-    const attempt = { card, canDeny: !!choice };
+    const attempt: Decision = { card, stage: choice ? 'allow' : 'deny' };
     deciding = attempt;
     const { activation } = useAuthStore.getState();
     const session = useAgentStore.getState().session;
     const active = () => deciding === attempt && activation === useAuthStore.getState().activation &&
       owner === approvalOwner() && (!('session' in card) || useAgentStore.getState().session === session);
-    let submitting = false;
     let checkSelection: (() => void) | undefined;
     let expires: number | null = null;
     let signingKey: string | undefined;
@@ -142,7 +143,7 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
       // Check after each await, including a LAN token refresh just before sending.
       const check = (url?: string) => {
         route.checkComputer(url);
-        if (!active() || !shown(card) || (signingKey && signingKey !== get().phone?.tag)) {
+        if (!active() || !shown(attempt.card) || (signingKey && signingKey !== get().phone?.tag)) {
           throw new api.ComputerChangedError();
         }
         const now = Date.now() / 1000;
@@ -151,11 +152,20 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
         }
       };
       if (!choice) {
-        submitting = true;
         await ('session' in card ? api.declineAgent(card, check) : api.denyApproval(card, check));
       } else {
-        // Only a checked card offers an allow choice. Never reread its version on a tap.
+        // A reconnect can start a new version check during unlock. Join it without another read.
+        const versionReady = async () => {
+          if ('session' in card) return true;
+          for (;;) {
+            check();
+            const read = reviewChecks.get(card.id)?.read;
+            const supported = await read;
+            if (read === reviewChecks.get(card.id)?.read) return supported === true;
+          }
+        };
         const phone = await get().loadPhone();
+        if (!(await versionReady())) return;
         check();
         if (!phone) return await get().enroll();
         if (!approvalKey || (choice === 'allow_session' && phone.method === 'passcode')) return;
@@ -163,6 +173,7 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
         const response = await ('session' in card
           ? api.challengeAgent(card, phone.id, check)
           : api.challengeApproval(card, choice, phone.id, check));
+        if (!(await versionReady())) return;
         check();
         expires = verifyStatement(response, card, choice, phone.id);
         if (expires === null) return toast('Could not verify this request. Check it again.');
@@ -177,14 +188,14 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
           if (active()) toast('Your phone’s unlock changed. Set up approvals again.');
           return;
         }
+        if (!(await versionReady())) return;
         check();
-        attempt.canDeny = false;
-        submitting = true;
+        attempt.stage = 'submit';
         await api.signApproval(response.challenge, signature, check);
       }
       route.checkComputer();
-      if (!active() || !shown(card)) return;
-      finish(card);
+      if (!active() || !shown(attempt.card)) return;
+      finish(attempt.card);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (error: any) {
       if (!active() || error instanceof api.ComputerChangedError) return;
@@ -193,19 +204,19 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
         recheck(card, false);
         return toast('This request changed. Check it again.');
       }
-      if (submitting && error?.status === undefined && !error?.errorCode) {
+      if (attempt.stage !== 'allow' && error?.status === undefined && !error?.errorCode) {
         recheck(card, true);
         return toast('Could not confirm the decision. Checking the request again.');
       }
-      if (!shown(card)) return;
+      if (!shown(attempt.card)) return;
       switch (error?.errorCode) {
         case 'approval_not_pending':
-          finish(card);
+          finish(attempt.card);
           return toast(NOT_PENDING);
         case 'approval_computer_only':
         case 'approval_too_long': {
           const reason = error.errorCode === 'approval_too_long' ? TOO_LONG : COMPUTER_ONLY;
-          finish(card, reason);
+          finish(attempt.card, reason);
           return toast(reason);
         }
         case 'approval_expired': return toast('This approval expired. Tap Allow again.');
@@ -230,6 +241,7 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
 
     reset: () => {
       refreshId++;
+      reconnecting = false;
       reviewChecks.clear();
       deciding = null;
       unconfirmed.clear();
@@ -246,22 +258,23 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
       const pending = await api.listApprovals(route.request).catch(() => null);
       if (id !== refreshId) return;
       if (!Array.isArray(pending?.reviews)) {
-        reviewChecks.clear(); // Check again when the list reconnects.
+        reconnecting = true; // Keep existing checks until the list actually reconnects.
         return;
       }
       const requests = pending.reviews.filter((r) => typeof r?.id === 'string' && r.id && !r.requires_administrator && !('session' in r));
       // Reuse even an in-flight read for the same pending revision. Drop retired requests.
-      const previous = reviewChecks;
+      const previous = reconnecting ? undefined : reviewChecks;
+      reconnecting = false;
       reviewChecks = new Map();
       const byId = () => new Map(get().reviews.map((card) => [card.id, card]));
       const ordered = (cards: Map<string, ApprovalReview>) => [...reviewChecks.keys()].flatMap((key) => cards.get(key) ?? []);
       const current = byId();
       const checks = requests.map(async (r) => {
-        const old = reviewChecks.get(r.id) ?? previous.get(r.id);
+        const old = reviewChecks.get(r.id) ?? previous?.get(r.id);
         const read = old && old.revision === r.revision && old.task === r.task_id
           ? old.read : api.supportsApprovalStatements();
         const prior = current.get(r.id);
-        if (read !== old?.read && !(prior?.unavailable && sameReview(prior, r))) current.delete(r.id);
+        if (prior && !sameReview(prior, r)) current.delete(r.id);
         const check = { revision: r.revision, task: r.task_id, read };
         reviewChecks.set(r.id, check);
         // Publish each result independently, only while this poll still owns that request.
@@ -269,7 +282,10 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
         if (reviewChecks.get(r.id) !== check || approvalOwner() !== owner) return;
         const shown = get().reviews.find((card) => card.id === r.id);
         const card = reviewCard(r, supported, shown);
-        if (card !== shown) set({ reviews: ordered(byId().set(r.id, card)) });
+        if (card === shown) return;
+        // A version update may disable Allow, but a denial still belongs to this same request.
+        if (shown && deciding?.stage === 'deny' && deciding.card === shown && sameReview(shown, card)) deciding.card = card;
+        set({ reviews: ordered(byId().set(r.id, card)), busy: deciding?.card ?? null });
       });
       for (const waiting of unconfirmed) {
         if (!requests.some((r) => r.id === waiting)) toast(NOT_PENDING);
