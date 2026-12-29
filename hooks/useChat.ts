@@ -86,6 +86,7 @@ export function useChat() {
   const setLastSyncedAt = useChatStore((s) => s.setLastSyncedAt);
 
   const computerId = useAuthStore((s) => s.computer?.id ?? null);
+  const activation = useAuthStore((s) => s.activation);
   const abortRef = useRef<AbortController | null>(null);
   const taskRef = useRef<PendingTask | null>(null);
   const queueRef = useRef<QueuedMessage[]>([]);
@@ -104,7 +105,7 @@ export function useChat() {
     queueRef.current = [];
     processingRef.current = false;
     loadGenRef.current++;
-  }, [computerId]);
+  }, [computerId, activation]);
 
   const flushChunks = useCallback(() => {
     chunkFlushRef.current = null;

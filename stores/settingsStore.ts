@@ -10,11 +10,6 @@ const BIOMETRIC_TIMEOUT_KEY = 'yu_biometric_lock_timeout_ms';
 
 interface LoadSettingsOptions {
   userId?: string | null;
-  allowLegacyBiometricFallback?: boolean;
-}
-
-function userScopedKey(base: string, userId: string): string {
-  return `${base}_${userId.replace(/[^A-Za-z0-9._-]/g, "_")}`;
 }
 
 interface SettingsState {
@@ -22,7 +17,7 @@ interface SettingsState {
   colorScheme: ColorSchemePreference;
   biometricEnabled: boolean;
   biometricLockTimeoutMs: number;
-  settingsUserId: string | null;
+  lockRead: 'pending' | 'ready' | 'failed';
   isLoading: boolean;
   isSettingsModalOpen: boolean;
 
@@ -40,53 +35,21 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   colorScheme: 'system',
   biometricEnabled: false,
   biometricLockTimeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
-  settingsUserId: null,
+  lockRead: 'pending',
   isLoading: false,
   isSettingsModalOpen: false,
 
   openSettingsModal: () => set({ isSettingsModalOpen: true }),
   closeSettingsModal: () => set({ isSettingsModalOpen: false }),
 
-  loadSettings: async (options) => {
+  loadSettings: async () => {
     set({ isLoading: true });
-    const userId = options && 'userId' in options
-      ? options.userId ?? null
-      : get().settingsUserId;
     try {
-      const biometricKey = userId ? userScopedKey(BIOMETRIC_KEY, userId) : null;
-      const biometricTimeoutKey = userId ? userScopedKey(BIOMETRIC_TIMEOUT_KEY, userId) : null;
-
-      const [savedScheme, savedBiometric, savedTimeout] = await Promise.all([
+      const [savedScheme, biometricValue, timeoutValue] = await Promise.all([
         SecureStore.getItemAsync(COLOR_SCHEME_KEY),
-        biometricKey ? SecureStore.getItemAsync(biometricKey) : Promise.resolve(null),
-        biometricTimeoutKey ? SecureStore.getItemAsync(biometricTimeoutKey) : Promise.resolve(null),
+        SecureStore.getItemAsync(BIOMETRIC_KEY),
+        SecureStore.getItemAsync(BIOMETRIC_TIMEOUT_KEY),
       ]);
-
-      let biometricValue = savedBiometric;
-      let timeoutValue = savedTimeout;
-
-      if (
-        userId &&
-        options?.allowLegacyBiometricFallback &&
-        (biometricValue === null || timeoutValue === null)
-      ) {
-        const [legacyBiometric, legacyTimeout] = await Promise.all([
-          SecureStore.getItemAsync(BIOMETRIC_KEY),
-          SecureStore.getItemAsync(BIOMETRIC_TIMEOUT_KEY),
-        ]);
-
-        if (legacyBiometric !== null) {
-          biometricValue = legacyBiometric;
-          await SecureStore.setItemAsync(userScopedKey(BIOMETRIC_KEY, userId), legacyBiometric);
-          await SecureStore.deleteItemAsync(BIOMETRIC_KEY);
-        }
-
-        if (legacyTimeout !== null && timeoutValue === null) {
-          timeoutValue = legacyTimeout;
-          await SecureStore.setItemAsync(userScopedKey(BIOMETRIC_TIMEOUT_KEY, userId), legacyTimeout);
-          await SecureStore.deleteItemAsync(BIOMETRIC_TIMEOUT_KEY);
-        }
-      }
 
       let parsedTimeout: number | null = null;
       if (timeoutValue !== null) {
@@ -98,17 +61,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
       set({
         ...(savedScheme ? { colorScheme: savedScheme as ColorSchemePreference } : {}),
-        biometricEnabled: userId ? biometricValue === 'true' : false,
+        // Only a successful explicit disable can turn off an enabled lock.
+        biometricEnabled: get().biometricEnabled || biometricValue === 'true',
         biometricLockTimeoutMs: parsedTimeout ?? DEFAULT_LOCK_TIMEOUT_MS,
-        settingsUserId: userId,
+        lockRead: 'ready',
       });
-
     } catch {
-      set({
-        biometricEnabled: false,
-        biometricLockTimeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
-        settingsUserId: userId,
-      });
+      set({ lockRead: 'failed' });
     } finally {
       set({ isLoading: false });
     }
@@ -124,21 +83,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setBiometricEnabled: async (enabled) => {
-    const userId = get().settingsUserId;
-    if (!userId) {
-      throw new Error('Cannot update App Lock before the user session is loaded.');
-    }
-    set({ biometricEnabled: enabled, settingsUserId: userId });
-    await SecureStore.setItemAsync(userScopedKey(BIOMETRIC_KEY, userId), String(enabled));
+    await SecureStore.setItemAsync(BIOMETRIC_KEY, String(enabled));
+    set({ biometricEnabled: enabled });
   },
 
   setBiometricLockTimeoutMs: async (ms) => {
-    const userId = get().settingsUserId;
-    if (!userId) {
-      throw new Error('Cannot update App Lock before the user session is loaded.');
-    }
-    set({ biometricLockTimeoutMs: ms, settingsUserId: userId });
-    await SecureStore.setItemAsync(userScopedKey(BIOMETRIC_TIMEOUT_KEY, userId), String(ms));
+    await SecureStore.setItemAsync(BIOMETRIC_TIMEOUT_KEY, String(ms));
+    set({ biometricLockTimeoutMs: ms });
   },
-
 }));

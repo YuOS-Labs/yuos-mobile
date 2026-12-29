@@ -1,149 +1,116 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Text, View } from 'react-native';
-import * as Haptics from 'expo-haptics';
-import { useCameraPermissions } from 'expo-camera';
 import { useFocusEffect, type Href } from 'expo-router';
+import { ComputerDetails } from './ComputerDetails';
 import { BarButton, Page } from './layout/Page';
-import { QrScanner } from './QrScanner';
+import { ConnectComputer } from './pairing/ConnectComputer';
 import { Button } from './ui/button';
 import { ComputerMark } from './ui/ComputerMark';
-import { Icon } from './ui/Icon';
-import { Appear, Tick } from './ui/motion';
-import { ListRow, RowGroup } from './ui/quiet';
+import { Tick } from './ui/motion';
+import { IconButton, ListRow, RowGroup } from './ui/quiet';
 import { useThemeColors } from '../hooks/useThemeColors';
 import { relayErrorMessage } from '../services/api';
+import type { CloudComputer } from '../services/cloud';
 import { RelayError } from '../services/relay/transport';
 import { useAuthStore } from '../stores/authStore';
+import { useToastStore } from '../stores/toastStore';
 
-/** The page of the account's computers and the one on the local network: tap to switch, hold to remove. */
+function describe({ cloud, direct }: CloudComputer) {
+  if (cloud?.keyChanged) return direct ? 'Direct · Cloud key changed' : 'Key changed. Scan a new code.';
+  if (cloud && !cloud.authorized) {
+    const status = cloud.bindSecret ? 'Cloud authorization pending' : 'Scan a new cloud code';
+    return direct ? `Direct · ${status}` : status;
+  }
+  if (direct) return cloud ? 'Direct and cloud' : direct.server && !direct.addresses.length ? 'HTTPS server' : 'Direct';
+  return cloud?.online ? 'Cloud · Online' : 'Cloud · Offline';
+}
+
+/** The cloud list only describes the relay. Direct computers can be reachable independently. */
 export function ComputerList({ back, footer }: { back?: Href; footer?: ReactNode }) {
   const colors = useThemeColors();
   const computers = useAuthStore((s) => s.computers);
   const current = useAuthStore((s) => s.computer);
-  const lanAddress = useAuthStore((s) => s.lanAddress);
-  const { refreshComputers, addComputer, removeComputer, selectComputer, selectLan } = useAuthStore.getState();
+  const { refreshComputers, selectComputer } = useAuthStore.getState();
   const [busy, setBusy] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
-  const [permission, requestPermission] = useCameraPermissions();
+  const [detailsId, setDetailsId] = useState<string>();
+  const [adding, setAdding] = useState(false);
+  const details = computers.find((c) => c.id === detailsId);
 
-  const refresh = useCallback(() => refreshComputers().catch(() => {}), [refreshComputers]);
-  useFocusEffect(useCallback(() => { refresh(); }, [refresh]));
+  const refresh = useCallback(() => refreshComputers().catch(() => {
+    useToastStore.getState().show('Could not update the list of computers. Pull down to retry.', 'error');
+  }), [refreshComputers]);
+  useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
 
-  const open = async (id: string) => {
-    setBusy(id);
+  const add = () => setAdding(true);
+  const finish = () => {
+    setAdding(false);
+    setDetailsId(undefined);
+  };
+  const open = async (computer: CloudComputer) => {
+    if (busy) return;
+    setBusy(computer.id);
     try {
-      await selectComputer(id);
+      await selectComputer(computer.id);
     } catch (e) {
-      const name = useAuthStore.getState().computers.find((c) => c.id === id)?.name ?? 'Computer';
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      if (e instanceof RelayError && e.code === 'phone_authorization_required') {
-        Alert.alert(name, 'Open Connect phone on this computer, then scan its code.', [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Scan', onPress: startScan },
-        ]);
-      } else {
-        Alert.alert(name, e instanceof RelayError ? relayErrorMessage(e) : e instanceof Error ? e.message : String(e));
-      }
+      const needsPairing = e instanceof RelayError && [
+        'phone_authorization_required', 'direct_authorization_required', 'computer_key_changed', 'handshake_failed',
+      ].includes(e.code);
+      const message = e instanceof RelayError ? relayErrorMessage(e) : 'Could not connect. Please try again.';
+      Alert.alert(computer.name, message, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Details', onPress: () => setDetailsId(computer.id) },
+        ...(needsPairing ? [{ text: 'Pair again', onPress: add }] : []),
+      ]);
     } finally {
       setBusy(null);
     }
   };
 
-  const startScan = async () => {
-    if (!permission?.granted && !(await requestPermission()).granted) return;
-    setScanning(true);
-  };
-
-  const onScan = (data: string) => {
-    if (!data.startsWith('yuos://bind?')) return false;
-    addComputer(data)
-      .then((computer) => open(computer.id))
-      .catch((e) => Alert.alert('Add computer', e instanceof Error ? e.message : String(e)));
-    return true;
-  };
-
-  const confirmRemove = (id: string, name: string) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    Alert.alert(`Remove ${name}?`, undefined, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Remove',
-        style: 'destructive',
-        onPress: () => removeComputer(id).catch((e) => Alert.alert(name, e instanceof Error ? e.message : String(e))),
-      },
-    ]);
-  };
-
-  const icon = (online: boolean) => (
-    <View>
-      <Icon name="computer" size={24} color={colors.ink.secondary} />
-      <View
-        style={{
-          position: 'absolute',
-          right: -3,
-          bottom: 0,
-          width: 11,
-          height: 11,
-          borderRadius: 6,
-          borderWidth: 2,
-          borderColor: colors.surface.page,
-          backgroundColor: online ? colors.status.success : colors.ink.muted,
-        }}
-      />
-    </View>
-  );
-  const tick = <Tick size={22} color={colors.primary[500]} />;
-
+  if (adding) return <ConnectComputer onCancel={() => setAdding(false)} onComplete={finish} />;
+  if (details) {
+    return <ComputerDetails computer={details} onBack={finish} onPair={add} onRefresh={refresh} />;
+  }
   return (
-    <>
-      <Page
-        title="Computers"
-        back={back}
-        actions={<BarButton icon="add" label="Add computer" onPress={startScan} />}
-        onRefresh={refresh}
-        footer={footer}
-      >
-        {computers.length || lanAddress ? (
-          <RowGroup>
-            {[
-              ...computers.map((c) => (
+    <Page
+      title="Computers"
+      back={back}
+      actions={<BarButton icon="add" label="Add computer" onPress={add} />}
+      onRefresh={refresh}
+      footer={footer}
+    >
+      {computers.length ? (
+        <RowGroup>
+          {computers.map((computer) => (
+            <View key={computer.id} className="flex-row items-center pr-5">
+              <View className="flex-1">
                 <ListRow
-                  key={c.id}
-                  strokeIcon={icon(c.online)}
-                  title={c.name}
-                  subtitle={c.authorized || c.bindSecret ? undefined : 'Not authorized on this phone'}
-                  onPress={() => open(c.id)}
-                  onHold={() => confirmRemove(c.id, c.name)}
-                  right={busy === c.id ? <ActivityIndicator color={colors.ink.muted} /> : current?.id === c.id ? tick : null}
+                  icon="computer"
+                  title={computer.name}
+                  subtitle={describe(computer)}
+                  onPress={() => open(computer)}
+                  onHold={() => setDetailsId(computer.id)}
+                  right={busy === computer.id
+                    ? <ActivityIndicator color={colors.ink.muted} />
+                    : current?.id === computer.id ? <Tick size={22} color={colors.primary[500]} /> : null}
                 />
-              )),
-              lanAddress && (
-                <ListRow
-                  key="lan"
-                  strokeIcon={icon(true)}
-                  title={new URL(lanAddress).host}
-                  subtitle="Local network"
-                  onPress={selectLan}
-                  right={current?.kind === 'lan' ? tick : null}
-                />
-              ),
-            ]}
-          </RowGroup>
-        ) : (
-          <View className="items-center gap-7 px-gutter pt-20">
-            <ComputerMark size={88} />
-            <Appear index={4}>
-              <Text className="max-w-[260px] text-center text-[16px] leading-[24px] text-ink-secondary dark:text-dark-ink-secondary">
-                In the Agent app on your computer, choose Connect phone
-              </Text>
-            </Appear>
-            <Appear index={6}>
-              <Button className="h-[52px] px-8" onPress={startScan}>Scan the code</Button>
-            </Appear>
-          </View>
-        )}
-      </Page>
-      <QrScanner visible={scanning} onClose={() => setScanning(false)} onScan={onScan} />
-    </>
+              </View>
+              <IconButton
+                icon="info"
+                label={`Details for ${computer.name}`}
+                onPress={() => setDetailsId(computer.id)}
+              />
+            </View>
+          ))}
+        </RowGroup>
+      ) : (
+        <View className="items-center gap-7 px-gutter pt-20">
+          <ComputerMark size={88} />
+          <Text className="max-w-[280px] text-center text-[16px] leading-[24px] text-ink-secondary dark:text-dark-ink-secondary">
+            Scan a QR code from your computer or enter an HTTPS address and pairing code.
+          </Text>
+          <Button className="h-[52px] px-8" onPress={add}>Connect computer</Button>
+        </View>
+      )}
+    </Page>
   );
 }

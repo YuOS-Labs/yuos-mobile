@@ -1,0 +1,29 @@
+{
+  "note": "Known answers for the sealed push format: envelope = 0x01 || Noise_N_25519_ChaChaPoly_SHA256 message with an empty prologue, sealed to the phone key. All values are hex. Generated with tests/support/noise-ref.mjs, which tests/noise.test.mjs checks against the published Noise vectors. The keys are the ones in those published vectors; they are not secrets. An XCTest for SealedPush.open can use this file.",
+  "vectors": [
+    {
+      "phone_private_key": "4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893",
+      "phone_public_key": "31e0303fd6418d2f8c0e78b91f22e8caed0fbe48656dcf4767e4834f701b8f62",
+      "sender_ephemeral_private_key": "893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a",
+      "plaintext": "7b227469746c65223a22417070726f76616c206e6565646564222c22626f6479223a22436f6465782077616e747320746f2072756e206120636f6d6d616e64222c226b696e64223a22617070726f76616c227d",
+      "plaintext_utf8": "{\"title\":\"Approval needed\",\"body\":\"Codex wants to run a command\",\"kind\":\"approval\"}",
+      "envelope": "01ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c7944078c493bfa2788e46673d006c8f82ac9c7ae0b0c6bdc1efd8c3e36d348199de593f726b1717ea18a2f07bbb7c806b94b80a19cd54cb3ddd850ae244ec33d36dd0cb76eea845ae881271f400823dfbbfdda0ca94ea9cf490204aec9dcf786ecd9700c6a"
+    },
+    {
+      "phone_private_key": "2905d93d8e243d2a9a9019d02328abff03885fe7bf8b856633d54b09635cf7b9",
+      "phone_public_key": "e35f6280e14668f491b77e45905dbab34fb75ec1f1e4611ae17103aa3773b965",
+      "sender_ephemeral_private_key": "e59ba4f0ffa28a7f95e5babf7d0c0dc91c68a5f67fbf6523dd6dbcb1e07a05c5",
+      "plaintext": "7b227469746c65223a22446f6e65222c22626f6479223a22e4bbbbe58aa1e5ae8ce6889020e29c93227d",
+      "plaintext_utf8": "{\"title\":\"Done\",\"body\":\"任务完成 ✓\"}",
+      "envelope": "01f98ba06baf46b962ad400d01eaa826bba75ea39d084c5b930e2fb4eb3df03c61a8d735abcafcebfc651d5f6e80805a2b0bcb6933da039d1063d2177be34c28de15ed42cdd8587afc08b00f3be6a34a298d7bb5b7e19545aba48d"
+    },
+    {
+      "phone_private_key": "4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893",
+      "phone_public_key": "31e0303fd6418d2f8c0e78b91f22e8caed0fbe48656dcf4767e4834f701b8f62",
+      "sender_ephemeral_private_key": "893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a",
+      "plaintext": "",
+      "plaintext_utf8": "",
+      "envelope": "01ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c79440011dcb3faa3697033f472fb6ec7674d"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 import '../global.css';
 
 import { useEffect, useState } from 'react';
-import { StatusBar } from 'react-native';
+import { Alert, StatusBar, View } from 'react-native';
 import { Slot, useRouter, useSegments } from 'expo-router';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
@@ -13,8 +13,15 @@ import { useSettingsStore } from '../stores/settingsStore';
 import ErrorBoundary from '../components/ErrorBoundary';
 import OfflineBanner from '../components/OfflineBanner';
 import LockScreen from '../components/LockScreen';
+import { ApprovalTaps } from '../components/notifications/ApprovalTaps';
 import PrivacyShield from '../components/PrivacyShield';
 import { useLockStore } from '../stores/lockStore';
+import { CLOUD_SERVER, registerDirectOpener } from '../services/cloud';
+import { openDirect } from '../services/relay/direct';
+import { useToastStore } from '../stores/toastStore';
+
+// restoreToken can start reading metadata immediately, even before the first screen mounts.
+registerDirectOpener(openDirect);
 
 // Native intentionally uses the platform system font (SF Pro on iOS, Roboto on
 // Android). It resolves `fontWeight` against real weight faces, so the
@@ -30,9 +37,12 @@ function AuthGate() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const isLoading = useAuthStore((s) => s.isLoading);
   const signedIn = useAuthStore((s) => !!s.account);
+  const hasDirect = useAuthStore((s) => s.computers.some((c) => !!c.direct));
+  const canChoose = signedIn || hasDirect || !CLOUD_SERVER;
+  const legacyRemoved = useAuthStore((s) => s.legacyPairingRemoved);
+  const notice = useAuthStore((s) => s.bindingNotice);
   const restoreToken = useAuthStore((s) => s.restoreToken);
-  const computerId = useAuthStore((s) => s.computer?.id ?? null);
-  const settingsUserId = useSettingsStore((s) => s.settingsUserId);
+  const signingOut = useLockStore((s) => s.signOutState !== 'idle');
   const segments = useSegments();
   const router = useRouter();
   const [ready, setReady] = useState(false);
@@ -44,13 +54,9 @@ function AuthGate() {
     async function init() {
       try {
         await restoreToken();
-        const restored = useAuthStore.getState();
-        await useSettingsStore.getState().loadSettings({
-          userId: restored.computer?.id ?? null,
-          allowLegacyBiometricFallback: restored.isAuthenticated,
-        });
-      } catch (error) {
-        console.warn('[AuthGate] init:failed', error);
+        await useSettingsStore.getState().loadSettings();
+      } catch {
+        console.warn('[AuthGate] Could not restore app settings.');
       } finally {
         setReady(true);
       }
@@ -59,28 +65,38 @@ function AuthGate() {
   }, []);
 
   useEffect(() => {
-    if (!ready || isLoading) return;
-    if (settingsUserId === computerId) return;
-    useSettingsStore.getState().loadSettings({
-      userId: computerId,
-      allowLegacyBiometricFallback: false,
-    }).catch(console.warn);
-  }, [ready, isLoading, computerId, settingsUserId]);
-
-  useEffect(() => {
-    if (!ready || isLoading) return;
+    if (!ready || isLoading || signingOut) return;
     const inAuth = segments[0] === '(auth)';
     const page = (segments as string[])[1];
     if (isAuthenticated) {
       if (inAuth) router.replace('/(tabs)');
-    } else if (signedIn) {
-      if (page !== 'computers') router.replace('/(auth)/computers');
-    } else if (!inAuth || page === 'computers') {
+    } else if (inAuth && page === 'lan') {
+      // Saving the first direct computer updates the list before selection completes.
+      return;
+    } else if (canChoose) {
+      if (!inAuth || (page !== 'computers' && !(page === 'account' && CLOUD_SERVER))) {
+        router.replace('/(auth)/computers');
+      }
+    } else if (!inAuth || page !== 'login') {
       router.replace('/(auth)/login');
     }
-  }, [isAuthenticated, signedIn, isLoading, ready, segments]);
+  }, [isAuthenticated, canChoose, isLoading, ready, segments, signingOut, router]);
 
   const lockStatus = useLockStore((s) => s.status);
+
+  useEffect(() => {
+    if (!ready || isLoading || signingOut || lockStatus !== 'unlocked') return;
+    if (legacyRemoved) {
+      useAuthStore.setState({ legacyPairingRemoved: false });
+      Alert.alert('Pair your computer again', 'The old server token has been removed. Scan a new QR code or enter your HTTPS address and a new 12-character pairing code.');
+    }
+    if (notice) {
+      useAuthStore.setState({ bindingNotice: null });
+      useToastStore.getState().show(notice === 'rebound'
+        ? 'Cloud binding removed. This computer was linked again. Scan its new code to authorize this phone.'
+        : 'Cloud binding removed.', 'warning', 8000);
+    }
+  }, [ready, isLoading, signingOut, lockStatus, legacyRemoved, notice]);
 
   // Apple-recommended app-lock pattern: keep the native splash screen up
   // until BOTH (a) the AuthGate has finished restoring auth & loading
@@ -111,9 +127,22 @@ function AuthGate() {
   // overlay appearing.
   if (lockStatus === 'pending') return null;
 
+  // Keep the navigator mounted for replace(), but never reveal the previous
+  // protected route while the signed-out redirect is still being committed.
+  const leavingSession = !isAuthenticated &&
+    (segments[0] !== '(auth)' || (!canChoose && (segments as string[])[1] === 'computers'));
+  const hidden = leavingSession || lockStatus !== 'unlocked';
   return (
     <>
-      <Slot />
+      <View
+        style={{ flex: 1, opacity: hidden ? 0 : 1 }}
+        pointerEvents={hidden ? 'none' : 'auto'}
+        accessibilityElementsHidden={hidden}
+        importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
+      >
+        <Slot />
+      </View>
+      <ApprovalTaps inAuth={segments[0] === '(auth)'} />
       <PrivacyShield />
       <LockScreen />
     </>

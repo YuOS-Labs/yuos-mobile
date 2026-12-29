@@ -3,7 +3,6 @@ import { Text, View } from 'react-native';
 import { useApprovalsStore } from '../../stores/approvalsStore';
 import { Sheet, SheetTitle, useKept } from '../ui/Sheet';
 import { Button } from '../ui/button';
-import { Appear } from '../ui/motion';
 
 /** Shows the code the computer must also show before it trusts this phone. */
 export function EnrollmentSheet() {
@@ -17,6 +16,8 @@ export function EnrollmentSheet() {
     return () => clearInterval(timer);
   }, [waiting, pollEnrollment]);
 
+  useEffect(() => () => { void cancelEnrollment(); }, [cancelEnrollment]);
+
   const shown = useKept(enrollment);
   if (!shown) return null;
   const { code, ended } = shown;
@@ -27,15 +28,21 @@ export function EnrollmentSheet() {
       {!ended && (
         <>
           <Text className="px-6 text-[15px] leading-[21px] text-ink-tertiary dark:text-dark-ink-tertiary">
-            Allow this phone if your computer shows the same code.
+            Compare all four groups. Confirm on your computer only if they match. Otherwise, cancel.
           </Text>
-          <View className="flex-row justify-center py-9" accessible accessibilityLabel={code.split('').join(' ')}>
-            {code.split('').map((letter, i) => (
-              <Appear key={i} index={i} from={18}>
-                <Text className="text-[36px] font-semibold text-ink-primary dark:text-dark-ink-primary" style={{ width: letter === '-' ? 22 : 34, textAlign: 'center' }}>
-                  {letter}
-                </Text>
-              </Appear>
+          <View className="flex-row flex-wrap justify-center gap-4 px-4 py-9">
+            {code.split('-').map((group, i) => (
+              <Text
+                key={i}
+                selectable={false}
+                accessibilityLabel={group.split('').join(' ')}
+                className="text-[32px] font-semibold text-ink-primary dark:text-dark-ink-primary"
+                style={{ maxWidth: '100%', writingDirection: 'ltr' }}
+                adjustsFontSizeToFit
+                numberOfLines={1}
+              >
+                {group}
+              </Text>
             ))}
           </View>
         </>

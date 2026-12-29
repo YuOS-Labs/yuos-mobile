@@ -1,28 +1,27 @@
 /**
- * Client for the Yu agent web API of the selected computer: directly on the
- * local network (`yu agent serve`) or through the encrypted Yu cloud relay.
+ * The native client uses a pinned computer over direct or relay transport.
+ * Only the browser uses the agent's bearer token API.
  */
-import { savePairing, type Pairing } from './tokenStorage';
+import { computerOwner } from '../lib/computerScope';
+import type { Pairing } from './tokenStorage';
+import { getAccess, getPairingState, setBrowserPairing } from './webPairing';
 import { relayRequest, relayRequestBytes } from './cloud';
 import { RelayError } from './relay/transport';
 
-const TOKEN_TTL_SECONDS = 60 * 60;
-const TOKEN_REFRESH_MARGIN_MS = 60_000;
+export { getAccess, getPairingState };
 
-let pairing: Pairing | null = null;
+let selection = 0;
 
 export function setPairing(next: Pairing | null) {
-  pairing = next;
-}
-
-export function getPairingState(): Pairing | null {
-  return pairing;
+  if (!cloudComputerId && getPairingState()?.baseUrl !== next?.baseUrl) selection++;
+  setBrowserPairing(next);
 }
 
 let cloudComputerId: string | null = null;
 
-/** Routes requests through the relay to this cloud computer instead of the LAN pairing. */
+/** Routes native requests by stable id, independent of the current transport. */
 export function setCloudComputer(id: string | null) {
+  if (cloudComputerId !== id) selection++;
   cloudComputerId = id;
 }
 
@@ -32,17 +31,17 @@ export function getCloudComputer(): string | null {
 
 export function relayErrorMessage(err: RelayError): string {
   if (err.code === 'device_offline') return 'Your computer is offline.';
-  if (err.code === 'phone_authorization_required') return 'This phone is not authorized on this computer yet.';
+  if (err.code === 'phone_authorization_required' || err.code === 'direct_authorization_required') {
+    return 'This phone needs authorization. Pair it with the computer again.';
+  }
+  if (err.code === 'handshake_failed') return 'Could not verify the saved computer. Check its address or pair again.';
+  if (err.code === 'app_update_required') return 'Update the app to connect to this computer.';
+  if (err.code === 'websocket_unavailable') return 'The server did not accept a WebSocket connection. Check the proxy settings.';
+  if (err.code === 'computer_key_changed') return "This computer's key has changed. Scan its code again to keep using it.";
   if (err.code === 'cloud_server_not_configured') {
     return 'Cloud access is not configured in this build. Set YUOS_CLOUD_SERVER and rebuild.';
   }
   return 'Could not reach your computer.';
-}
-
-export function normalizeBaseUrl(url: string): string {
-  let value = url.trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(value)) value = `http://${value}`;
-  return value;
 }
 
 async function errorFromResponse(resp: Response): Promise<Error> {
@@ -50,52 +49,24 @@ async function errorFromResponse(resp: Response): Promise<Error> {
 }
 
 function errorFromText(status: number, text: string): Error & { status: number } {
+  let errorCode: string | undefined;
   let message = text || `Request failed (${status})`;
   try {
     const body = JSON.parse(text);
+    if (typeof body?.code === 'string') errorCode = body.code;
     if (body?.error) message = String(body.error);
   } catch { /* not JSON */ }
-  return Object.assign(new Error(message), { status });
+  return Object.assign(new Error(message), { status, errorCode });
 }
 
-/** Exchange the computer's pairing code for a short-lived access token. */
-export async function exchangeToken(baseUrl: string, code: string): Promise<Pairing> {
-  const resp = await fetch(`${baseUrl}/api/auth/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bootstrap ${code}` },
-    body: JSON.stringify({ ttl_seconds: TOKEN_TTL_SECONDS }),
-  });
-  if (resp.status === 401 || resp.status === 403) throw new Error('Invalid pairing code');
-  if (!resp.ok) throw await errorFromResponse(resp);
-  const data = await resp.json();
-  return { baseUrl, code, token: data.access_token, expiresAt: data.expires_at * 1000 };
-}
-
-let refreshPromise: Promise<Pairing> | null = null;
-
-async function refreshToken(): Promise<Pairing> {
-  if (!pairing) throw new Error('Not connected to a computer');
-  if (!refreshPromise) {
-    const { baseUrl, code } = pairing;
-    refreshPromise = exchangeToken(baseUrl, code)
-      .then(async (next) => {
-        pairing = next;
-        await savePairing(next);
-        return next;
-      })
-      .finally(() => { refreshPromise = null; });
+function rethrowRelayError(err: unknown): never {
+  if (!(err instanceof RelayError)) throw err;
+  const error = new Error(relayErrorMessage(err));
+  if (err.code === 'computer_key_changed' || err.code === 'phone_authorization_required' || err.code === 'direct_authorization_required') {
+    throw Object.assign(error, { status: 403 });
   }
-  return refreshPromise;
-}
-
-/** Base URL and a valid bearer token, refreshing the token when it is about to expire. */
-export async function getAccess(forceRefresh = false): Promise<{ baseUrl: string; token: string }> {
-  if (!pairing) throw new Error('Not connected to a computer');
-  let current = pairing;
-  if (forceRefresh || !current.token || !current.expiresAt || current.expiresAt - TOKEN_REFRESH_MARGIN_MS < Date.now()) {
-    current = await refreshToken();
-  }
-  return { baseUrl: current.baseUrl, token: current.token! };
+  // Several relay failures share a display message. Keep the code for transfer retries.
+  throw Object.assign(error, { relayCode: err.code });
 }
 
 async function cloudRequest<T>(deviceId: string, path: string, init: RequestInit): Promise<T> {
@@ -110,17 +81,65 @@ async function cloudRequest<T>(deviceId: string, path: string, init: RequestInit
     },
     (chunk) => { text += chunk; },
     init.signal ?? undefined,
-  ).catch((err) => {
-    throw err instanceof RelayError ? new Error(relayErrorMessage(err)) : err;
-  });
+  ).catch(rethrowRelayError);
   if (status < 200 || status >= 300) throw errorFromText(status, text);
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export class ComputerChangedError extends Error {}
+
+type BytesInit = { method?: string; body?: Uint8Array<ArrayBuffer> };
+type CheckComputer = (accessUrl?: string) => void;
+
+/** Keep a transfer on one computer while allowing its LAN token to change. */
+export function requestsForCurrentComputer() {
+  const selectedAt = selection;
+  const id = cloudComputerId;
+  const pairing = getPairingState();
+  const baseUrl = pairing?.baseUrl;
+  if (!id && !pairing) throw new Error('Not connected to a computer');
+
+  function checkComputer(accessUrl?: string) {
+    const pairing = getPairingState();
+    if (!cloudComputerId && !pairing) {
+      throw new ComputerChangedError('The transfer stopped because the computer was disconnected.');
+    }
+    const sameComputer = id ? cloudComputerId === id : !cloudComputerId && pairing?.baseUrl === baseUrl;
+    // A shared token refresh may have started with a different pairing.
+    if (!sameComputer || (accessUrl !== undefined && accessUrl !== baseUrl)) {
+      throw new ComputerChangedError('The transfer stopped because you switched to another computer.');
+    }
+  }
+
+  // Even the last response can arrive after the user has switched computers.
+  function checkedResult<T>(result: T): T {
+    checkComputer();
+    return result;
+  }
+
+  return {
+    // Downloads and approvals also stop if the user left and returned between two checks.
+    checkComputer(accessUrl?: string) {
+      checkComputer(accessUrl);
+      if (selection !== selectedAt) {
+        throw new ComputerChangedError('The transfer stopped because you switched to another computer.');
+      }
+    },
+    computer: id ? computerOwner(id) : `lan:${baseUrl}`,
+    request: <T>(path: string, init?: RequestInit) => request<T>(path, init, checkComputer).then(checkedResult),
+    requestBytes: (path: string, init?: BytesInit) => requestBytes(path, init, checkComputer).then(checkedResult),
+  };
+}
+
+export async function request<T>(
+  path: string, init: RequestInit = {}, checkComputer?: CheckComputer, retryUnauthorized = true,
+): Promise<T> {
+  checkComputer?.();
   if (cloudComputerId) return cloudRequest<T>(cloudComputerId, path, init);
   const send = async (forceRefresh: boolean) => {
+    if (forceRefresh) checkComputer?.();
     const { baseUrl, token } = await getAccess(forceRefresh);
+    checkComputer?.(baseUrl);
     return fetch(`${baseUrl}${path}`, {
       ...init,
       headers: {
@@ -131,7 +150,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     });
   };
   let resp = await send(false);
-  if (resp.status === 401) resp = await send(true);
+  if (resp.status === 401 && retryUnauthorized) resp = await send(true);
   if (!resp.ok) throw await errorFromResponse(resp);
   const text = await resp.text();
   return (text ? JSON.parse(text) : undefined) as T;
@@ -140,20 +159,22 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 /** One request with a binary body or response, for file transfers. */
 export async function requestBytes(
   path: string,
-  init: { method?: string; body?: Uint8Array<ArrayBuffer> } = {},
+  init: BytesInit = {},
+  checkComputer?: CheckComputer,
 ): Promise<Uint8Array> {
+  checkComputer?.();
   const method = init.method ?? 'GET';
   const headers = { 'Content-Type': 'application/octet-stream' };
   if (cloudComputerId) {
     const { status, body } = await relayRequestBytes(cloudComputerId, { method, path, headers, body: init.body })
-      .catch((err) => {
-        throw err instanceof RelayError ? new Error(relayErrorMessage(err)) : err;
-      });
+      .catch(rethrowRelayError);
     if (status < 200 || status >= 300) throw errorFromText(status, new TextDecoder().decode(body));
     return body;
   }
   const send = async (forceRefresh: boolean) => {
+    if (forceRefresh) checkComputer?.();
     const { baseUrl, token } = await getAccess(forceRefresh);
+    checkComputer?.(baseUrl);
     return fetch(`${baseUrl}${path}`, {
       method,
       headers: { ...headers, Authorization: `Bearer ${token}` },
@@ -173,6 +194,7 @@ function post<T>(path: string, body: unknown = {}): Promise<T> {
 // ── Computer ──────────────────────────────────────────────────────────────
 
 export interface ComputerMeta {
+  features?: { enrollment_code?: number; file_digest?: number; approval_statement?: number };
   hostname: string;
   model: string;
   provider: string;
@@ -181,8 +203,8 @@ export interface ComputerMeta {
   ui?: { title?: string; subtitle?: string };
 }
 
-export function getMeta() {
-  return request<ComputerMeta>('/api/meta');
+export function getMeta(send = request) {
+  return send<ComputerMeta>('/api/meta');
 }
 
 // ── Sessions ─────────────────────────────────────────────────────────────
@@ -247,13 +269,29 @@ export interface AgentSession {
   archived: boolean;
 }
 
-/** What an agent asks before it goes on. */
+export interface AgentOperation {
+  tool_call_id: string;
+  title: string;
+  kind: string;
+  fields: Array<{ name: string; value: string }>;
+}
+
+/** What an agent asks before it goes on. Keep the original text alongside its display fields. */
 export interface AgentPermission {
+  /** One stream event, including while its version check finishes. */
+  readonly instance: symbol;
   session: string;
   id: string;
   label: string;
   target: string;
   choices: SignedChoice[];
+  options: Array<{ id: string; name: string; kind: string }>;
+  review: 'phone' | 'computer' | 'none';
+  review_reason: string[];
+  operation_json: string | null;
+  operation_sha256: string;
+  operation: AgentOperation | null;
+  unavailable?: string;
 }
 
 const AGENT_CHAT = 'agent:';
@@ -282,23 +320,21 @@ export function promptAgent(
   text: string,
   attachments: Array<{ name: string; media_type: string; data: string }>,
 ) {
-  return post(`/api/external-agents/sessions/${session}/prompt`, { text, attachments });
+  return post(`/api/external-agents/sessions/${encodeURIComponent(session)}/prompt`, { text, attachments });
 }
 
 export function cancelAgent(session: string) {
-  return post(`/api/external-agents/sessions/${session}/cancel`);
+  return post(`/api/external-agents/sessions/${encodeURIComponent(session)}/cancel`);
 }
 
-export function declineAgent({ session, id }: AgentPermission) {
-  return post(`/api/external-agents/sessions/${session}/decline`, { request_id: id });
+export function declineAgent({ session, id }: AgentPermission, check: CheckComputer) {
+  return approvalPost(`/api/external-agents/sessions/${encodeURIComponent(session)}/decline`, { request_id: id }, check);
 }
 
-export function challengeAgent({ session, id }: AgentPermission, phone: string) {
-  return post<{ challenge: string; statement: string }>('/api/phone-approvals/challenge-agent', {
-    session,
-    request: id,
-    phone,
-  });
+export function challengeAgent({ session, id, operation_sha256 }: AgentPermission, phone: string, check: CheckComputer) {
+  return approvalPost<ApprovalChallenge>('/api/phone-approvals/challenge-agent', {
+    session, request: id, phone, operation_sha256, statement_version: 2,
+  }, check);
 }
 
 // ── Workspaces ───────────────────────────────────────────────────────────
@@ -389,6 +425,8 @@ export interface ApprovalReview {
   id: string;
   /** A u64 as text. */
   revision: string;
+  task_id: string | null;
+  verb: string;
   label: string;
   description: string;
   target: string;
@@ -397,51 +435,81 @@ export interface ApprovalReview {
   choices: string[];
   details: Array<{ label: string; value: string }>;
   requires_administrator: boolean;
+  unavailable?: string;
 }
 
 export type SignedChoice = 'allow_once' | 'allow_session';
+export type ApprovalChallenge = { challenge: string; statement: string };
 
-export function listApprovals() {
-  return request<{
+// Only the version announced at selection applies to every request. A follow-up belongs to its card.
+let approvalSelection: number | undefined;
+export function setApprovalVersion(version?: number) {
+  approvalSelection = version === 2 ? selection : undefined;
+}
+
+/** null means the version could not be read, e.g. while the computer is offline. */
+export async function supportsApprovalStatements(): Promise<boolean | null> {
+  if (approvalSelection === selection) return true;
+  try {
+    const route = requestsForCurrentComputer();
+    // This is already the card's one follow-up read, even if the LAN token is refused.
+    const meta = await getMeta((path, init) => request(path, init, route.checkComputer, false));
+    route.checkComputer();
+    return meta ? meta.features?.approval_statement === 2 : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A new decision always starts with a new tap, including after a 401. */
+function approvalPost<T>(path: string, body: unknown, check: CheckComputer) {
+  return request<T>(path, { method: 'POST', body: JSON.stringify(body) }, check, false);
+}
+
+export function listApprovals(send = request) {
+  return send<{
     reviews: ApprovalReview[];
     app_reviews: Array<{ id: string; label: string }>;
     system_reviews: Array<{ id: string }>;
   }>('/api/approvals/reviews');
 }
 
-export function denyApproval(review: ApprovalReview) {
-  return post(`/api/approvals/${encodeURIComponent(review.id)}/decision`, {
+export function denyApproval(review: ApprovalReview, check: CheckComputer) {
+  return approvalPost(`/api/approvals/${encodeURIComponent(review.id)}/decision`, {
     revision: review.revision,
     choice: 'deny',
-  });
+  }, check);
 }
 
-export function getPhoneApprovals() {
-  return request<{
+export function getPhoneApprovals(send = request) {
+  return send<{
     phones: Array<{ id: string }>;
     enrollment: { id: string; status: 'pending' | 'completed' | 'cancelled' | 'expired' } | null;
   }>('/api/phone-approvals');
 }
 
-export function enrollPhone(body: { name: string; public_key: string; method: string }) {
-  return post<{ id: string }>('/api/phone-approvals', body);
+export function enrollPhone(body: { name: string; public_key: string; method: string; code_version: 2 }, send: typeof request) {
+  return send<{ id: string; expires_at: number }>('/api/phone-approvals', {
+    method: 'POST', body: JSON.stringify(body),
+  });
 }
 
-export function removePhone(id: string) {
-  return request(`/api/phone-approvals/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export function removePhone(id: string, send = request) {
+  return send(`/api/phone-approvals/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export function challengeApproval(review: ApprovalReview, choice: SignedChoice, phone: string) {
-  return post<{ challenge: string; statement: string }>('/api/phone-approvals/challenge', {
+export function challengeApproval(review: ApprovalReview, choice: SignedChoice, phone: string, check: CheckComputer) {
+  return approvalPost<ApprovalChallenge>('/api/phone-approvals/challenge', {
     id: review.id,
     revision: review.revision,
     choice,
     phone,
-  });
+    statement_version: 2,
+  }, check);
 }
 
-export function signApproval(challenge: string, signature: string) {
-  return post('/api/phone-approvals/sign', { challenge, signature });
+export function signApproval(challenge: string, signature: string, check: CheckComputer) {
+  return approvalPost('/api/phone-approvals/sign', { challenge, signature }, check);
 }
 
 // ── Notifications ────────────────────────────────────────────────────────
@@ -472,7 +540,7 @@ const appViews = new Map<string, string>();
 
 async function openApp(appId: string): Promise<string> {
   const resp = await post<{ status: string; view_id?: string; error?: string }>(
-    `/api/apps/${appId}/open`,
+    `/api/apps/${encodeURIComponent(appId)}/open`,
   );
   if (resp.status !== 'ready' || !resp.view_id) {
     throw new Error(
@@ -489,7 +557,7 @@ async function openApp(appId: string): Promise<string> {
 export async function appCall<T>(appId: string, tool: string, args: Record<string, unknown> = {}): Promise<T> {
   const call = async (viewId: string) => {
     const resp = await post<{ result: { content?: Array<{ type: string; text?: string }>; isError?: boolean } }>(
-      `/api/apps/${appId}/call`,
+      `/api/apps/${encodeURIComponent(appId)}/call`,
       { view_id: viewId, tool, arguments: args },
     );
     const text = resp.result?.content?.find((c) => c.type === 'text')?.text ?? '';

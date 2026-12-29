@@ -1,18 +1,21 @@
 import * as SecureStore from 'expo-secure-store';
+import { chatKeySuffix, computerOwner } from '../lib/computerScope';
+import { clearDownloads } from './transferCache';
+import { clearApprovalKeys } from './approvalKeys';
 
 const PAIRING_KEY = 'yu_pairing';
 const CHAT_SESSION_KEY = 'yu_chat_session';
 const PENDING_TASK_KEY = 'yu_pending_task';
 const SELECTED_KEY = 'yu_selected_computer';
 
-// Chat state is kept per cloud computer; the LAN pairing keeps the original keys.
+// Native computers use the same suffix on both channels.
 let scope = '';
 
-export function setComputerScope(cloudComputerId: string | null) {
-  scope = cloudComputerId ? `.${cloudComputerId}` : '';
+export function setComputerScope(id: string | null) {
+  scope = id ? chatKeySuffix(id) : '';
 }
 
-/** `'lan'` or the id of the selected cloud computer. */
+/** The stable pc: id. Older versions could also have saved 'lan' or a cloud device id. */
 export async function saveSelectedComputer(id: string | null): Promise<void> {
   if (id) await SecureStore.setItemAsync(SELECTED_KEY, id);
   else await SecureStore.deleteItemAsync(SELECTED_KEY);
@@ -22,9 +25,13 @@ export async function getSelectedComputer(): Promise<string | null> {
   return SecureStore.getItemAsync(SELECTED_KEY);
 }
 
-export async function removeComputerState(cloudComputerId: string): Promise<void> {
-  await SecureStore.deleteItemAsync(`${CHAT_SESSION_KEY}.${cloudComputerId}`);
-  await SecureStore.deleteItemAsync(`${PENDING_TASK_KEY}.${cloudComputerId}`);
+export async function removeComputerState(id: string): Promise<void> {
+  const owner = computerOwner(id);
+  const suffix = chatKeySuffix(id);
+  clearDownloads(owner);
+  await SecureStore.deleteItemAsync(CHAT_SESSION_KEY + suffix);
+  await SecureStore.deleteItemAsync(PENDING_TASK_KEY + suffix);
+  await clearApprovalKeys(owner);
 }
 
 export interface Pairing {
@@ -34,19 +41,37 @@ export interface Pairing {
   expiresAt: number | null;
 }
 
-export async function savePairing(pairing: Pairing): Promise<void> {
-  await SecureStore.setItemAsync(PAIRING_KEY, JSON.stringify(pairing));
-}
-
-export async function getPairing(): Promise<Pairing | null> {
-  const str = await SecureStore.getItemAsync(PAIRING_KEY);
-  return str ? (JSON.parse(str) as Pairing) : null;
-}
-
-export async function removePairing(): Promise<void> {
-  await SecureStore.deleteItemAsync(PAIRING_KEY);
+async function clearLanChat(): Promise<void> {
   await SecureStore.deleteItemAsync(CHAT_SESSION_KEY);
   await SecureStore.deleteItemAsync(PENDING_TASK_KEY);
+}
+
+// The web implementation keeps its pairing in page memory. Native clients must
+// never restore a bootstrap token, including after a failed direct handshake.
+export async function savePairing(_pairing: Pairing, _previous?: Pairing | null): Promise<void> {
+  throw new Error('Generate a new pairing code on the computer.');
+}
+
+export async function getPairing(onLegacyRemoved?: () => void): Promise<Pairing | null> {
+  const raw = await SecureStore.getItemAsync(PAIRING_KEY);
+  if (raw === null) return null;
+  let baseUrl: string | undefined;
+  try {
+    const saved = JSON.parse(raw);
+    if (typeof saved?.baseUrl === 'string') baseUrl = saved.baseUrl;
+  } catch {
+    // Even malformed records must be erased.
+  }
+  await removePairing(baseUrl);
+  onLegacyRemoved?.();
+  return null;
+}
+
+export async function removePairing(baseUrl?: string): Promise<void> {
+  await SecureStore.deleteItemAsync(PAIRING_KEY);
+  if (baseUrl) clearDownloads(`lan:${baseUrl}`);
+  await clearLanChat();
+  if (baseUrl) await clearApprovalKeys(`lan:${baseUrl}`);
 }
 
 export async function saveChatSessionId(id: string | null): Promise<void> {

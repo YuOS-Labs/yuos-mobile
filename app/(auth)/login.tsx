@@ -8,7 +8,7 @@ export default function SignInScreen() {
     <SignIn
       footer={
         <Tap onPress={() => router.push('/(auth)/lan')} hitSlop={10} style={{ alignSelf: 'center' }}>
-          <Text className="text-[15px] font-medium text-ink-tertiary dark:text-dark-ink-tertiary">Connect on local network</Text>
+          <Text className="text-[15px] font-medium text-ink-secondary dark:text-dark-ink-secondary">Scan QR code or enter server address</Text>
         </Tap>
       }
     />

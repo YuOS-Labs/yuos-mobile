@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.phonepairing'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.phonepairing"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+dependencies {
+  // The version React Native uses.
+  implementation 'com.squareup.okhttp3:okhttp:4.9.2'
+  implementation 'org.java-websocket:Java-WebSocket:1.6.1'
+}

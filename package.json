@@ -7,8 +7,9 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "postinstall": "node scripts/patch-css-interop.js",
-    "typecheck": "tsc --noEmit"
+    "postinstall": "node scripts/patch-css-interop.js && node scripts/patch-expo-file-read.js",
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/run.mjs"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.3",
@@ -43,6 +44,7 @@
     "expo-notifications": "~0.32.16",
     "expo-router": "~6.0.23",
     "expo-secure-store": "~15.0.8",
+    "expo-sharing": "~14.0.8",
     "expo-speech": "~14.0.8",
     "expo-speech-recognition": "^3.1.1",
     "expo-splash-screen": "~31.0.13",
@@ -77,7 +79,15 @@
     "@types/react-dom": "^19.2.4",
     "@types/react-syntax-highlighter": "^15.5.13",
     "babel-preset-expo": "^55.0.10",
-    "typescript": "~5.9.2"
+    "typescript": "~5.9.2",
+    "ws": "^8.23.1"
+  },
+  "expo": {
+    "autolinking": {
+      "android": {
+        "buildFromSource": ["expo-file-system"]
+      }
+    }
   },
   "private": true
 }

@@ -2,7 +2,9 @@
  * The open chat with a coding agent on the computer. The computer sends the
  * whole conversation on every connection, so each one rebuilds the messages.
  */
-import { useAgentStore } from '../stores/agentStore';
+import { receivePermission, useAgentStore } from '../stores/agentStore';
+import { useToastStore } from '../stores/toastStore';
+import { NOT_PENDING } from '../lib/approvalStatement';
 import { useChatStore } from '../stores/chatStore';
 import type { ImageAttachment, Message } from '../types';
 import { convertAttachments } from '../lib/imageUtils';
@@ -12,7 +14,6 @@ import {
   cancelAgent,
   createAgentSession,
   promptAgent,
-  type AgentPermission,
   type AgentSession,
 } from './api';
 import { HttpError, streamAgent, type ChatEvent } from './chat';
@@ -30,13 +31,6 @@ let opening: Promise<AgentSession> | null = null;
 
 export const inAgentChat = () => !!useAgentStore.getState().session || waiting.length > 0;
 
-function summarize(input: any): string {
-  const main = input?.command ?? input?.file_path ?? input?.path ?? input?.url;
-  if (Array.isArray(main)) return main.join(' ');
-  if (typeof main === 'string') return main;
-  return input && Object.keys(input).length ? JSON.stringify(input, null, 2) : '';
-}
-
 /** Builds the messages of one connection from its events. */
 function transcript(session: AgentSession, publish: (messages: Message[]) => void) {
   let timestamp = new Date(session.created_ms).toISOString();
@@ -44,8 +38,6 @@ function transcript(session: AgentSession, publish: (messages: Message[]) => voi
   let running = false;
   let closed = true;
   let tools = new Map<string, string>();
-  let lastTool: any = null;
-  let permissions: AgentPermission[] = [];
 
   const add = (message: Partial<Message> & Pick<Message, 'role'>) => {
     messages.push({
@@ -65,18 +57,21 @@ function transcript(session: AgentSession, publish: (messages: Message[]) => voi
   };
 
   const apply = (e: any) => {
-    const tool = lastTool;
-    lastTool = null;
     switch (e.type) {
       case 'reset':
         messages = [];
-        permissions = [];
+        useAgentStore.setState({ permissions: [] });
         tools = new Map();
         closed = true;
         break;
       case 'status':
         running = e.running;
         if (!running) tools.clear();
+        if (Array.isArray(e.pending_permissions)) {
+          const ids = new Set(e.pending_permissions.map((p: { request_id: string }) => p?.request_id));
+          useAgentStore.setState((s) => ({ permissions: s.permissions.filter((p) => ids.has(p.id)) }));
+          for (const entry of e.pending_permissions) receivePermission(session.id, entry);
+        }
         break;
       case 'user_message': {
         const index = waiting.findIndex((m) => m.content === e.text);
@@ -104,7 +99,6 @@ function transcript(session: AgentSession, publish: (messages: Message[]) => voi
         break;
       case 'tool_call':
         closed = true;
-        lastTool = e;
         if (e.status === 'completed' || e.status === 'failed') tools.delete(e.id);
         else tools.set(e.id, e.title);
         break;
@@ -113,16 +107,10 @@ function transcript(session: AgentSession, publish: (messages: Message[]) => voi
         else if (e.title && tools.has(e.id)) tools.set(e.id, e.title);
         break;
       case 'permission_request':
-        permissions = [...permissions, {
-          session: session.id,
-          id: e.request_id,
-          label: e.title,
-          target: summarize(tool?.input),
-          choices: e.options.some((o: any) => o.kind === 'allow_once') ? ['allow_once'] : [],
-        }];
+        receivePermission(session.id, e);
         break;
       case 'permission_resolved':
-        permissions = permissions.filter((p) => p.id !== e.request_id);
+        useAgentStore.setState((s) => ({ permissions: s.permissions.filter((p) => p.id !== e.request_id) }));
         break;
       case 'error':
         add({ role: 'assistant', content: e.message, status: 'error' });
@@ -139,31 +127,43 @@ function transcript(session: AgentSession, publish: (messages: Message[]) => voi
     }
     publish([...shown, ...waiting]);
     useChatStore.getState().setStreaming(running);
-    useAgentStore.setState({ activity: running ? [...tools.values()].pop() ?? null : null, permissions });
+    useAgentStore.setState({ activity: running ? [...tools.values()].pop() ?? null : null });
   };
 
   return { apply, flush, failed: () => messages[messages.length - 1]?.status === 'error' };
 }
 
 /** Shows a chat and keeps it current until it is closed. */
-export async function followAgentChat(session: AgentSession) {
+export async function followAgentChat(session: AgentSession, checking?: string) {
   connection?.abort();
   const controller = new AbortController();
   connection = controller;
   const { loadMessages, setError } = useChatStore.getState();
-  useAgentStore.setState({ session });
+  useAgentStore.setState({ session, permissions: [] });
 
   while (connection === controller) {
     const view = transcript(session, loadMessages);
+    let receivedStatus = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const flush = () => {
       timer = null;
-      if (connection === controller) view.flush();
+      if (connection !== controller) return;
+      view.flush();
+      if (checking && receivedStatus) {
+        if (!useAgentStore.getState().permissions.some((p) => p.id === checking)) {
+          useToastStore.getState().show(NOT_PENDING, 'error');
+        }
+        checking = undefined;
+      }
     };
     const onEvent = ({ data }: ChatEvent) => {
       if (connection !== controller) return;
       if (useChatStore.getState().error === LOST) setError(null);
       view.apply(data);
+      if ((data.type === 'status' && Array.isArray(data.pending_permissions)) ||
+          (data.type === 'permission_resolved' && data.request_id === checking)) {
+        receivedStatus = true;
+      }
       timer ??= setTimeout(flush, FLUSH_MS);
     };
     try {
@@ -171,7 +171,7 @@ export async function followAgentChat(session: AgentSession) {
     } catch (err) {
       if (connection === controller && err instanceof HttpError) {
         if (timer) clearTimeout(timer);
-        setError(err.message);
+        setError(checking ? 'Could not refresh the request. Reopen this chat.' : err.message);
         useChatStore.getState().setStreaming(false);
         connection = null;
         return;
@@ -186,6 +186,7 @@ export async function followAgentChat(session: AgentSession) {
       connection = null;
       return;
     }
+    useAgentStore.setState({ permissions: [] });
     setError(LOST);
     await new Promise((resolve) => setTimeout(resolve, RECONNECT_DELAY_MS));
   }

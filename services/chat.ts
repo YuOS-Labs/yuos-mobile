@@ -62,7 +62,7 @@ export function streamAgent(
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  return withAuth(`/api/external-agents/sessions/${session}/events`, {}, onEvent, signal);
+  return withAuth(`/api/external-agents/sessions/${encodeURIComponent(session)}/events`, {}, onEvent, signal);
 }
 
 async function withAuth(
@@ -127,7 +127,7 @@ async function relayStream(
       signal,
     ));
   } catch (err) {
-    if (err instanceof RelayError && err.code === 'phone_authorization_required') {
+    if (err instanceof RelayError && (err.code === 'phone_authorization_required' || err.code === 'computer_key_changed')) {
       throw new HttpError(403, relayErrorMessage(err));
     }
     throw err instanceof RelayError ? new NetworkError() : err;

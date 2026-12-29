@@ -1,6 +1,6 @@
 /**
  * Adds the Notification Service Extension that decrypts Yu pushes, and shares
- * the app's keychain group with it. Safe to run on every prebuild.
+ * only a dedicated keychain group with it. Safe to run on every prebuild.
  */
 const fs = require('fs');
 const path = require('path');
@@ -23,10 +23,11 @@ const entitlements = (group) => `<?xml version="1.0" encoding="UTF-8"?>
 
 module.exports = function withYuNotificationService(config) {
   const bundleId = config.ios.bundleIdentifier;
-  const group = `$(AppIdentifierPrefix)${bundleId}`;
+  const appGroup = `$(AppIdentifierPrefix)${bundleId}`;
+  const notificationGroup = `${appGroup}.notifications`;
 
   config = withEntitlementsPlist(config, (c) => {
-    c.modResults['keychain-access-groups'] = [group];
+    c.modResults['keychain-access-groups'] = [appGroup, notificationGroup];
     return c;
   });
 
@@ -38,7 +39,7 @@ module.exports = function withYuNotificationService(config) {
       for (const file of SOURCES) {
         fs.copyFileSync(path.join(__dirname, 'notification-service', file), path.join(dir, file));
       }
-      fs.writeFileSync(path.join(dir, `${TARGET}.entitlements`), entitlements(group));
+      fs.writeFileSync(path.join(dir, `${TARGET}.entitlements`), entitlements(notificationGroup));
       return c;
     },
   ]);
