@@ -247,7 +247,7 @@ function PairingForm({ onVerified, onCancel, initialScan, existing, onCloudScan 
           <View className="pt-2">
             <Text className="pb-3 text-[15px] leading-[21px] text-ink-tertiary dark:text-dark-ink-tertiary">
               {existing ? `Enter a new HTTPS address or local IPv4 address and port for ${existing.name}.` : (
-                <>Scan the QR code or run <Text className="font-mono text-[13px]">yu cloud pair --code</Text> on your computer for a 12-character pairing code.</>
+                <>On the same network, run <Text className="font-mono text-[13px]">yu cloud pair --lan</Text> on your computer and scan the QR code. For an HTTPS server, run <Text className="font-mono text-[13px]">yu cloud pair --code</Text> for a 12-character pairing code.</>
               )}
             </Text>
             <UnderlineField
