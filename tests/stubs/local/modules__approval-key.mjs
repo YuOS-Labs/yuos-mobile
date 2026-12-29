@@ -9,13 +9,20 @@ export const entries = new Set();
 export const deletions = [];
 /** Every key the app asked for, in order: { tag, method, publicKey }. */
 export const created = [];
-/** What the phone is like. With `publicKey` set, new keys have that one instead of a random one. */
+/** Every time the app asked to unlock and sign, in order: { tag, method, data, reason }. */
+export const signatures = [];
+/**
+ * What the phone is like. With `publicKey` set, new keys have that one instead of a random one.
+ * `sign` is what a request to sign comes to: a made-up text, or a function that returns one or throws
+ * (`{ code: 'CANCELLED' }`). Without it signing fails.
+ */
 export const phone = {};
 export function reset() {
   entries.clear();
   deletions.length = 0;
   created.length = 0;
-  Object.assign(phone, { method: 'face', name: 'Test phone', publicKey: null });
+  signatures.length = 0;
+  Object.assign(phone, { method: 'face', name: 'Test phone', publicKey: null, sign: null });
 }
 reset();
 
@@ -28,7 +35,11 @@ export default {
     created.push({ tag, method, publicKey });
     return publicKey;
   },
-  async sign() { throw new Error('the stand-in for modules/approval-key does not sign'); },
+  async sign(tag, method, data, reason) {
+    signatures.push({ tag, method, data, reason });
+    if (phone.sign === null) throw new Error('the stand-in for modules/approval-key does not sign');
+    return typeof phone.sign === 'function' ? phone.sign() : phone.sign;
+  },
   async deleteKey(tag) {
     deletions.push(tag);
     entries.delete(tag);
