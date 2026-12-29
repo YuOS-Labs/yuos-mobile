@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { finding, repo, replace, b64, hex, utf8 } from './support/harness.mjs';
 import { startCloud } from './support/fake-cloud.mjs';
+import { pcIdOf } from './support/claim-fixture.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 
 replace('stores/toastStore');
@@ -65,6 +66,7 @@ const KEY = b64(new Uint8Array(32).fill(2));
 const SECRET_BYTES = new Uint8Array(32).fill(3);
 const SECRET = b64(SECRET_BYTES);
 const OTHER_KEY = b64(new Uint8Array(32).fill(4));
+const ID = pcIdOf(KEY);
 const EMAIL = 'user@example.test';
 const TOKEN = 'account-token';
 
@@ -163,10 +165,12 @@ for (const [what, raw, pairingId, secret] of valid) {
     assert.deepEqual(parsePairingScan(raw), { kind: 'cloud', pairingId });
     const added = await cloud.claimComputer(account, raw);
     assert.equal(onlyRequest().path, `/v1/pairings/${pairingId}/claim`);
-    assert.equal(added.id, 'dev-1');
+    assert.equal(added.id, ID);
+    assert.equal(added.cloud.device_id, 'dev-1');
     const [saved, ...more] = await cloud.getComputers();
     assert.deepEqual(more, []);
-    assert.equal(saved.id, 'dev-1');
+    assert.equal(saved.id, ID);
+    assert.equal(saved.cloud.device_id, 'dev-1');
     assert.equal(saved.pcPublicKey, KEY);
     assert.equal(saved.bindSecret, b64(secret));
     assert.equal(saved.authorized, false, 'a claim alone does not authorize the phone');
@@ -318,11 +322,11 @@ finding('F-15', 'claiming the same computer again keeps one record of it', async
   await cloud.claimComputer(account, code());
   assert.equal(server.log.length, 2);
   assert.equal(server.log[0].body, server.log[1].body);
-  assert.deepEqual((await cloud.getComputers()).map((c) => c.id), ['dev-1']);
+  assert.deepEqual((await cloud.getComputers()).map((c) => [c.id, c.cloud.device_id]), [[ID, 'dev-1']]);
   // A new code of the same computer replaces the secret and adds no record.
   await cloud.claimComputer(account, code({ p: 'pair-2', t: OTHERS.t }));
   const computers = await cloud.getComputers();
-  assert.deepEqual(computers.map((c) => c.id), ['dev-1']);
+  assert.deepEqual(computers.map((c) => c.id), [ID]);
   assert.equal(computers[0].bindSecret, OTHERS.t);
 });
 
@@ -335,7 +339,7 @@ finding('F-15', 'after an answer that was cut off the same code can be claimed a
   await cloud.claimComputer(account, code());
   assert.equal(server.log.length, 2);
   assert.equal(server.log[0].body, server.log[1].body);
-  assert.deepEqual((await cloud.getComputers()).map((c) => c.id), ['dev-1']);
+  assert.deepEqual((await cloud.getComputers()).map((c) => c.id), [ID]);
 });
 
 for (const [what, answer] of [
@@ -412,17 +416,17 @@ function assertOwnHint(error, errorCode) {
 for (const [what, answer] of ALL_REFUSALS) {
   finding('F-15', `${what} is asked once, changes no stored computer and does not use up the scanned code`, async () => {
     const account = await signIn();
-    world.claim = () => ({ json: device({ id: 'dev-2', name: 'Known PC' }) });
-    await cloud.claimComputer(account, code({ p: 'pair-2' }));
+    world.claim = () => ({ json: device({ id: 'dev-2', name: 'Known PC', pc_public_key: OTHER_KEY }) });
+    await cloud.claimComputer(account, code({ p: 'pair-2', k: OTHER_KEY }));
     const before = structuredClone(await cloud.getComputers());
-    assert.deepEqual(before.map((c) => [c.id, c.name]), [['dev-2', 'Known PC']]);
+    assert.deepEqual(before.map((c) => [c.id, c.name, c.cloud.device_id]), [[pcIdOf(OTHER_KEY), 'Known PC', 'dev-2']]);
     await refusedWith(answer);
     assert.deepEqual(await cloud.getComputers(), before);
     world.claim = () => ({ json: device() });
     await cloud.claimComputer(account, code());
     const after = await cloud.getComputers();
-    assert.deepEqual(after.map((c) => c.id).sort(), ['dev-1', 'dev-2']);
-    assert.deepEqual(after.find((c) => c.id === 'dev-2'), before[0]);
+    assert.deepEqual(after.map((c) => c.id).sort(), [ID, pcIdOf(OTHER_KEY)].sort());
+    assert.deepEqual(after.find((c) => c.id === pcIdOf(OTHER_KEY)), before[0]);
   });
 }
 for (const [status, errorCode] of REFUSALS) {
@@ -561,7 +565,7 @@ finding('F-15', 'the store adds a claimed computer, and passes a refusal on with
   const store = () => useAuthStore.getState();
   await store().signIn(EMAIL, 'pw');
   await store().addComputer(code());
-  assert.deepEqual(store().computers.map((c) => c.id), ['dev-1']);
+  assert.deepEqual(store().computers.map((c) => [c.id, c.cloud.device_id]), [[ID, 'dev-1']]);
   // Copies: a change made in place must not change what is expected as well.
   const before = structuredClone(store().computers);
   const saved = structuredClone(await cloud.getComputers());
