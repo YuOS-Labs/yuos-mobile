@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import { Platform } from 'react-native';
 import {
-  discardLegacyPairing,
   getPairing,
   getSelectedComputer,
   removePairing,
@@ -191,6 +190,8 @@ export const useAuthStore = create<AuthState>((set, get) => {
   const finishSignOut = async () => {
     beginSelection(null);
     set({ account: null, otherBindings: [], bindingNotice: null });
+    await selectionWrites;
+    if (get().account) return;
     await syncComputers();
     // The lock screen must leave no active computer behind, even a direct one.
     if (useLockStore.getState().signOutState === 'busy' && !get().account) await get().disconnect();
@@ -274,11 +275,12 @@ export const useAuthStore = create<AuthState>((set, get) => {
         return;
       }
       setPairing(null);
-      const [legacyPairingRemoved, account, computers, selected] = await Promise.all([
-        discardLegacyPairing().catch(() => false),
+      let legacyPairingRemoved = false;
+      const [account, computers, selected] = await Promise.all([
         cloud.getAccount().catch(() => null),
         cloud.getComputers().catch(() => []),
         getSelectedComputer().catch(() => null),
+        getPairing(() => { legacyPairingRemoved = true; }).catch(() => null),
       ]);
       if (version !== selectionVersion) return;
       set({ account, computers, legacyPairingRemoved, lanAddress: null });

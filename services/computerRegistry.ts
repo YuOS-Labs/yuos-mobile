@@ -3,7 +3,6 @@ import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { getRandomBytes } from 'expo-crypto';
 import { computerId, type Binding } from '../lib/computerBindings';
-import { removeComputerState } from './tokenStorage';
 
 const notificationGroup = Platform.OS === 'ios' ? Constants.expoConfig?.extra?.keychainGroup : undefined;
 // Scope lookups as well as writes. An unscoped iOS lookup can search both groups.
@@ -44,7 +43,7 @@ export function asComputer(binding: Binding): CloudComputer {
     pcPublicKey: binding.pc_public_key,
     online: cloud?.online ?? false,
     scanned: !!direct || cloud?.scanned === true,
-    authorized: !!direct || cloud?.authorized === true,
+    authorized: cloud?.authorized ?? !!direct,
     keyChanged: cloud?.keyChanged,
     bindSecret: cloud?.bindSecret,
   };
@@ -160,8 +159,9 @@ export async function writeBindings(previous: Binding[], next: Binding[]) {
   for (const b of next) if (b.cloud?.keyChanged) refused.add(b.id);
   if (notificationGroup) {
     const trusted = new Set(senders(next).map((s) => s.id));
-    const kept = senders(previous).filter((s) => trusted.has(s.id));
-    if (kept.length !== senders(previous).length) {
+    const old = senders(previous);
+    const kept = old.filter((s) => trusted.has(s.id));
+    if (kept.length !== old.length) {
       await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(kept), NOTIFICATION_STORE)
         .catch(() => SecureStore.deleteItemAsync(COMPUTERS_KEY, NOTIFICATION_STORE));
     }
@@ -170,7 +170,4 @@ export async function writeBindings(previous: Binding[], next: Binding[]) {
   refused.clear();
   // A grant can be retried on the next connection. The private write already succeeded.
   await updateSenders(next).catch(() => {});
-  for (const { id } of previous) {
-    if (!next.some((b) => b.id === id)) await removeComputerState(id);
-  }
 }

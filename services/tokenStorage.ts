@@ -52,13 +52,9 @@ export async function savePairing(_pairing: Pairing, _previous?: Pairing | null)
   throw new Error('Generate a new pairing code on the computer.');
 }
 
-export async function getPairing(): Promise<Pairing | null> {
-  return null;
-}
-
-export async function discardLegacyPairing(): Promise<boolean> {
+export async function getPairing(onLegacyRemoved?: () => void): Promise<Pairing | null> {
   const raw = await SecureStore.getItemAsync(PAIRING_KEY);
-  if (raw === null) return false;
+  if (raw === null) return null;
   let baseUrl: string | undefined;
   try {
     const saved = JSON.parse(raw);
@@ -67,7 +63,8 @@ export async function discardLegacyPairing(): Promise<boolean> {
     // Even malformed records must be erased.
   }
   await removePairing(baseUrl);
-  return true;
+  onLegacyRemoved?.();
+  return null;
 }
 
 export async function removePairing(baseUrl?: string): Promise<void> {
