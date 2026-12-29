@@ -1,15 +1,15 @@
-// Additional phone-side checks for F-3. All computer replies and unlocks stay in memory.
-import test from 'node:test';
+// Additional phone-side checks for F-3. All computer replies and unlocks stay in memory; the requests
+// and replies travel over the real encrypted direct channel on this machine.
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { b64, gate, replace, repo, restart, until } from './support/harness.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 import * as native from './stubs/local/modules__approval-key.mjs';
 import { toasts } from './stubs/local/stores__toastStore.mjs';
-import { XMLHttpRequest, streams } from './stubs/xml-http-request.mjs';
+import { closeDirectComputers, connectPhone, nativeApp, startDirectComputer, streams } from './support/approval-pairing.mjs';
 
 replace('modules/approval-key', 'stores/toastStore');
-globalThis.XMLHttpRequest = XMLHttpRequest;
 const { agentPermission, approvalText, reviewCard, verifyStatement } = await repo('lib/approvalStatement.ts');
 const session = { id: 'chat', created_ms: 0 };
 const phone = 'ph-' + 'a'.repeat(32);
@@ -27,6 +27,8 @@ function request(operation = op, json = JSON.stringify(operation)) {
     operation_sha256: createHash('sha256').update(json).digest('hex'),
   };
 }
+/** A connection lost on purpose. Anything else that goes wrong while the computer answers fails the test. */
+class Lost extends TypeError {}
 const cardFor = (event) => agentPermission(session.id, event);
 const event = request();
 const yu = {
@@ -106,6 +108,25 @@ test('the statement binds the offered option, phone, challenge and exact 60-seco
   assert.equal(verify(s, b64(full).slice(0, -1) + 'B'), null);
 });
 
+// Two computers, known to the tests by these names. What they answer is set by each test.
+let answer;
+const computers = {};
+for (const name of ['http://127.0.0.1:31001', 'http://127.0.0.1:31002']) {
+  computers[name] = await startDirectComputer(async (method, path, body) => {
+    try {
+      const reply = await answer(`${name}${path}`, { method, body });
+      return [reply.status, await reply.json()];
+    } catch (error) {
+      if (!(error instanceof Lost)) throw error;
+      // A lost signature takes the connection with it. A failed read leaves the event stream and
+      // the other requests on the connection as they are.
+      if (path === '/api/phone-approvals/sign') return [0];
+      return [null];
+    }
+  });
+}
+after(closeDirectComputers);
+
 /** Exercise the production decision path with an in-memory computer and the existing native stand-in. */
 async function setup(t, checkingVersion, openChat = true) {
   keychain.reset();
@@ -117,13 +138,12 @@ async function setup(t, checkingVersion, openChat = true) {
   };
   const now = Date.now;
   t.mock.method(Date, 'now', () => (world.now ?? now()) + world.offset);
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
+  answer = async (url, init) => {
     const { pathname, origin } = new URL(url);
     assert.equal(origin, pc);
     const body = init.body && JSON.parse(init.body);
     const reply = (data) => Response.json(data);
     switch (pathname) {
-      case '/api/auth/token': return reply({ access_token: 'test', expires_at: Math.floor(Date.now() / 1000) + 3600 });
       case '/api/meta':
         if (checkingVersion && !world.connected) {
           return reply({ features: { enrollment_code: 2, approval_statement: world.initialVersion } });
@@ -135,9 +155,13 @@ async function setup(t, checkingVersion, openChat = true) {
       case '/api/phone-approvals':
         return reply(init.method === 'POST' ? { id: phone, expires_at: Math.floor(Date.now() / 1000) + 300 } : { phones: [{ id: phone }] });
       case '/api/approvals/reviews': {
-        if (world.offline) throw new TypeError('fetch failed');
+        if (world.offline) throw new Lost('fetch failed');
         const reviews = structuredClone(world.reviews);
-        await world.holdPoll;
+        const hold = world.holdPoll;
+        if (hold) {
+          hold.taken.open();
+          await hold.passed;
+        }
         return reply({ reviews, app_reviews: [], system_reviews: [] });
       }
       case '/api/phone-approvals/challenge':
@@ -157,6 +181,7 @@ async function setup(t, checkingVersion, openChat = true) {
       case '/api/phone-approvals/sign':
         world.signatures.push(body);
         return new Response(JSON.stringify(await world.sign()), { status: world.signStatus ?? 200 });
+      case '/barrier': return reply({});
       case '/api/approvals/req/decision':
       case '/api/external-agents/sessions/next/decline':
       case '/api/external-agents/sessions/chat/decline':
@@ -165,20 +190,20 @@ async function setup(t, checkingVersion, openChat = true) {
         return reply({});
       default: assert.fail('Unexpected path ' + pathname);
     }
-  });
+  };
   const load = restart();
-  const auth = (await load('stores/authStore.ts')).useAuthStore;
+  const app = await nativeApp(load);
   const approvals = (await load('stores/approvalsStore.ts')).useApprovalsStore;
   const agents = (await load('stores/agentStore.ts')).useAgentStore;
   const chat = await load('services/agentChat.ts');
-  t.after(() => chat.closeAgentChat());
+  t.after(() => { chat.closeAgentChat(); app.cloud.closeRelay(); });
   const store = approvals.getState;
   const card = () => agents.getState().permissions[0];
   const emit = (...events) => streams[0].emit(...events);
   const pair = async (address, initialVersion) => {
     pc = address;
     Object.assign(world, { initialVersion, connected: false });
-    await auth.getState().pair(address, 'test-code');
+    await connectPhone(app, computers[address]);
     world.connected = true;
   };
   await pair(pc);
@@ -191,8 +216,15 @@ async function setup(t, checkingVersion, openChat = true) {
     emit(event);
     await until(() => checkingVersion ? card() : card()?.choices.length);
   }
+  // The connection keeps its order. Once this is answered, the computer has had everything the app
+  // sent before it, and the app everything the computer sent before the answer.
+  const arrive = async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    await app.cloud.relayRequest(app.auth.getState().computer.id, { method: 'GET', path: '/barrier' }, () => {});
+    await new Promise((resolve) => setImmediate(resolve));
+  };
   return Object.assign(world, {
-    store, card, emit, chat, pair, subscribe: approvals.subscribe, agents: agents.getState,
+    arrive, store, card, emit, chat, pair, subscribe: approvals.subscribe, agents: agents.getState,
     allow: () => store().allow(card(), 'allow_once'),
   });
 }
@@ -237,7 +269,7 @@ test('a denial made during the version read still removes the same request when 
   const pending = app.store().deny(app.card());
   await until(() => app.denials.length);
   version.open();
-  await new Promise((resolve) => setImmediate(resolve));
+  await until(() => app.card()?.choices.length);
   deny.open();
   await pending;
   assert.equal(app.card(), undefined);
@@ -266,8 +298,10 @@ test('a pending challenge in another chat cannot block a new request with the sa
 
 test('an operation replaced while unlocking cannot be submitted, even before the next message flush', async (t) => {
   const app = await setup(t);
-  native.phone.sign = () => {
+  native.phone.sign = async () => {
     app.emit(request({ ...op, fields: [{ name: 'input.path', value: 'elsewhere' }] }));
+    // The event has to cross the connection. The card changes with it, ahead of the messages.
+    await until(() => app.card()?.target === 'elsewhere');
     return 'test-signature';
   };
   await app.allow();
@@ -370,7 +404,7 @@ for (const [source, meta] of [['known', undefined], ['reread', supported]]) {
 for (const [result, reply, hint] of [
   ['supported', supported],
   ['unsupported', () => Response.json({ features: { approval_statement: 1 } }), /update.*computer/i],
-  ['offline', () => { throw new TypeError('fetch failed'); }, /reconnect/i],
+  ['offline', () => { throw new Lost('fetch failed'); }, /reconnect/i],
   ['expired', supported, /expired/i],
 ]) {
   test(`unlock waits for the recovering Yu version check before submitting: ${result}`, async (t) => {
@@ -385,7 +419,7 @@ for (const [result, reply, hint] of [
     await until(() => app.reads === 2);
     assert.equal(app.store().reviews[0], card);
     unlock.open();
-    await new Promise((resolve) => setImmediate(resolve));
+    await app.arrive();
     assert.deepEqual(app.signatures, []);
     if (result === 'expired') app.offset = 60_000;
     version.open();
@@ -427,7 +461,7 @@ for (const stage of ['tap', 'challenge']) {
     assert.equal(app.store().reviews[0], card);
     if (stage === 'tap') decision = tap();
     challenge.open();
-    await new Promise((resolve) => setImmediate(resolve));
+    await app.arrive();
     version.open();
     await Promise.all([recovering, decision]);
     assert.equal(app.asks.length, stage === 'tap' ? 0 : 1);
@@ -451,7 +485,7 @@ test('a second missed poll cannot bypass a version check already running during 
   await app.store().refresh();
   assert.equal(app.store().reviews[0], card);
   unlock.open();
-  await new Promise((resolve) => setImmediate(resolve));
+  await app.arrive();
   version.open();
   await Promise.all([recovering, decision]);
   assert.deepEqual(app.signatures, []);
@@ -529,7 +563,7 @@ for (const change of ['computer', 'revision', 'task', 'details', 'choices', 'rem
       if (change === 'removal') app.reviews = [];
     }
     const next = change === 'denial' ? undefined : app.store().refresh();
-    await new Promise((resolve) => setImmediate(resolve));
+    await app.arrive();
     unlock.open();
     version.open();
     await Promise.all([decision, recovering, next]);
@@ -546,7 +580,7 @@ for (const change of ['computer', 'revision', 'task', 'details', 'choices', 'rem
 
 for (const [problem, first, hint] of [
   ['an old computer', () => Response.json({ features: { enrollment_code: 2 } }), /update.*computer/i],
-  ['a lost connection', () => { throw new TypeError('fetch failed'); }, /could not.*check|reconnect/i],
+  ['a lost connection', () => { throw new Lost('fetch failed'); }, /could not.*check|reconnect/i],
   ['a 401 on the version check', () => Response.json({ error: 'server text' }, { status: 401 }), /could not.*check|reconnect/i],
 ]) {
   const meta = ({ reads }) => reads === 1 ? first() : supported();
@@ -559,7 +593,7 @@ for (const [problem, first, hint] of [
       assert.deepEqual(app.card().choices, []);
       await app.allow();
       app.emit({ type: 'status', running: true, pending_permissions: [event] });
-      await new Promise((resolve) => setImmediate(resolve));
+      await app.arrive();
       assert.equal(app.reads, 1);
       assert.deepEqual(app.asks, []);
       if (reconnect) {
@@ -609,10 +643,10 @@ test('a late version read for an agent cannot disable a separate Yu approval or 
   const app = await setup(t, async ({ reads }) => {
     if (reads > 1) return supported();
     await first.passed;
-    throw new TypeError('fetch failed');
+    throw new Lost('fetch failed');
   });
   const pending = app.store().refresh();
-  await new Promise((resolve) => setImmediate(resolve));
+  await until(() => app.reads === 2);
   first.open();
   await pending;
   await until(() => app.card()?.unavailable);
@@ -651,7 +685,7 @@ test('overlapping polls share one read until the pending revision changes', asyn
   const a = app.store().refresh();
   await until(() => app.reads === 1);
   const b = app.store().refresh();
-  await new Promise((resolve) => setImmediate(resolve));
+  await app.arrive();
   first.open();
   await Promise.all([a, b]);
   assert.equal(app.reads, 1);
@@ -668,14 +702,14 @@ test('one stalled version check does not hold up the next Yu request or restore 
   const app = await setup(t, async ({ reads }) => {
     if (reads > 1) return supported();
     await first.passed;
-    throw new TypeError('fetch failed');
+    throw new Lost('fetch failed');
   }, false);
   const original = app.store().refresh();
   await until(() => app.reads === 1);
   app.reviews = [yu, { ...yu, id: 'later' }];
   const next = app.store().refresh();
   await until(() => app.reads === 2);
-  await new Promise((resolve) => setImmediate(resolve));
+  await app.arrive();
   const ready = app.store().reviews.find((r) => r.id === 'later');
   try {
     assert.ok(ready?.choices.includes('allow_once'));
@@ -715,10 +749,10 @@ test('a late positive read from the first computer does not authorize the same I
 test('a late poll cannot restore a denied review or replace a newer revision', async (t) => {
   const app = await setup(t);
   await app.store().refresh();
-  const old = gate();
-  app.holdPoll = old.passed;
+  const [old, taken] = [gate(), gate()];
+  app.holdPoll = { passed: old.passed, taken };
   const pending = app.store().refresh();
-  await new Promise((resolve) => setImmediate(resolve));
+  await taken.passed;
   app.holdPoll = null;
   app.reviews = [{ ...yu, revision: '2', target: 'new' }];
   await app.store().refresh();
@@ -742,7 +776,7 @@ test('a 401 never replays a signed decision', async (t) => {
 
 test('after a lost response the replayed session reports a missing request without another decision', async (t) => {
   const app = await setup(t);
-  app.sign = () => { throw new TypeError('fetch failed'); };
+  app.sign = () => { throw new Lost('fetch failed'); };
   const first = streams[0];
   await app.allow();
   await until(() => streams.length && streams[0] !== first);

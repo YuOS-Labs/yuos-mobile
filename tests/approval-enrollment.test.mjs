@@ -1,17 +1,18 @@
 // F-18: the code the user compares before a computer trusts this phone. It covers the number of the
 // enrollment, the key, the way to unlock and the name of the phone, and has four groups of four.
 // Approvals are set up through `stores/approvalsStore.ts`, as the settings page does, with a
-// computer on the local network that is reached over real HTTP. The native module is a stand-in.
+// computer paired with the phone over the real encrypted direct channel. The computer and the native
+// module are stand-ins.
 // The codes in this file are written out. They were worked out from the protocol outside this
 // repository, so neither the app nor `reference()` below is only compared with itself.
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import http from 'node:http';
 import { finding, replace, restart, until, sleep, hex, unhex, utf8, unb64 } from './support/harness.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 import * as native from './stubs/local/modules__approval-key.mjs';
 import { toasts } from './stubs/local/stores__toastStore.mjs';
+import { closeDirectComputers, connectPhone, nativeApp, startDirectComputer } from './support/approval-pairing.mjs';
 
 replace('modules/approval-key', 'stores/toastStore');
 
@@ -63,7 +64,6 @@ test('changing any one of the five inputs changes the code of the sample', () =>
 
 // ── The computers ────────────────────────────────────────────────────────────
 const PATH = '/api/phone-approvals';
-const servers = [];
 async function startComputer() {
   const pc = {
     reset() {
@@ -78,7 +78,6 @@ async function startComputer() {
       pc.enrollment = null;
     },
     answer(method, path, body) {
-      if (path === '/api/auth/token') return [200, { access_token: 'made-up', expires_at: Math.floor(Date.now() / 1000) + 3600 }];
       if (path === '/api/meta') {
         pc.metaReads++;
         const meta = { hostname: 'PC', model: 'm', provider: 'p', version: '1' };
@@ -101,24 +100,14 @@ async function startComputer() {
     },
   };
   pc.reset();
-  const server = http.createServer(async (req, res) => {
-    let body = '';
-    for await (const chunk of req) body += chunk;
-    const [status, json] = pc.answer(req.method, req.url, body);
-    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(json));
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  servers.push(server);
-  pc.address = `http://127.0.0.1:${server.address().port}`;
+  Object.assign(pc, await startDirectComputer((method, path, body) => pc.answer(method, path, body)));
   return pc;
 }
 const pc = await startComputer();
 const other = await startComputer();
 after(() => {
-  for (const server of servers) {
-    server.closeAllConnections();
-    server.close();
-  }
+  app?.cloud.closeRelay();
+  closeDirectComputers();
 });
 
 // ── The app ──────────────────────────────────────────────────────────────────
@@ -126,15 +115,16 @@ let app;
 const auth = () => app.auth.getState();
 const approver = () => app.approvals.getState();
 async function startApp() {
+  app?.cloud.closeRelay();
   const load = restart();
   app = {
-    auth: (await load('stores/authStore.ts')).useAuthStore,
+    ...await nativeApp(load),
     approvals: (await load('stores/approvalsStore.ts')).useApprovalsStore,
   };
   await auth().restoreToken();
 }
 async function connect(to = pc) {
-  await auth().pair(to.address, 'made-up-code');
+  await connectPhone(app, to);
   approver().reset();
 }
 beforeEach(async () => {
@@ -184,7 +174,7 @@ for (const [what, features] of [['no features', undefined], ['features without t
     assert.ok(pc.metaReads > before, 'the app did not look at the version again');
     // Only setting up approvals is off.
     assert.equal(auth().isAuthenticated, true);
-    assert.equal(auth().computer?.id, pc.address);
+    assert.equal(auth().computer?.id, pc.id);
   });
 }
 
