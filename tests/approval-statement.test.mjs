@@ -30,14 +30,16 @@ const SESSION = { id: 'session-1', agent_name: 'Agent', title: 'Chat', created_m
 /** The sample of the protocol, byte for byte. */
 const OPERATION = String.raw`{"tool_call_id":"call_7","kind":"execute","title":"Run command","fields":[{"name":"input.command","value":"git status"},{"name":"input.cwd","value":"/home/me/project"}]}`;
 const OPERATION_SHA256 = 'ef4cd8679a14650a475014096e0abb25e44018ab87626982fdd0599debc7b556';
-const operation = (fields, id = 'call_7') =>
-  JSON.stringify({ tool_call_id: id, kind: 'execute', title: 'Run command', fields: fields.map(([name, value]) => ({ name, value })) });
+const operation = (fields, id = 'call_7', title = 'Run command') =>
+  JSON.stringify({ tool_call_id: id, kind: 'execute', title, fields: fields.map(([name, value]) => ({ name, value })) });
 /** The event of a request for this operation. */
 const asks = (json = OPERATION, change = {}) => ({
-  type: 'permission_request', request_id: '9f2c', title: 'Run command',
+  type: 'permission_request', request_id: '9f2c', title: json === null ? 'Run command' : JSON.parse(json).title,
   options: [{ id: 'once', name: 'Allow once', kind: 'allow_once' }, { id: 'no', name: 'Reject', kind: 'reject_once' }],
   review: 'phone', review_reason: [], operation_json: json, operation_sha256: sha256(json ?? OPERATION), ...change,
 });
+/** What the operation of the same request may become. */
+const PUSH = operation([['input.command', 'git push']], 'call_7', 'Push');
 const tool = (id, command) => ({ type: 'tool_call', id, title: 'Run command', status: 'pending', input: { command } });
 
 const REVIEW = {
@@ -47,19 +49,30 @@ const REVIEW = {
   details: [{ label: 'Subject', value: 'Hello' }, { label: 'Amount', value: '9007199254740993' }, { label: 'Subject', value: 'Again' }],
 };
 
+/** The only way each of these may be asked for. */
+const ROUTES = {
+  decline: `POST /api/external-agents/sessions/${SESSION.id}/decline`,
+  deny: `POST /api/approvals/${REVIEW.id}/decision`,
+  challengeAgent: 'POST /api/phone-approvals/challenge-agent',
+  challenge: 'POST /api/phone-approvals/challenge',
+  sign: 'POST /api/phone-approvals/sign',
+};
+
 // ── The computers ────────────────────────────────────────────────────────────
 const servers = [];
 async function startComputer() {
   const pc = {
     reset() {
       Object.assign(pc, {
-        features: { approval_statement: 2, enrollment_code: 2 }, phones: [], enrollment: null, reviews: [], listed: 0,
+        features: { approval_statement: 2, enrollment_code: 2 }, phones: [], enrollment: null, reviews: [], metaReads: 0,
+        /** Everything the app asked the computer to do, as `POST /path`. */
+        writes: [],
         /** The requests of agents that wait, by number. */
         asked: new Map(),
         challenges: [], issued: [], submissions: [], declined: [], denied: [],
         /** Changes the fields of a statement, or its encoded form, before it is sent. */
         change: () => {}, encoded: (text) => text,
-        /** Answers instead of the computer, and what an answer waits for. */
+        /** Called for an answer instead of the computer's, and what an answer waits for. */
         refuse: {}, hold: {},
       });
     },
@@ -88,9 +101,11 @@ async function startComputer() {
       if (agent) {
         const event = pc.asked.get(body.request);
         if (!event || body.session !== SESSION.id) return gone;
-        const { request_id: id, operation_json, operation_sha256 } = event;
+        const { request_id: id, review, operation_json, operation_sha256 } = event;
         // What a computer from before this version signs: the title only.
         if (!current) return pc.issue(body, { purpose: 'yuos-phone-agent-permission-v1', id, session: body.session, label: event.title, choice: 'allow_once' });
+        if (review === 'none') return [409, { error: 'Too long', code: 'approval_too_long' }];
+        if (review !== 'phone') return [409, { error: 'Only on the computer', code: 'approval_computer_only' }];
         if (body.operation_sha256 !== operation_sha256) return changed;
         return pc.issue(body, { purpose: AGENT_PURPOSE, id, choice: 'allow_once', session: body.session, option_id: 'once', operation_json, operation_sha256 });
       }
@@ -101,39 +116,43 @@ async function startComputer() {
       return pc.issue(body, { purpose: current ? YU_PURPOSE : 'yuos-phone-approval-v1', choice: body.choice, ...shown });
     },
     async answer(method, path, body) {
-      if (path === '/api/auth/token') return [200, { access_token: 'made-up', expires_at: Math.floor(Date.now() / 1000) + 3600 }];
-      if (path === '/api/meta') return [200, { hostname: 'PC', model: 'm', provider: 'p', version: '1', features: pc.features }];
-      if (path === '/api/approvals/reviews') {
-        pc.listed++;
-        return [200, { reviews: pc.reviews, app_reviews: [], system_reviews: [] }];
+      const route = `${method} ${path}`;
+      if (route === 'POST /api/auth/token') return [200, { access_token: 'made-up', expires_at: Math.floor(Date.now() / 1000) + 3600 }];
+      if (method !== 'GET') pc.writes.push(route);
+      switch (route) {
+        case 'GET /api/meta':
+          pc.metaReads++;
+          return [200, { hostname: 'PC', model: 'm', provider: 'p', version: '1', features: pc.features }];
+        case 'GET /api/approvals/reviews':
+          return [200, { reviews: pc.reviews, app_reviews: [], system_reviews: [] }];
+        case ROUTES.decline:
+          pc.declined.push(body);
+          return [200, {}];
+        case ROUTES.deny:
+          pc.denied.push(body);
+          pc.reviews = [];
+          return [200, {}];
+        case 'GET /api/phone-approvals':
+          return [200, { phones: pc.phones, enrollment: pc.enrollment }];
+        case 'POST /api/phone-approvals':
+          pc.enrollment = { id: `ph-${crypto.randomBytes(16).toString('hex')}`, status: 'pending' };
+          return [200, { id: pc.enrollment.id, expires_at: Math.floor(Date.now() / 1000) + 300 }];
+        case ROUTES.challengeAgent:
+        case ROUTES.challenge:
+          pc.challenges.push(body);
+          await pc.hold.challenge;
+          return await pc.refuse.challenge?.() ?? pc.challenge(body, route === ROUTES.challengeAgent);
+        case ROUTES.sign: {
+          pc.submissions.push(body);
+          if (pc.refuse.sign) return pc.refuse.sign();
+          const used = pc.issued.find((s) => s.challenge === body.challenge);
+          if (!used) return [410, { error: 'Expired', code: 'approval_expired' }];
+          pc.asked.delete(used.waiting);
+          pc.reviews = pc.reviews.filter((r) => r.id !== used.waiting);
+          return [200, {}];
+        }
       }
-      if (path === `/api/external-agents/sessions/${SESSION.id}/decline`) return pc.declined.push(body), [200, {}];
-      if (/^\/api\/approvals\/[^/]+\/decision$/.test(path)) {
-        pc.denied.push(body);
-        pc.reviews = pc.reviews.filter((r) => !path.includes(r.id));
-        return [200, {}];
-      }
-      if (path === '/api/phone-approvals' && method === 'GET') return [200, { phones: pc.phones, enrollment: pc.enrollment }];
-      if (path === '/api/phone-approvals' && method === 'POST') {
-        pc.enrollment = { id: `ph-${crypto.randomBytes(16).toString('hex')}`, status: 'pending' };
-        return [200, { id: pc.enrollment.id, expires_at: Math.floor(Date.now() / 1000) + 300 }];
-      }
-      if (path.startsWith('/api/phone-approvals/ph-')) return [200, {}];
-      const agent = path.endsWith('/challenge-agent');
-      if (agent || path.endsWith('/challenge')) {
-        pc.challenges.push(body);
-        await pc.hold.challenge;
-        return pc.refuse.challenge ?? pc.challenge(body, agent);
-      }
-      if (path.endsWith('/sign')) {
-        pc.submissions.push(body);
-        if (pc.refuse.sign) return pc.refuse.sign;
-        const used = pc.issued.find((s) => s.challenge === body.challenge);
-        if (!used) return [410, { error: 'Expired', code: 'approval_expired' }];
-        pc.asked.delete(used.waiting);
-        pc.reviews = pc.reviews.filter((r) => r.id !== used.waiting);
-        return [200, {}];
-      }
+      if (/^DELETE \/api\/phone-approvals\/ph-[0-9a-f]{32}$/.test(route)) return [200, {}];
       return [404, { error: 'not found' }];
     },
   };
@@ -185,6 +204,7 @@ beforeEach(async () => {
   approver().reset();
   await allowPhone();
   toasts.length = 0;
+  pc.writes = [];
 });
 after(() => {
   app?.chat.closeAgentChat();
@@ -211,16 +231,71 @@ async function yu(change = {}) {
   pc.reviews = [{ ...structuredClone(REVIEW), ...change }];
   await approver().refresh();
 }
-/** Both kinds of request: how one comes to wait, and its card as the app has it now. */
+/**
+ * Both kinds of request: how one comes to wait, its card as the app has it now, and how it changes on
+ * the computer. The app hears of that by itself for an agent, and when it reads the list for Yu.
+ * `states` is what a request for a statement says about the operation, before and after the change.
+ */
 const KINDS = {
-  'an agent': { ask: () => agent(tool('call_7', 'git status'), asks()), card: () => permissions().find((p) => p.id === '9f2c') },
-  Yu: { ask: () => yu(), card: () => approver().reviews.find((r) => r.id === REVIEW.id) },
+  'an agent': {
+    ask: () => agent(tool('call_7', 'git status'), asks()),
+    card: () => permissions().find((p) => p.id === '9f2c'),
+    change: () => agent(asks(PUSH)),
+    target: 'git push',
+    states: (body) => body.operation_sha256, before: OPERATION_SHA256, after: sha256(PUSH),
+    routes: [ROUTES.challengeAgent, ROUTES.sign], deny: ROUTES.decline,
+  },
+  Yu: {
+    ask: () => yu(),
+    card: () => approver().reviews.find((r) => r.id === REVIEW.id),
+    change: async () => { pc.reviews = [{ ...structuredClone(REVIEW), revision: '18446744073709551614', target: 'Ann <ann@example.test>' }]; },
+    target: 'Ann <ann@example.test>',
+    states: (body) => body.revision, before: REVIEW.revision, after: '18446744073709551614',
+    routes: [ROUTES.challenge, ROUTES.sign], deny: ROUTES.deny,
+  },
 };
+/** Long enough for what the app does by itself after a decision. The tests do not read the list for it. */
+const idle = () => sleep(80);
+const offers = (card, choice) => card.choices.includes(choice);
 /** Taps "Allow" on a card, if the card has that button. */
 async function tap(card, choice = 'allow_once') {
   assert.ok(card, 'there is no card to tap');
-  if (card.choices.includes(choice)) await approver().allow(card, choice);
-  await approver().refresh();
+  if (offers(card, choice)) await approver().allow(card, choice);
+  await idle();
+}
+/** The card has neither button to allow; calling the store all the same signs nothing; it can be denied. */
+async function assertDenyOnly({ card, deny }) {
+  const count = () => [native.signatures.length, pc.submissions.length];
+  const before = count();
+  assert.ok(card(), 'there is no card');
+  for (const choice of ['allow_once', 'allow_session']) assert.ok(!offers(card(), choice), `the card offers ${choice}`);
+  const shown = card();
+  for (const choice of ['allow_once', 'allow_session']) await approver().allow(shown, choice);
+  await idle();
+  assert.deepEqual(count(), before, 'it was signed or allowed without a button');
+  assert.ok(card(), 'the card is gone although nothing was decided');
+  for (const choice of ['allow_once', 'allow_session']) assert.ok(!offers(card(), choice), `the card offers ${choice} again`);
+  pc.writes = [];
+  await approver().deny(card());
+  assert.deepEqual(pc.writes, [deny]);
+}
+/** The card shows what the request has become, and that can be allowed. */
+async function assertChangedCardWorks({ card, target, states, after: now }) {
+  assert.equal(card()?.target, target, 'the card does not show the new operation');
+  pc.refuse = {};
+  native.phone.sign = SIGNATURE;
+  const before = pc.submissions.length;
+  await tap(card());
+  assert.equal(states(pc.challenges.at(-1)), now);
+  assert.equal(pc.submissions.length, before + 1, 'the new operation cannot be allowed');
+  assert.equal(native.signatures.at(-1).data, pc.issued.at(-1).statement);
+  assert.deepEqual(pc.submissions.at(-1), { challenge: pc.issued.at(-1).challenge, signature: SIGNATURE });
+}
+/** One message, with words in it. Whether they are the right ones is read in code review. */
+function assertTold() {
+  assert.equal(toasts.length, 1, `expected one message: ${JSON.stringify(toasts)}`);
+  assert.equal(toasts[0].type, 'error');
+  assert.match(toasts[0].message, /\p{L}/u, 'the message is empty');
 }
 function assertAllowed(times = 1) {
   assert.equal(native.signatures.length, times, `the user was not asked to unlock: ${JSON.stringify(toasts)}`);
@@ -249,13 +324,13 @@ test('a request of an agent is shown until it is resolved', async () => {
   assert.deepEqual(permissions(), []);
 });
 
-for (const [who, { ask, card }] of Object.entries(KINDS)) {
+for (const [who, { ask, card, deny }] of Object.entries(KINDS)) {
   test(`a request of ${who} can be denied without unlocking`, async () => {
     await ask();
     await approver().deny(card());
     if (who === 'Yu') assert.deepEqual(pc.denied, [{ revision: REVIEW.revision, choice: 'deny' }]);
     else assert.deepEqual(pc.declined, [{ request_id: '9f2c' }]);
-    assert.deepEqual(pc.challenges, []);
+    assert.deepEqual(pc.writes, [deny]);
     assertNotAllowed();
     assert.deepEqual(toasts, []);
   });
@@ -293,7 +368,7 @@ for (const [what, fields, target] of [
 
 finding('F-3', 'a request that changes replaces its card in place, and is removed once', async () => {
   await agent(asks(), asks(operation([['input.command', 'ls']], 'call_8'), { request_id: 'a1' }));
-  await agent(asks(operation([['input.command', 'git push']]), { title: 'Push' }));
+  await agent(asks(PUSH));
   assert.deepEqual(permissions().map((p) => [p.id, p.label, p.target]), [['9f2c', 'Push', 'git push'], ['a1', 'Run command', 'ls']]);
   await agent({ type: 'permission_resolved', request_id: '9f2c' });
   assert.deepEqual(permissions().map((p) => p.id), ['a1']);
@@ -308,10 +383,8 @@ for (const [what, change] of [
 ]) {
   finding('F-3', `a request that can be allowed by ${what} can only be denied`, async () => {
     await agent(tool('call_7', 'git status'), asks(OPERATION, change));
-    await tap(permissions()[0]);
-    assert.deepEqual(pc.challenges, [], 'the phone asked for a statement');
+    await assertDenyOnly(KINDS['an agent']);
     assertNotAllowed();
-    await approver().deny(permissions()[0]);
     assert.deepEqual(pc.declined, [{ request_id: '9f2c' }]);
   });
 }
@@ -319,8 +392,9 @@ for (const [what, change] of [
 // ── Allowing ─────────────────────────────────────────────────────────────────
 
 /** One unlock, for the bytes the computer sent, and one submission of what came of it. */
-function assertSignedAsSent() {
+function assertSignedAsSent({ routes }) {
   assertAllowed();
+  assert.deepEqual(pc.writes, routes);
   const { reason: _, ...signed } = native.signatures[0];
   const { tag, method } = approver().phone;
   assert.deepEqual(signed, { tag, method, data: pc.issued[0].statement });
@@ -339,7 +413,7 @@ for (const [what, json] of [
     assert.deepEqual(pc.challenges, [{
       session: SESSION.id, request: '9f2c', phone: approver().phone.id, operation_sha256: sha256(json), statement_version: 2,
     }]);
-    assertSignedAsSent();
+    assertSignedAsSent(KINDS['an agent']);
   });
 }
 
@@ -353,7 +427,7 @@ for (const [what, choice, change] of [
     await yu(change);
     await tap(KINDS.Yu.card(), choice);
     assert.deepEqual(pc.challenges, [{ id: REVIEW.id, revision: '18446744073709551615', choice, phone: approver().phone.id, statement_version: 2 }]);
-    assertSignedAsSent();
+    assertSignedAsSent(KINDS.Yu);
     assert.deepEqual(approver().reviews, []);
   });
 }
@@ -403,7 +477,7 @@ for (const [who, { ask, card }] of Object.entries(KINDS)) {
       await tap(card());
       assert.equal(pc.issued.length, 1, 'the phone did not get as far as a statement');
       assertNotAllowed();
-      assert.equal(toasts.length, 1, 'the user is not told');
+      assertTold();
     });
   }
   for (const [what, encoded] of [['padding', (text) => text + '='.repeat(4 - (text.length % 4))], ['a line break', (text) => `${text}\n`]]) {
@@ -427,49 +501,76 @@ for (const [what, given, stated] of [['no task', null, ''], ['no task, and does 
   });
 }
 
-finding('F-3', 'the phone works out the digest itself: a wrong one is refused even if card and statement agree', async () => {
-  await agent(asks());
-  await tap(permissions()[0]);
-  assertAllowed();
-  await agent(asks(OPERATION, { request_id: 'a1', operation_sha256: sha256('something else') }));
-  await tap(permissions().find((p) => p.id === 'a1'));
-  assertAllowed(1);
-});
+for (const [what, change] of [
+  // Card and statement agree on it: the phone has to work out the digest itself.
+  ['digest', { operation_sha256: sha256('something else') }],
+  ['title', { title: 'Read a file' }],
+]) {
+  finding('F-3', `a request whose ${what} is not that of its operation is not signed`, async () => {
+    await agent(asks());
+    await tap(permissions()[0]);
+    assertAllowed();
+    await agent(asks(OPERATION, { request_id: 'a1', ...change }));
+    await approver().allow(permissions().find((p) => p.id === 'a1'), 'allow_once');
+    assertAllowed(1);
+  });
+}
 
-finding('F-3', 'a card from before the request changed does not allow the new operation', async () => {
-  await agent(asks());
-  const [old] = permissions();
-  await agent(asks(operation([['input.command', 'git push']])));
-  await tap(old);
-  assert.equal(pc.challenges[0].operation_sha256, OPERATION_SHA256);
-  assertNotAllowed();
-  assert.deepEqual(permissions().map((p) => p.target), ['git push']);
-});
+for (const [who, kind] of Object.entries(KINDS)) {
+  finding('F-3', `a card of ${who} from before the request changed does not allow the new operation`, async () => {
+    await kind.ask();
+    const old = kind.card();
+    await kind.change();
+    await approver().refresh();
+    await approver().allow(old, 'allow_once');
+    await idle();
+    // The phone may see that by itself. If it asks the computer, then for what the old card showed.
+    for (const body of pc.challenges) assert.equal(kind.states(body), kind.before);
+    assertNotAllowed();
+    await assertChangedCardWorks(kind);
+  });
+}
 
 // ── Which version the computer knows ─────────────────────────────────────────
 
-for (const [who, { ask, card }] of Object.entries(KINDS)) {
-  for (const [what, features] of [['no features', undefined], ...[1, 3, '2', true, null].map((v) => [`version ${JSON.stringify(v)}`, { enrollment_code: 2, approval_statement: v }])]) {
+for (const [who, kind] of Object.entries(KINDS)) {
+  for (const [what, features, missing] of [
+    ['no features', undefined, true],
+    ['features without this one', { enrollment_code: 2, file_digest: 1 }, true],
+    ...[1, 3, '2', true, null].map((v) => [`version ${JSON.stringify(v)}`, { enrollment_code: 2, approval_statement: v }]),
+  ]) {
     finding('F-3', `with ${what} on the computer a request of ${who} can only be denied`, async () => {
       pc.features = features;
       await pair(pc);
-      await ask();
-      await approver().allow(card(), 'allow_once');
+      const read = pc.metaReads;
+      await kind.ask();
+      const offered = offers(kind.card(), 'allow_once');
+      await approver().allow(kind.card(), 'allow_once');
+      await idle();
+      if (missing) assert.ok(pc.metaReads > read, 'the app did not look at the version again');
       assert.deepEqual(pc.challenges, [], 'the phone asked for a statement');
       assertNotAllowed();
-      assert.match(toasts.map((t) => t.message).join(), /update.*computer|computer.*update/i);
-      await approver().deny(card());
-      assert.equal(pc.declined.length + pc.denied.length, 1);
+      if (offered) assertTold();
+      await assertDenyOnly(kind);
+      // Only allowing is off.
+      assert.equal(auth().computer?.id, pc.address);
+      if (features?.enrollment_code !== 2) return;
+      await approver().turnOff();
+      await approver().enroll();
+      assert.ok(approver().enrollment, 'approvals cannot be set up any more');
     });
   }
 
   finding('F-3', `a computer that was updated since the app connected can be used at once for ${who}`, async () => {
     pc.features = { enrollment_code: 2 };
     await pair(pc);
+    const read = pc.metaReads;
     pc.features = { enrollment_code: 2, approval_statement: 2 };
-    await ask();
-    await approver().allow(card(), 'allow_once');
-    assertSignedAsSent();
+    await kind.ask();
+    await idle();
+    await tap(kind.card());
+    assert.ok(pc.metaReads > read, 'the app did not look at the version again');
+    assertSignedAsSent(kind);
   });
 }
 
@@ -535,62 +636,86 @@ for (const [who, { ask, card }] of Object.entries(KINDS)) {
 
 // ── What the computer refuses ────────────────────────────────────────────────
 
-/** After it the card is still there and can be tapped again, can only be denied, or is gone. */
+/** After it the card shows the new operation, can be tapped again, can only be denied, or is gone. */
 const REFUSALS = [
-  [409, 'approval_changed', 'stays', /changed|again/i],
-  [409, 'approval_computer_only', 'deny', /computer/i],
-  [409, 'approval_too_long', 'deny', /long|deny/i],
-  [410, 'approval_expired', 'stays', /expired/i],
-  [404, 'approval_not_pending', 'gone', /handled|decided|cancel|no longer|already|resolved/i],
-  [426, 'version_mismatch', 'stays', /update/i],
+  [409, 'approval_changed', 'shows the new operation'],
+  [409, 'approval_computer_only', 'can only be denied'],
+  [409, 'approval_too_long', 'can only be denied'],
+  [410, 'approval_expired', 'can be tapped again'],
+  [404, 'approval_not_pending', 'is gone'],
+  [426, 'version_mismatch', 'can be tapped again'],
   // Codes of a later version: the phone does not guess what they mean.
-  [409, 'made_up_code', 'stays', /^(?!.*(changed|update|expired))/i],
-  [404, 'made_up_code', 'stays', /^(?!.*(changed|update|expired))/i],
+  [409, 'made_up_code', 'can be tapped again'],
+  [404, 'made_up_code', 'can be tapped again'],
 ];
-for (const [who, { ask, card }] of Object.entries(KINDS)) {
+const GUESS = /made-up words|changed|update|expired|too long|handled|decide|cancel|no longer|already/i;
+for (const [who, kind] of Object.entries(KINDS)) {
+  const { ask, card, change } = kind;
   for (const stage of ['challenge', 'sign']) {
-    for (const [status, code, then, words] of REFUSALS) {
-      finding('F-3', `${status} ${code} for the ${stage === 'sign' ? 'signature' : 'statement'} of ${who}: the card ${then === 'deny' ? 'can only be denied' : then}`, async () => {
+    const of = `${stage === 'sign' ? 'signature' : 'statement'} of ${who}`;
+    for (const [status, code, then] of REFUSALS) {
+      finding('F-3', `${status} ${code} for the ${of}: the card ${then}`, async () => {
         await ask();
-        pc.refuse[stage] = [status, { error: 'made-up words', code }];
-        const listed = pc.listed;
-        if (then === 'gone') {
-          if (stage === 'challenge') pc.reviews = [];
-          else native.phone.sign = () => { pc.reviews = []; return SIGNATURE; };
-        }
+        pc.refuse[stage] = async () => {
+          if (code === 'approval_changed') await change();
+          if (code === 'approval_not_pending') pc.reviews = [];
+          return [status, { error: 'made-up words', code }];
+        };
         await approver().allow(card(), 'allow_once');
-        await approver().refresh();
+        await idle();
         assert.equal(pc.challenges[0].statement_version, 2);
         assert.equal(native.signatures.length, stage === 'sign' ? 1 : 0);
         assert.equal(pc.submissions.length, stage === 'sign' ? 1 : 0, 'it was sent again');
         assert.equal(approver().busy, null);
-        assert.ok(pc.listed > listed, 'the list was not read again');
-        assert.equal(toasts.length, 1, `expected one message: ${JSON.stringify(toasts)}`);
-        assert.equal(toasts[0].type, 'error');
-        assert.match(toasts[0].message, words);
+        assertTold();
+        if (code === 'made_up_code') assert.doesNotMatch(toasts[0].message, GUESS);
 
         // The next event of the agent must not bring back what was there before.
         if (who !== 'Yu') await agent({ type: 'message_chunk', text: 'Waiting' });
-        if (then === 'gone') return assert.equal(card(), undefined, 'the card is still there');
-        const tried = pc.challenges.length;
+        if (then === 'is gone') return assert.equal(card(), undefined, 'the card is still there');
+        if (then === 'shows the new operation') return assertChangedCardWorks(kind);
         pc.refuse = {};
+        if (then === 'can only be denied') return assertDenyOnly(kind);
+        const before = pc.submissions.length;
         await tap(card());
-        assert.equal(pc.challenges.length - tried, then === 'deny' ? 0 : 1);
-        if (then === 'deny') {
-          await approver().deny(card());
-          assert.equal(pc.declined.length + pc.denied.length, 1);
-        }
+        assert.equal(pc.submissions.length, before + 1, 'it cannot be allowed any more');
+      });
+    }
+
+    for (const [status, code] of REFUSALS.filter(([, , then]) => /denied|gone/.test(then))) {
+      finding('F-3', `a late ${code} for the ${of} does not count for what the request has become`, async () => {
+        await ask();
+        pc.refuse[stage] = async () => {
+          await change();
+          await approver().refresh();
+          return [status, { error: 'made-up words', code }];
+        };
+        await approver().allow(card(), 'allow_once');
+        await idle();
+        if (who !== 'Yu') await agent({ type: 'message_chunk', text: 'Waiting' });
+        await assertChangedCardWorks(kind);
+      });
+      if (code === 'approval_not_pending') continue;
+      finding('F-3', `after ${code} for the ${of} the request can be allowed once it changes`, async () => {
+        await ask();
+        pc.refuse[stage] = () => [status, { error: 'made-up words', code }];
+        await approver().allow(card(), 'allow_once');
+        await idle();
+        assert.ok(!offers(card(), 'allow_once'), 'the old operation can still be allowed');
+        await change();
+        await approver().refresh();
+        await assertChangedCardWorks(kind);
       });
     }
   }
 
   finding('F-3', `a signature for ${who} is not sent again when the connection breaks`, async () => {
-    pc.refuse.sign = [0];
+    pc.refuse.sign = () => [0];
     await ask();
     await tap(card());
     assertAllowed();
     assert.equal(pc.challenges.length, 1);
-    assert.equal(toasts.length, 1, 'the user is not told');
+    assertTold();
     assert.equal(approver().busy, null);
   });
 }
