@@ -82,5 +82,12 @@
     "typescript": "~5.9.2",
     "ws": "^8.23.1"
   },
+  "expo": {
+    "autolinking": {
+      "android": {
+        "buildFromSource": ["expo-file-system"]
+      }
+    }
+  },
   "private": true
 }

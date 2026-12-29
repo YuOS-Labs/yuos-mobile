@@ -93,3 +93,20 @@ test('Android limits remaining Long bytes before narrowing even at large offsets
   }
   assert.equal(allocation(patched, 8n * gib, 5n * gib, 512), 512);
 });
+
+test('Expo forces only the patched Android file system project to build from source', () => {
+  const cli = path.join(repo, 'node_modules/expo-modules-autolinking/bin/expo-modules-autolinking.js');
+  const result = spawnSync(process.execPath, [cli, 'resolve', '--platform', 'android', '--json'], {
+    cwd: repo, encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { configuration, modules } = JSON.parse(result.stdout);
+  const patterns = configuration?.buildFromSource;
+  assert.deepEqual(patterns, ['expo-file-system']);
+
+  // SettingsManager.configurePublication uses Kotlin Regex.matches on project.name.
+  const selected = modules.flatMap((mod) => (mod.projects ?? [])
+    .filter((project) => patterns.some((pattern) => new RegExp('^(?:' + pattern + ')$').test(project.name)))
+    .map((project) => [mod.packageName, project.name, path.resolve(project.sourceDir)]));
+  assert.deepEqual(selected, [['expo-file-system', 'expo-file-system', path.resolve(repo, moduleDir, 'android')]]);
+});
