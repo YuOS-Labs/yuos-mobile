@@ -173,9 +173,9 @@ export function requestsForCurrentComputer() {
   }
 
   return {
-    // Downloads also stop if the user left and returned between two checks.
-    checkComputer() {
-      checkComputer();
+    // Downloads and approvals also stop if the user left and returned between two checks.
+    checkComputer(accessUrl?: string) {
+      checkComputer(accessUrl);
       if (selection !== selectedAt) {
         throw new ComputerChangedError('The transfer stopped because you switched to another computer.');
       }
@@ -186,7 +186,9 @@ export function requestsForCurrentComputer() {
   };
 }
 
-export async function request<T>(path: string, init: RequestInit = {}, checkComputer?: CheckComputer): Promise<T> {
+export async function request<T>(
+  path: string, init: RequestInit = {}, checkComputer?: CheckComputer, retryUnauthorized = true,
+): Promise<T> {
   checkComputer?.();
   if (cloudComputerId) return cloudRequest<T>(cloudComputerId, path, init);
   const send = async (forceRefresh: boolean) => {
@@ -203,7 +205,7 @@ export async function request<T>(path: string, init: RequestInit = {}, checkComp
     });
   };
   let resp = await send(false);
-  if (resp.status === 401) resp = await send(true);
+  if (resp.status === 401 && retryUnauthorized) resp = await send(true);
   if (!resp.ok) throw await errorFromResponse(resp);
   const text = await resp.text();
   return (text ? JSON.parse(text) : undefined) as T;
@@ -247,7 +249,7 @@ function post<T>(path: string, body: unknown = {}): Promise<T> {
 // ── Computer ──────────────────────────────────────────────────────────────
 
 export interface ComputerMeta {
-  features?: { enrollment_code?: number; file_digest?: number };
+  features?: { enrollment_code?: number; file_digest?: number; approval_statement?: number };
   hostname: string;
   model: string;
   provider: string;
@@ -322,13 +324,29 @@ export interface AgentSession {
   archived: boolean;
 }
 
-/** What an agent asks before it goes on. */
+export interface AgentOperation {
+  tool_call_id: string;
+  title: string;
+  kind: string;
+  fields: Array<{ name: string; value: string }>;
+}
+
+/** What an agent asks before it goes on. Keep the original text alongside its display fields. */
 export interface AgentPermission {
+  /** One stream event, including while its version check finishes. */
+  readonly instance: symbol;
   session: string;
   id: string;
   label: string;
   target: string;
   choices: SignedChoice[];
+  options: Array<{ id: string; name: string; kind: string }>;
+  review: 'phone' | 'computer' | 'none';
+  review_reason: string[];
+  operation_json: string | null;
+  operation_sha256: string;
+  operation: AgentOperation | null;
+  unavailable?: string;
 }
 
 const AGENT_CHAT = 'agent:';
@@ -364,16 +382,14 @@ export function cancelAgent(session: string) {
   return post(`/api/external-agents/sessions/${encodeURIComponent(session)}/cancel`);
 }
 
-export function declineAgent({ session, id }: AgentPermission) {
-  return post(`/api/external-agents/sessions/${encodeURIComponent(session)}/decline`, { request_id: id });
+export function declineAgent({ session, id }: AgentPermission, check: CheckComputer) {
+  return approvalPost(`/api/external-agents/sessions/${encodeURIComponent(session)}/decline`, { request_id: id }, check);
 }
 
-export function challengeAgent({ session, id }: AgentPermission, phone: string) {
-  return post<{ challenge: string; statement: string }>('/api/phone-approvals/challenge-agent', {
-    session,
-    request: id,
-    phone,
-  });
+export function challengeAgent({ session, id, operation_sha256 }: AgentPermission, phone: string, check: CheckComputer) {
+  return approvalPost<ApprovalChallenge>('/api/phone-approvals/challenge-agent', {
+    session, request: id, phone, operation_sha256, statement_version: 2,
+  }, check);
 }
 
 // ── Workspaces ───────────────────────────────────────────────────────────
@@ -464,6 +480,8 @@ export interface ApprovalReview {
   id: string;
   /** A u64 as text. */
   revision: string;
+  task_id: string | null;
+  verb: string;
   label: string;
   description: string;
   target: string;
@@ -472,23 +490,46 @@ export interface ApprovalReview {
   choices: string[];
   details: Array<{ label: string; value: string }>;
   requires_administrator: boolean;
+  unavailable?: string;
 }
 
 export type SignedChoice = 'allow_once' | 'allow_session';
+export type ApprovalChallenge = { challenge: string; statement: string };
 
-export function listApprovals() {
-  return request<{
+// Each selection starts with its own meta response. Share a single follow-up read across cards.
+let approvalCheck: { selection: number; supported: Promise<boolean> } | undefined;
+export function setApprovalVersion(version?: number) {
+  approvalCheck = version === undefined ? undefined : { selection, supported: Promise.resolve(version === 2) };
+}
+
+export async function supportsApprovalStatements() {
+  if (approvalCheck?.selection !== selection) {
+    const supported = getMeta(requestsForCurrentComputer().request)
+      .then((meta) => meta?.features?.approval_statement === 2, () => false);
+    approvalCheck = { selection, supported };
+  }
+  const check = approvalCheck;
+  return await check.supported && check.selection === selection;
+}
+
+/** A new decision always starts with a new tap, including after a 401. */
+function approvalPost<T>(path: string, body: unknown, check: CheckComputer) {
+  return request<T>(path, { method: 'POST', body: JSON.stringify(body) }, check, false);
+}
+
+export function listApprovals(send = request) {
+  return send<{
     reviews: ApprovalReview[];
     app_reviews: Array<{ id: string; label: string }>;
     system_reviews: Array<{ id: string }>;
   }>('/api/approvals/reviews');
 }
 
-export function denyApproval(review: ApprovalReview) {
-  return post(`/api/approvals/${encodeURIComponent(review.id)}/decision`, {
+export function denyApproval(review: ApprovalReview, check: CheckComputer) {
+  return approvalPost(`/api/approvals/${encodeURIComponent(review.id)}/decision`, {
     revision: review.revision,
     choice: 'deny',
-  });
+  }, check);
 }
 
 export function getPhoneApprovals(send = request) {
@@ -508,17 +549,18 @@ export function removePhone(id: string, send = request) {
   return send(`/api/phone-approvals/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export function challengeApproval(review: ApprovalReview, choice: SignedChoice, phone: string) {
-  return post<{ challenge: string; statement: string }>('/api/phone-approvals/challenge', {
+export function challengeApproval(review: ApprovalReview, choice: SignedChoice, phone: string, check: CheckComputer) {
+  return approvalPost<ApprovalChallenge>('/api/phone-approvals/challenge', {
     id: review.id,
     revision: review.revision,
     choice,
     phone,
-  });
+    statement_version: 2,
+  }, check);
 }
 
-export function signApproval(challenge: string, signature: string) {
-  return post('/api/phone-approvals/sign', { challenge, signature });
+export function signApproval(challenge: string, signature: string, check: CheckComputer) {
+  return approvalPost('/api/phone-approvals/sign', { challenge, signature }, check);
 }
 
 // ── Notifications ────────────────────────────────────────────────────────

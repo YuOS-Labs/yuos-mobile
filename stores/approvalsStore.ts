@@ -4,8 +4,13 @@ import * as Haptics from 'expo-haptics';
 import { randomUUID } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha2.js';
 import approvalKey, { type UnlockMethod } from '../modules/approval-key';
+import {
+  approvalText, COMPUTER_ONLY, NOT_PENDING, reviewCard, sameCard, TOO_LONG, UPDATE_COMPUTER, verifyStatement, type Approval,
+} from '../lib/approvalStatement';
+import { followAgentChat } from '../services/agentChat';
 import * as api from '../services/api';
-import type { AgentPermission, ApprovalReview, SignedChoice } from '../services/api';
+import { replacePermission, useAgentStore } from './agentStore';
+import type { ApprovalReview, SignedChoice } from '../services/api';
 import { useAuthStore } from './authStore';
 import { useToastStore } from './toastStore';
 
@@ -19,13 +24,13 @@ interface ApprovalsState {
   phone: PhoneKey | null | undefined;
   enrollment: { key: PhoneKey; code: string; expiresAt: number; ended: boolean; send: typeof api.request } | null;
   /** Review being decided. */
-  busy: string | null;
+  busy: Approval | null;
 
   reset: () => void;
   refresh: () => Promise<void>;
   loadPhone: () => Promise<PhoneKey | null>;
-  deny: (review: ApprovalReview | AgentPermission) => Promise<void>;
-  allow: (review: ApprovalReview | AgentPermission, choice: SignedChoice) => Promise<void>;
+  deny: (review: Approval) => Promise<void>;
+  allow: (review: Approval, choice: SignedChoice) => Promise<void>;
   enroll: () => Promise<void>;
   pollEnrollment: () => Promise<void>;
   cancelEnrollment: () => Promise<void>;
@@ -56,23 +61,12 @@ function matchCode(id: string, point: Uint8Array, method: UnlockMethod, name: st
   return code.match(/.{4}/g)!.join('-');
 }
 
-function decodeStatement(text: string): Record<string, unknown> {
-  const bytes = Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
-  return JSON.parse(new TextDecoder().decode(bytes));
-}
-
-const computerId = () => useAuthStore.getState().computer?.id;
 function approvalOwner() {
   const computer = useAuthStore.getState().computer;
   return computer && `${computer.kind}:${computer.id}`;
 }
 const toast = (message: string, type: 'success' | 'error' = 'error') =>
   useToastStore.getState().show(message, type);
-
-function report(error: any) {
-  if (error?.status === 404) toast('Update Yu OS on your computer to approve from this phone.');
-  else toast(error?.message ?? 'Something went wrong');
-}
 
 export const useApprovalsStore = create<ApprovalsState>((set, get) => {
   let starting: string | null = null;
@@ -83,22 +77,150 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
     keyWrites = result.catch(() => {});
     return result;
   };
-  const discard = (key: PhoneKey) => writeKey(() => forgetKey(key)).catch(report);
+  const discard = (key: PhoneKey) => writeKey(() => forgetKey(key)).catch(() => toast('Could not remove the approval key.'));
 
-  /** Runs a decision, then shows what is still waiting. */
-  const decide = async (review: ApprovalReview | AgentPermission, run: () => Promise<boolean>) => {
-    set({ busy: review.id });
-    try {
-      if (await run()) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        set((s) => ({ reviews: s.reviews.filter((r) => r.id !== review.id) }));
+  let refreshId = 0;
+  let deciding: { card: Approval; canDeny: boolean } | null = null;
+  const unconfirmed = new Set<string>();
+  const shown = (card: Approval) => 'session' in card
+    ? useAgentStore.getState().session?.id === card.session && useAgentStore.getState().permissions.some((p) => sameCard(p, card))
+    : get().reviews.includes(card);
+
+  /** Remove this card, or leave it available for denial. Invalidate older polls as well. */
+  const finish = (card: Approval, unavailable?: string) => {
+    if ('session' in card) {
+      replacePermission(card, unavailable ? { ...card, instance: Symbol(), unavailable, choices: [] } : undefined);
+    } else {
+      refreshId++;
+      unconfirmed.delete(card.id);
+      set((s) => ({ reviews: unavailable
+        ? s.reviews.map((r) => r === card ? { ...r, unavailable, choices: [] } : r)
+        : s.reviews.filter((r) => r !== card) }));
+    }
+  };
+
+  const recheck = (card: Approval, lost: boolean) => {
+    if ('session' in card) {
+      const { session, permissions } = useAgentStore.getState();
+      // The stream and the submission may both have disconnected, in either order.
+      if (session && (shown(card) || (lost && !permissions.some((p) => p.id === card.id)))) {
+        void followAgentChat(session, card.id);
       }
+    } else {
+      if (lost) unconfirmed.add(card.id);
+      void get().refresh();
+    }
+  };
+
+  const decide = async (card: Approval, choice?: SignedChoice) => {
+    if (deciding && shown(deciding.card) && (choice || !deciding.canDeny || !sameCard(deciding.card, card))) return;
+    const owner = approvalOwner();
+    if (!owner || !shown(card)) return;
+    // A denial can span a version read. An allow must come from the exact published card.
+    if (choice && 'session' in card && !useAgentStore.getState().permissions.includes(card)) return;
+    if (choice && (!card.choices.includes(choice) || card.unavailable)) {
+      if (card.unavailable) toast(card.unavailable);
+      return;
+    }
+    const attempt = { card, canDeny: !!choice };
+    deciding = attempt;
+    const { activation } = useAuthStore.getState();
+    const session = useAgentStore.getState().session;
+    const active = () => deciding === attempt && activation === useAuthStore.getState().activation &&
+      owner === approvalOwner() && (!('session' in card) || useAgentStore.getState().session === session);
+    let submitting = false;
+    let checkSelection: (() => void) | undefined;
+    let expires: number | null = null;
+    let signingKey: string | undefined;
+    set({ busy: card });
+    try {
+      const route = api.requestsForCurrentComputer();
+      if (route.computer !== owner) return;
+      checkSelection = route.checkComputer;
+      // Check after each await, including a LAN token refresh just before sending.
+      const check = (url?: string) => {
+        route.checkComputer(url);
+        if (!active() || !shown(card) || (signingKey && signingKey !== get().phone?.tag)) {
+          throw new api.ComputerChangedError();
+        }
+        const now = Date.now() / 1000;
+        if (expires !== null && (now < expires - 60 || now >= expires)) {
+          throw Object.assign(new Error(), { errorCode: 'approval_expired' });
+        }
+      };
+      if (!choice) {
+        submitting = true;
+        await ('session' in card ? api.declineAgent(card, check) : api.denyApproval(card, check));
+      } else {
+        const supported = await api.supportsApprovalStatements();
+        check();
+        if (!supported) {
+          finish(card, UPDATE_COMPUTER);
+          return toast(UPDATE_COMPUTER);
+        }
+        const phone = await get().loadPhone();
+        check();
+        if (!phone) return await get().enroll();
+        if (!approvalKey || (choice === 'allow_session' && phone.method === 'passcode')) return;
+        signingKey = phone.tag;
+        const response = await ('session' in card
+          ? api.challengeAgent(card, phone.id, check)
+          : api.challengeApproval(card, choice, phone.id, check));
+        check();
+        expires = verifyStatement(response, card, choice, phone.id);
+        if (expires === null) return toast('Could not verify this request. Check it again.');
+        check();
+        let signature: string;
+        try {
+          signature = await approvalKey.sign(phone.tag, phone.method, response.statement, approvalText(card.label));
+        } catch (error: any) {
+          if (!active() || error?.code === 'CANCELLED') return;
+          if (error?.code !== 'KEY_INVALID') throw error;
+          if (get().phone?.tag === phone.tag) await get().turnOff();
+          if (active()) toast('Your phone’s unlock changed. Set up approvals again.');
+          return;
+        }
+        check();
+        attempt.canDeny = false;
+        submitting = true;
+        await api.signApproval(response.challenge, signature, check);
+      }
+      route.checkComputer();
+      if (!active() || !shown(card)) return;
+      finish(card);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (error: any) {
-      if (error?.status === 409) toast('This request changed. Check it again.');
-      else report(error);
+      if (!active() || error instanceof api.ComputerChangedError) return;
+      try { checkSelection?.(); } catch { return; }
+      if (error?.errorCode === 'approval_changed') {
+        recheck(card, false);
+        return toast('This request changed. Check it again.');
+      }
+      if (submitting && error?.status === undefined && !error?.errorCode) {
+        recheck(card, true);
+        return toast('Could not confirm the decision. Checking the request again.');
+      }
+      if (!shown(card)) return;
+      switch (error?.errorCode) {
+        case 'approval_not_pending':
+          finish(card);
+          return toast(NOT_PENDING);
+        case 'approval_computer_only':
+        case 'approval_too_long': {
+          const reason = error.errorCode === 'approval_too_long' ? TOO_LONG : COMPUTER_ONLY;
+          finish(card, reason);
+          return toast(reason);
+        }
+        case 'approval_expired': return toast('This approval expired. Tap Allow again.');
+        case 'version_mismatch': return toast('Update Yu on your phone to approve requests.');
+        default:
+          toast('Could not decide this request. Try again.');
+      }
     } finally {
-      set({ busy: null });
-      get().refresh();
+      if (deciding === attempt) {
+        deciding = null;
+        set({ busy: null });
+      }
     }
   };
 
@@ -110,21 +232,35 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
     busy: null,
 
     reset: () => {
+      refreshId++;
+      deciding = null;
+      unconfirmed.clear();
       void get().cancelEnrollment();
       set({ reviews: [], computerOnly: [], phone: undefined, busy: null });
     },
 
     refresh: async () => {
-      const computer = computerId();
-      if (!computer) return;
-      const pending = await api.listApprovals().catch(() => null);
-      if (!pending || computerId() !== computer) return;
+      const owner = approvalOwner();
+      if (!owner) return;
+      const id = ++refreshId;
+      const route = api.requestsForCurrentComputer();
+      if (route.computer !== owner) return;
+      const pending = await api.listApprovals(route.request).catch(() => null);
+      if (!Array.isArray(pending?.reviews) || id !== refreshId) return;
+      const requests = pending.reviews.filter((r) => typeof r?.id === 'string' && r.id && !r.requires_administrator && !('session' in r));
+      const supported = requests.length > 0 && await api.supportsApprovalStatements();
+      if (id !== refreshId || approvalOwner() !== owner) return;
+      const reviews = requests.map((r) => reviewCard(r, supported, get().reviews.find((old) => old.id === r.id)));
+      for (const waiting of unconfirmed) {
+        if (!requests.some((r) => r.id === waiting)) toast(NOT_PENDING);
+      }
+      unconfirmed.clear();
       set({
-        reviews: pending.reviews.filter((r) => !r.requires_administrator),
+        reviews,
         computerOnly: [
-          ...pending.reviews.filter((r) => r.requires_administrator).map((r) => r.label),
-          ...pending.app_reviews.map((r) => r.label),
-          ...pending.system_reviews.map(() => 'System change'),
+          ...pending.reviews.filter((r) => r?.requires_administrator && typeof r.label === 'string').map((r) => r.label),
+          ...(pending.app_reviews ?? []).filter((r) => typeof r?.label === 'string').map((r) => r.label),
+          ...(pending.system_reviews ?? []).map(() => 'System change'),
         ],
       });
       if (get().phone === undefined && get().reviews.length) await get().loadPhone().catch(() => {});
@@ -132,49 +268,20 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
 
     loadPhone: async () => {
       const owner = approvalOwner();
-      const [{ phones }, keys] = await Promise.all([api.getPhoneApprovals(), loadKeys()]);
+      const { activation } = useAuthStore.getState();
+      const route = api.requestsForCurrentComputer();
+      if (route.computer !== owner) return null;
+      const [{ phones }, keys] = await Promise.all([api.getPhoneApprovals(route.request), loadKeys()]);
       const phone = keys.find((k) =>
         (k.owner === undefined || k.owner === owner) && phones.some((p) => p.id === k.id)) ?? null;
-      if (approvalOwner() === owner) set({ phone });
+      if (approvalOwner() === owner && useAuthStore.getState().activation === activation) set({ phone });
       return phone;
     },
 
-    deny: (review) => decide(review, async () => {
-      await ('session' in review ? api.declineAgent(review) : api.denyApproval(review));
-      return true;
-    }),
-
-    allow: (review, choice) => decide(review, async () => {
-      const activation = useAuthStore.getState().activation;
-      const phone = await get().loadPhone();
-      if (activation !== useAuthStore.getState().activation || !approvalOwner()) return false;
-      if (!phone) {
-        await get().enroll();
-        return false;
-      }
-      const { challenge, statement } = await ('session' in review
-        ? api.challengeAgent(review, phone.id)
-        : api.challengeApproval(review, choice, phone.id));
-      const signed = decodeStatement(statement);
-      const { id, label } = review;
-      const shown = 'session' in review
-        ? { id, label, choice, session: review.session }
-        : { id, label, choice, revision: review.revision, target: review.target, risk: review.risk };
-      if (Object.entries(shown).some(([field, value]) => signed[field] !== value)) {
-        toast('This request changed. Check it again.');
-        return false;
-      }
-      try {
-        await api.signApproval(challenge, await approvalKey!.sign(phone.tag, phone.method, statement, review.label));
-        return true;
-      } catch (error: any) {
-        if (error?.code === 'CANCELLED') return false;
-        if (error?.code !== 'KEY_INVALID') throw error;
-        await get().turnOff();
-        toast('Your phone’s unlock changed. Set up approvals again.');
-        return false;
-      }
-    }),
+    deny: (review) => decide(review),
+    allow: async (review, choice) => {
+      if (choice === 'allow_once' || choice === 'allow_session') await decide(review, choice);
+    },
 
     enroll: async () => {
       const owner = approvalOwner();
@@ -259,11 +366,18 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
     turnOff: async () => {
       const phone = get().phone;
       if (!phone) return;
-      await api.removePhone(phone.id);
+      const route = api.requestsForCurrentComputer();
+      if (route.computer !== approvalOwner() || (phone.owner && phone.owner !== route.computer)) return;
+      await api.removePhone(phone.id, route.request);
       await writeKey(() => forgetKey(phone));
-      set({ phone: null });
+      if (get().phone?.tag === phone.tag) set({ phone: null });
     },
   };
+});
+
+// Invalidate outstanding polls and decisions immediately, even when reselecting the same address.
+useAuthStore.subscribe((now, before) => {
+  if (now.activation !== before.activation || (!now.computer && before.computer)) useApprovalsStore.getState().reset();
 });
 
 /** How this phone would approve, or null when it has no lock. */

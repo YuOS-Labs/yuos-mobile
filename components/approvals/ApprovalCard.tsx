@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, useWindowDimensions, View } from 'react-native';
 import ReAnimated from 'react-native-reanimated';
 import { useThemeColors } from '../../hooks/useThemeColors';
+import { approvalText, sameCard } from '../../lib/approvalStatement';
 import type { AgentPermission, ApprovalReview } from '../../services/api';
 import { unlockMethod, useApprovalsStore } from '../../stores/approvalsStore';
 import { Icon } from '../ui/Icon';
@@ -16,8 +17,13 @@ const PEEK = 7;
 
 /** One request the agent is waiting on, with up to two of the `more` behind it. */
 export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalReview | AgentPermission; more?: number }) {
-  const review = 'session' in request ? { risk: 'low', reason: '', description: '', details: [], ...request } : request;
+  const agent = 'session' in request;
+  const review = agent ? {
+    ...request, risk: 'low', reason: '', description: '',
+    details: request.operation?.fields.map(({ name, value }) => ({ label: name, value })) ?? [],
+  } : request;
   const colors = useThemeColors();
+  const { height } = useWindowDimensions();
   const [open, setOpen] = useState(false);
   const [choice, setChoice] = useState<string | null>(null);
   const busy = useApprovalsStore((s) => s.busy);
@@ -25,9 +31,16 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
   const { allow, deny } = useApprovalsStore.getState();
 
   const risky = review.risk === 'high' || review.risk === 'critical';
-  const working = busy === review.id;
+  const working = sameCard(busy, request);
   const behind = Math.min(more, 2);
-  const details = review.details.filter((detail) => detail.value !== review.reason);
+  const { details, unavailable } = review;
+  const count = details.length + (review.description ? 1 : 0);
+  const disclosure = count ? (open ? 'Hide details' : `Show ${count} hidden ${count === 1 ? 'row' : 'rows'}`) : '';
+  const title = approvalText(review.label) || '“”';
+  const kind = agent ? request.operation && `Kind · ${approvalText(request.operation.kind) || '“”'}`
+    : [request.verb, request.risk].filter((v) => typeof v === 'string').map(approvalText).join(' · ');
+  const target = approvalText(review.target) || (agent && request.operation ? '“”' : '');
+  const reason = approvalText(review.reason);
   const press = (next: string, run: () => Promise<void>) => {
     setChoice(next);
     run();
@@ -39,52 +52,67 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
         <Raised key={n} radius={RADIUS} style={{ position: 'absolute', top: -n * PEEK, left: n * 14, right: n * 14, height: 64 }} />
       ))}
       <Raised radius={RADIUS} style={{ padding: 18 }}>
-        <Pressable
-          onPress={() => setOpen((v) => !v)}
-          disabled={!review.description && !details.length}
-          accessibilityRole="button"
-          accessibilityLabel={`${review.label}. ${review.target}`}
-          accessibilityState={{ expanded: open }}
+        <ScrollView
+          key={agent ? request.operation_sha256 : request.revision}
+          style={{ maxHeight: height * 0.4, flexGrow: 0 }}
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
         >
-          <View className="flex-row items-center gap-2.5">
-            <Icon name={risky ? 'warning' : 'shield'} size={22} color={risky ? colors.status.warning : colors.primary[500]} />
-            <Text className="flex-1 text-[17px] font-semibold tracking-[-0.02em] text-ink-primary dark:text-dark-ink-primary">
-              {review.label}
-            </Text>
-            {risky && <Pill tone="warning">{review.risk === 'critical' ? 'Critical' : 'High risk'}</Pill>}
-            {(!!review.description || !!details.length) && (
-              <Turn on={open} turn={180}>
-                <Icon name="expand_more" size={22} color={colors.ink.muted} />
-              </Turn>
+          <Pressable
+            onPress={() => setOpen((v) => !v)}
+            disabled={!count}
+            accessibilityRole={count ? 'button' : 'text'}
+            accessibilityLabel={[title, kind, target, reason, disclosure].filter(Boolean).join('. ')}
+            accessibilityState={{ expanded: open }}
+          >
+            <View className="flex-row items-center gap-2.5">
+              <Icon name={risky ? 'warning' : 'shield'} size={22} color={risky ? colors.status.warning : colors.primary[500]} />
+              <Text className="flex-1 text-[17px] font-semibold tracking-[-0.02em] text-ink-primary dark:text-dark-ink-primary">
+                {title}
+              </Text>
+              {risky && <Pill tone="warning">{review.risk === 'critical' ? 'Critical' : 'High risk'}</Pill>}
+              {count > 0 && (
+                <Turn on={open} turn={180}>
+                  <Icon name="expand_more" size={22} color={colors.ink.muted} />
+                </Turn>
+              )}
+            </View>
+            {!!kind && <Text className="mt-1 text-row-sub text-ink-secondary dark:text-dark-ink-secondary">{kind}</Text>}
+            {!!target && (
+              <Text className="mt-2 text-[15px] leading-[21px] text-ink-primary dark:text-dark-ink-primary">
+                {target}
+              </Text>
             )}
-          </View>
-          {!!review.target && (
-            <Text className="mt-2 text-[15px] leading-[21px] text-ink-primary dark:text-dark-ink-primary" numberOfLines={open ? undefined : 3}>
-              {review.target}
-            </Text>
-          )}
-          {!!review.reason && (
-            <Text className="mt-1 text-[15px] leading-[21px] text-ink-tertiary dark:text-dark-ink-tertiary" numberOfLines={open ? undefined : 3}>
-              {review.reason}
-            </Text>
-          )}
-        </Pressable>
+            {!!reason && (
+              <Text className="mt-1 text-[15px] leading-[21px] text-ink-tertiary dark:text-dark-ink-tertiary">
+                {reason}
+              </Text>
+            )}
+            {!!disclosure && <Text className="mt-2 text-row-sub" style={{ color: colors.primary[500] }}>{disclosure}</Text>}
+          </Pressable>
 
-        <Collapse open={open}>
-          <View className="mt-3 gap-2 border-t border-glass-hairline pt-3 dark:border-dark-glass-hairline">
-            {!!review.description && (
-              <Text className="text-row-sub leading-[18px] text-ink-secondary dark:text-dark-ink-secondary">{review.description}</Text>
-            )}
-            {details.map((detail) => (
-              <View key={detail.label} className="flex-row gap-3">
-                <Text className="w-24 text-row-sub leading-[18px] text-ink-tertiary dark:text-dark-ink-tertiary">{detail.label}</Text>
-                <Text className="flex-1 text-row-sub leading-[18px] text-ink-secondary dark:text-dark-ink-secondary" selectable>
-                  {detail.value}
-                </Text>
-              </View>
-            ))}
-          </View>
-        </Collapse>
+          <Collapse open={open}>
+            <View
+              accessibilityElementsHidden={!open}
+              importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
+              className="mt-3 gap-2 border-t border-glass-hairline pt-3 dark:border-dark-glass-hairline"
+            >
+              {!!review.description && (
+                <Text className="text-row-sub leading-[18px] text-ink-secondary dark:text-dark-ink-secondary">{approvalText(review.description)}</Text>
+              )}
+              {details.map((detail, index) => (
+                <View key={index} className="flex-row gap-3">
+                  <Text className="w-24 text-row-sub leading-[18px] text-ink-tertiary dark:text-dark-ink-tertiary">{approvalText(detail.label) || '“”'}</Text>
+                  <Text className="flex-1 text-row-sub leading-[18px] text-ink-secondary dark:text-dark-ink-secondary" selectable>
+                    {approvalText(detail.value) || '“”'}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </Collapse>
+        </ScrollView>
+
+        {!!unavailable && <Text className="mt-3 text-row-sub text-ink-secondary dark:text-dark-ink-secondary">{unavailable}</Text>}
 
         <View className="mt-4 flex-row gap-2.5">
           <Button
@@ -96,7 +124,7 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
           >
             Deny
           </Button>
-          {method && review.choices.includes('allow_once') && (
+          {!unavailable && method && review.choices.includes('allow_once') && (
             <Button
               className="flex-1"
               disabled={working}
@@ -108,7 +136,7 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
           )}
         </View>
 
-        {!method ? (
+        {unavailable ? null : !method ? (
           <Text className="mt-3 text-center text-row-sub text-ink-tertiary dark:text-dark-ink-tertiary">
             Set a screen lock on this phone to allow requests here.
           </Text>
@@ -132,15 +160,18 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
 /** Requests that need the computer's own screen. */
 export function ComputerApprovals({ labels }: { labels: string[] }) {
   const colors = useThemeColors();
+  const { height } = useWindowDimensions();
   if (!labels.length) return null;
   return (
     <ReAnimated.View entering={arrive} exiting={depart} style={{ marginHorizontal: 16, marginBottom: 10 }}>
       <Raised radius={RADIUS} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 }}>
         <Icon name="computer" size={22} color={colors.ink.secondary} />
         <View className="flex-1">
-          <Text className="text-row text-ink-primary dark:text-dark-ink-primary" numberOfLines={2}>
-            {labels.join(', ')}
-          </Text>
+          <ScrollView style={{ maxHeight: height * 0.3, flexGrow: 0 }} nestedScrollEnabled>
+            <Text className="text-row text-ink-primary dark:text-dark-ink-primary">
+              {labels.map(approvalText).join(', ')}
+            </Text>
+          </ScrollView>
           <Text className="mt-0.5 text-row-sub text-ink-tertiary dark:text-dark-ink-tertiary">Decide on your computer</Text>
         </View>
       </Raised>

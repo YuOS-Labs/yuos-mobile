@@ -14,6 +14,7 @@ import {
   getPairingState,
   parsePairingAddress,
   resetAppViews,
+  setApprovalVersion,
   setCloudComputer,
   setPairing,
   type ComputerMeta,
@@ -94,6 +95,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
   /** Points every API client and per-computer store at `computer`. */
   const activate = (computer: Computer | null) => {
     setCloudComputer(computer?.kind === 'cloud' ? computer.id : null);
+    setApprovalVersion(computer?.features?.approval_statement);
     setComputerScope(computer?.kind === 'cloud' ? computer.id : null);
     resetAppViews();
     useChatStore.getState().resetForAuthChange();
@@ -117,7 +119,11 @@ export const useAuthStore = create<AuthState>((set, get) => {
     if (!current) return;
     try {
       const meta = await getMeta();
-      if (get().computer === current) set({ computer: withMeta(current, meta) });
+      if (get().computer === current) {
+        // A card may already have started the follow-up read while this request was in flight.
+        if (meta.features?.approval_statement !== undefined) setApprovalVersion(meta.features.approval_statement);
+        set({ computer: withMeta(current, meta) });
+      }
     } catch {
       // The computer may be offline; keep the selection.
     }
