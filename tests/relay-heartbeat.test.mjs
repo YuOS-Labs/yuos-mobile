@@ -9,6 +9,7 @@ import { repo, finding, b64, random } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
+import { stableId } from './support/relay-binding.mjs';
 
 const MINUTE = 60_000;
 const IDLE_MS = 5 * MINUTE;
@@ -20,6 +21,8 @@ const LONGEST_PAUSE_MS = IDLE_MS / 2;
 const SHORTEST_PAUSE_MS = 10_000;
 
 const pcKey = random(32);
+/** The computer's id in the app; 'dev-1' is only what the cloud calls it. */
+const PC = await stableId(pcKey);
 const device = { id: 'dev-1', name: 'My PC', online: true, pc_public_key: b64(publicKey(pcKey)) };
 const world = { relay: null };
 /** Each end of every relay connection, with the number of messages it sent and received. */
@@ -72,7 +75,7 @@ beforeEach(async () => {
   world.relay = answering();
   const account = await cloud.signIn('user@example.test', 'pw');
   await cloud.claimComputer(account, `yuos://bind?p=pair-1&k=${device.pc_public_key}&t=${b64(random(32))}`);
-  await cloud.connectComputer('dev-1');
+  await cloud.connectComputer(PC);
   await disconnect();
 });
 
@@ -127,7 +130,7 @@ async function connected(t) {
   world.relay = pc;
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
   t.after(disconnect);
-  const connecting = follow(cloud.connectComputer('dev-1'));
+  const connecting = follow(cloud.connectComputer(PC));
   assert.ok(await holds(() => connecting.state !== 'pending'), 'setup: the connection did not come up');
   assert.equal(connecting.state, 'resolved', `setup: ${connecting.value}`);
   assert.equal(pc.seen.handshakes, 1);
@@ -148,7 +151,7 @@ async function connected(t) {
 /** A request of the user's, which must be answered. */
 async function answered() {
   let body = '';
-  const request = follow(cloud.relayRequest('dev-1', { method: 'GET', path: '/api/sessions' }, (chunk) => { body += chunk; }));
+  const request = follow(cloud.relayRequest(PC, { method: 'GET', path: '/api/sessions' }, (chunk) => { body += chunk; }));
   assert.ok(await holds(() => request.state !== 'pending'), 'the request got no answer');
   assert.equal(request.state, 'resolved', `the request failed: ${request.value}`);
   assert.equal(request.value.status, 200);
@@ -219,7 +222,7 @@ test('a connection the app closed is not opened again in the background', async 
   const { pc, pass } = await connected(t);
   // Long enough for a heartbeat to be running.
   await pass(DEAD_LIMIT_MS);
-  cloud.closeRelay('dev-1');
+  cloud.closeRelay(PC);
   assert.ok(await holds(() => server.relayOpen('dev-1') === 0), 'the connection was not closed');
   const attempts = server.knocks.length;
   const requests = pc.seen.requests.length;

@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { finding, restart, b64, random } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
+import { pcIdOf } from './support/claim-fixture.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 
 /** The app's own group. iOS uses it when a write names no group. */
@@ -46,6 +47,20 @@ const startApp = () => restart()('services/cloud.ts');
 
 const SIGNED_IN = { token: ACCOUNT.token, accountId: ACCOUNT.account_id, email: ACCOUNT.email };
 
+/**
+ * What the app reads back for a scanned computer: the record under its own id, with the cloud's
+ * device id in the cloud channel, and the same facts in the flat fields.
+ */
+const scanned = (deviceId, bindSecret) => ({
+  id: pcIdOf(publicKeys[deviceId]), name: `PC ${deviceId}`, pc_public_key: publicKeys[deviceId], direct: null,
+  cloud: { device_id: deviceId, superseded: [], online: true, scanned: true, authorized: false, bindSecret },
+  pcPublicKey: publicKeys[deviceId], online: true, scanned: true, authorized: false, keyChanged: undefined, bindSecret,
+});
+/** The same after its first handshake: authorized, and the secret is gone from the record. */
+function authorized({ cloud: { bindSecret, ...cloud }, ...computer }) {
+  return { ...computer, cloud: { ...cloud, authorized: true }, authorized: true, bindSecret: undefined };
+}
+
 /** Signs in and scans both computers, without connecting to them, so their secrets are still kept. */
 async function setUp() {
   const cloud = await startApp();
@@ -55,7 +70,7 @@ async function setUp() {
   for (const id of IDS) {
     const bindSecret = b64(random(32));
     await cloud.claimComputer(account, `yuos://bind?p=pair-${id}&k=${publicKeys[id]}&t=${bindSecret}`);
-    computers.push({ id, name: `PC ${id}`, pcPublicKey: publicKeys[id], online: true, scanned: true, authorized: false, bindSecret });
+    computers.push(scanned(id, bindSecret));
   }
   const state = { cloud, account, phoneKey, computers };
   await assertReads(cloud, state);
@@ -64,13 +79,10 @@ async function setUp() {
 
 /** Completes the real handshake with one computer, which uses up its binding secret. */
 async function authorize(state, id) {
-  await state.cloud.connectComputer(id);
-  state.cloud.closeRelay(id);
-  state.computers = state.computers.map((c) => {
-    if (c.id !== id) return c;
-    const { bindSecret, ...rest } = c;
-    return { ...rest, authorized: true };
-  });
+  const pcId = pcIdOf(publicKeys[id]);
+  await state.cloud.connectComputer(pcId);
+  state.cloud.closeRelay(pcId);
+  state.computers = state.computers.map((c) => (c.id === pcId ? authorized(c) : c));
   await assertReads(state.cloud, state);
 }
 
@@ -96,12 +108,16 @@ function assertPrivate(what, values) {
   assert.deepEqual(outside.map(where), [], `${what} is stored outside the app's own group`);
 }
 
-/** The extension's list has these computers, each with its id, name and public key and nothing else. */
+/**
+ * The extension's list has these computers, each with its cloud device id (what a push names),
+ * name and public key and nothing else. With none, the app may not have written a list at all.
+ */
 function assertShared(computers) {
   const item = extensionItem('computers');
+  if (!item && computers.length === 0) return;
   assert.ok(item, 'the extension has no list of computers');
   const byId = (a, b) => a.id.localeCompare(b.id);
-  assert.deepEqual(JSON.parse(item.value).sort(byId), computers.map(({ id, name, pcPublicKey }) => ({ id, name, pc_public_key: pcPublicKey })).sort(byId),
+  assert.deepEqual(JSON.parse(item.value).sort(byId), computers.map(({ cloud, name, pcPublicKey }) => ({ id: cloud.device_id, name, pc_public_key: pcPublicKey })).sort(byId),
     'the extension must have the id, name and public key of each authorized computer and nothing else');
 }
 
@@ -165,7 +181,7 @@ finding('F-17', 'full computer records with their binding secrets are stored for
 finding('F-17', 'the extension has the phone key and the authorized computers and nothing else', async () => {
   const state = await setUp();
   const check = (shared) => beforeAndAfterRestart(state, () => {
-    assert.deepEqual(forExtension().map((item) => `${item.service} / ${item.key}`).sort(), ['yu.cloud / computers', 'yu.cloud / phone_key'],
+    assert.deepEqual(forExtension().map((item) => `${item.service} / ${item.key}`).sort(), shared.length ? ['yu.cloud / computers', 'yu.cloud / phone_key'] : ['yu.cloud / phone_key'],
       'the extension must have the phone key and the list of computers and nothing else');
     assert.equal(extensionItem('phone_key').value, state.phoneKey);
     assertShared(shared);

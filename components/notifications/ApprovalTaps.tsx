@@ -14,22 +14,43 @@ function sender(computers: CloudComputer[], deviceId: string) {
   return computers.find(({ cloud }) => cloud?.device_id === deviceId && cloud.authorized && !cloud.keyChanged);
 }
 
+/** The computer bound under this cloud device id, whether or not it may be used. */
+function boundId(computers: CloudComputer[], deviceId: string) {
+  return computers.find(({ cloud }) => cloud?.device_id === deviceId)?.id;
+}
+
+function alertNotAuthorized() {
+  Alert.alert('Computer', 'This phone is not authorized on this computer yet.');
+}
+
 /** Only this phone's current cloud claim can identify the destination. */
 async function selectTarget(deviceId: unknown, current: () => boolean): Promise<Target | undefined> {
   if (typeof deviceId !== 'string' || !deviceId.trim()) return;
   const { account, computers, selectComputer } = useAuthStore.getState();
   const match = sender(computers, deviceId);
-  if (!account || !match) return;
-  const saved = await getComputers().catch(() => []);
+  if (!account) return;
+  const bound = boundId(computers, deviceId);
+  const saved = await getComputers().catch(() => undefined);
   const auth = useAuthStore.getState();
-  if (!current() || auth.account !== account || useLockStore.getState().status !== 'unlocked'
-      || sender(saved, deviceId)?.id !== match.id || sender(auth.computers, deviceId)?.id !== match.id) return;
+  if (!saved || !current() || auth.account !== account || useLockStore.getState().status !== 'unlocked') return;
+  // A tap on a binding that has since been removed or replaced says nothing about its successor.
+  if (boundId(auth.computers, deviceId) !== bound || boundId(saved, deviceId) !== bound) return;
+  if (!sender(saved, deviceId)) {
+    // Say why, in the app's own words: nothing from the notification is shown.
+    const changed = saved.find(({ cloud }) => cloud?.device_id === deviceId && cloud.keyChanged);
+    if (changed) Alert.alert(changed.name, relayErrorMessage(new RelayError('computer_key_changed')));
+    // A claim that was usable at the tap and has since been removed or replaced ends the tap quietly.
+    else if (!match) alertNotAuthorized();
+    return;
+  }
+  if (!match || sender(saved, deviceId)?.id !== match.id || sender(auth.computers, deviceId)?.id !== match.id) return;
   if (auth.computer?.id !== match.id) {
     try {
       await selectComputer(match.id, deviceId);
     } catch (e) {
       if (current() && useLockStore.getState().status === 'unlocked' && useAuthStore.getState().account === account) {
-        Alert.alert(match.name, e instanceof RelayError ? relayErrorMessage(e) : 'Could not open this computer.');
+        if (e instanceof RelayError && e.code === 'phone_authorization_required') alertNotAuthorized();
+        else Alert.alert(match.name, e instanceof RelayError ? relayErrorMessage(e) : 'Could not open this computer.');
       }
       return;
     }

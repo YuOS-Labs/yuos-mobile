@@ -10,6 +10,7 @@ import { finding, repo, replace, b64, random, settled, until, gate, utf8, text }
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
+import { stableId, webBuild, directComputer } from './support/relay-binding.mjs';
 import { disk, CACHE, reset as resetDisk } from './stubs/expo-file-system.mjs';
 import { shared } from './stubs/react-native.mjs';
 
@@ -109,6 +110,10 @@ const TWIN_FILES = ['one of the twins', 'the other twin..'];
 const first = fileServer({ [PATH]: FIRST, [ALIKE]: ALIKE_FIRST, [TWINS[0]]: TWIN_FILES[0], [TWINS[1]]: TWIN_FILES[1] });
 const second = fileServer({ [PATH]: SECOND, [ALIKE]: ALIKE_SECOND, '/home/user/other.txt': 'a file of the second computer' });
 const keys = { 'dev-1': random(32), 'dev-2': random(32), 'dev-3': random(32) };
+// The app's ids for them; the 'dev-' names are only what the cloud calls them.
+const PC1 = await stableId(keys['dev-1']);
+const PC2 = await stableId(keys['dev-2']);
+const PC3 = await stableId(keys['dev-3']);
 const computers = {
   'dev-1': computer(keys['dev-1'], { respond: (request) => first.answer(request.method, request.path) }),
   'dev-2': computer(keys['dev-2'], { respond: (request) => second.answer(request.method, request.path) }),
@@ -131,7 +136,7 @@ const server = await startCloud({
   },
 });
 
-// The same two as computers on the local network, each at its own address.
+// The same two as the browser reaches them on the local network, each at its own address.
 async function onLan(files) {
   const listener = http.createServer(async (req, res) => {
     for await (const _ of req) { /* the body is not looked at */ }
@@ -147,10 +152,26 @@ const lanSecond = await onLan(second);
 
 const cloud = await repo('services/cloud.ts');
 const api = await repo('services/api.ts');
-const { useTransferStore, uploadFile } = await repo('services/transfers.ts');
+const transfers = await repo('services/transfers.ts');
+// A computer on the local network as the app reaches it: paired directly, with its own key.
+// It has the files of the second computer.
+const onNetwork = await directComputer(cloud, random(32), (request) => second.answer(request.method, request.path));
+// The browser build, which talks HTTP with a token to a computer at an address.
+const [webApi, webTransfers] = await webBuild('services/api.ts', 'services/transfers.ts');
+const native = { api, transfers, os: 'ios' };
+const web = { api: webApi, transfers: webTransfers, os: 'web' };
+/** The build the running test uses, and its modules. */
+let current, useTransferStore, uploadFile;
+function use(build) {
+  current = build;
+  ({ useTransferStore, uploadFile } = build.transfers);
+  globalThis.__yuTest.os = build.os;
+}
+use(native);
 after(() => {
   cloud.closeRelay();
   server.close();
+  onNetwork.close();
   for (const lan of [lanFirst, lanSecond]) { lan.listener.closeAllConnections(); lan.listener.close(); }
 });
 
@@ -165,17 +186,22 @@ beforeEach(async () => {
   resetDisk();
   shared.length = 0;
   toasts.length = 0;
-  useTransferStore.setState({ downloads: {} });
+  for (const build of [web, native]) {
+    use(build);
+    useTransferStore.setState({ downloads: {} });
+    build.api.setPairing(null);
+    build.api.setCloudComputer(null);
+  }
   // The user has scanned both computers and used both.
   world.devices = [device('dev-1'), device('dev-2')];
   world.offline = [];
   account = await cloud.signIn('user@example.test', 'pw');
   await cloud.claimComputer(account, qr('dev-1', 'pair-1'));
   await cloud.claimComputer(account, qr('dev-2', 'pair-2'));
-  await cloud.connectComputer('dev-1');
-  await cloud.connectComputer('dev-2');
-  api.setPairing(null);
-  api.setCloudComputer('dev-1');
+  await cloud.connectComputer(PC1);
+  await cloud.connectComputer(PC2);
+  await onNetwork.pair();
+  api.setCloudComputer(PC1);
   first.log.length = 0;
   second.log.length = 0;
 });
@@ -193,6 +219,8 @@ function localFile(target, content = 'notes taken on the phone, to be sent over'
   return uri;
 }
 const upload = (uri) => uploadFile(uri, 'notes.txt', () => {}, new AbortController().signal);
+/** The browser, connected to the first computer at its address. */
+const lanFirstOnly = () => { use(web); current.api.setPairing(lanFirst.pairing); };
 const isPiece = (method, url) => url.pathname === '/api/transfers/file' && url.searchParams.get('offset') !== '0';
 
 // A transfer that fails pauses before it tries again, up to 15 seconds at a time and about a
@@ -265,10 +293,10 @@ const needsScan = [
     world.devices = [device('dev-1', random(32)), device('dev-2')];
     await cloud.refreshComputers(account);
   }],
-  ['that was never scanned', 'This phone is not authorized on this computer yet.', async () => {
+  ['that was never scanned', 'This phone needs authorization. Pair it with the computer again.', async () => {
     world.devices = [...world.devices, device('dev-3')];
     await cloud.refreshComputers(account);
-    api.setCloudComputer('dev-3');
+    api.setCloudComputer(PC3);
   }],
 ];
 for (const [which, message, arrange] of needsScan) {
@@ -322,8 +350,8 @@ function assertStopped(other, what) {
 }
 
 const switches = [
-  ['another computer of the account', () => api.setCloudComputer('dev-2'), second],
-  ['the computer on the local network', () => { api.setPairing(lanSecond.pairing); api.setCloudComputer(null); }, second],
+  ['another computer of the account', () => api.setCloudComputer(PC2), second],
+  ['the computer on the local network', () => api.setCloudComputer(onNetwork.id), second],
 ];
 for (const [where, switchOver, other] of switches) {
   finding('F-105', `a download stops when the user switches to ${where}`, async () => {
@@ -419,12 +447,11 @@ for (const [where, switchOver, other] of switches) {
 }
 
 finding('F-105', 'a download from a computer on the local network stops when the user pairs with another', async () => {
-  api.setCloudComputer(null);
-  api.setPairing(lanFirst.pairing);
+  lanFirstOnly();
   const held = first.holdNext(isPiece);
   const running = download();
   await until(() => held.reached);
-  api.setPairing(lanSecond.pairing);
+  current.api.setPairing(lanSecond.pairing);
   held.release();
   assert.equal((await settled(running, 5000))[0], 'resolved', 'the download neither finished nor failed');
   assertStopped(second, 'the download');
@@ -435,13 +462,12 @@ finding('F-105', 'a download from a computer on the local network stops when the
 // A 401 makes the phone get a new token and send the request once more. That second
 // sending is a request like any other.
 finding('F-105', 'a request that is sent again with a new token does not go to the computer the user switched to', async () => {
-  api.setCloudComputer(null);
-  api.setPairing(lanFirst.pairing);
+  lanFirstOnly();
   const held = first.holdNext(isPiece);
   const running = download();
   await until(() => held.reached);
   first.state.expired = 1;
-  api.setPairing(lanSecond.pairing);
+  current.api.setPairing(lanSecond.pairing);
   held.release();
   assert.equal((await settled(running, 5000))[0], 'resolved', 'the download neither finished nor failed');
   assertStopped(second, 'the download');
@@ -451,8 +477,7 @@ finding('F-105', 'a request that is sent again with a new token does not go to t
 });
 
 finding('F-105', 'the first request of an upload, sent again with a new token, does not go to the computer the user switched to', async () => {
-  api.setCloudComputer(null);
-  api.setPairing(lanFirst.pairing);
+  lanFirstOnly();
   const uri = localFile(first);
   second.state.upload = { size: first.state.upload.size, offset: 0 };
   const held = first.holdNext((method, url) => method === 'POST' && url.pathname === '/api/transfers/uploads');
@@ -460,7 +485,7 @@ finding('F-105', 'the first request of an upload, sent again with a new token, d
   running.catch(() => {});
   await until(() => held.reached);
   first.state.expired = 1;
-  api.setPairing(lanSecond.pairing);
+  current.api.setPairing(lanSecond.pairing);
   held.release();
   const [outcome, error] = await settled(running, 5000);
   assert.equal(outcome, 'rejected', 'the upload was reported as done, or is still going');
@@ -469,8 +494,7 @@ finding('F-105', 'the first request of an upload, sent again with a new token, d
 });
 
 test('a token that ran out during a transfer is renewed and the transfer goes on', async () => {
-  api.setCloudComputer(null);
-  api.setPairing(lanFirst.pairing);
+  lanFirstOnly();
   const held = first.holdNext(isPiece);
   const running = download();
   await until(() => held.reached);
@@ -479,16 +503,15 @@ test('a token that ran out during a transfer is renewed and the transfer goes on
   await running;
   assert.equal(state().done, true, JSON.stringify(toasts));
   assert.deepEqual(downloaded(), [FIRST]);
-  assert.equal(api.getPairingState().token, 'a new token');
+  assert.equal(current.api.getPairingState().token, 'a new token');
 });
 
 finding('F-105', 'a download from a computer on the local network stops when the user disconnects', async () => {
-  api.setCloudComputer(null);
-  api.setPairing(lanFirst.pairing);
+  lanFirstOnly();
   const held = first.holdNext(isPiece);
   const running = download();
   await until(() => held.reached);
-  api.setPairing(null);
+  current.api.setPairing(null);
   // It ends at once: there is nothing to wait for.
   const [outcome] = await withoutWaiting(() => {
     held.release();
@@ -512,7 +535,7 @@ finding('F-105', 'a transfer that is started without a computer fails at once', 
 });
 
 test('after switching, transfers work with the computer the user switched to', async () => {
-  api.setCloudComputer('dev-2');
+  api.setCloudComputer(PC2);
   await download('/home/user/other.txt');
   assert.equal(state('/home/user/other.txt').done, true, JSON.stringify(toasts));
   assert.deepEqual(downloaded(), ['a file of the second computer']);
@@ -528,11 +551,10 @@ assert.equal(TWIN_FILES[0].length, TWIN_FILES[1].length);
 const offered = (entry = shared.at(-1)) => text(disk.get(entry.content.url));
 const startedOver = (log) => log.some((line) => line.includes('/api/transfers/file?') && /[?&]offset=0(&|$)/.test(line));
 const isThirdPiece = (method, url) => url.pathname === '/api/transfers/file' && url.searchParams.get('offset') === '20';
-const lanFirstOnly = () => { api.setCloudComputer(null); api.setPairing(lanFirst.pairing); };
 const others = [
-  ['another computer of the account', () => api.setCloudComputer('dev-1'), () => api.setCloudComputer('dev-2')],
-  ['a computer on the local network', () => api.setCloudComputer('dev-1'), () => { api.setPairing(lanSecond.pairing); api.setCloudComputer(null); }],
-  ['another computer on the local network', lanFirstOnly, () => api.setPairing(lanSecond.pairing)],
+  ['another computer of the account', () => api.setCloudComputer(PC1), () => api.setCloudComputer(PC2)],
+  ['a computer on the local network', () => api.setCloudComputer(PC1), () => api.setCloudComputer(onNetwork.id)],
+  ['another computer on the local network', lanFirstOnly, () => current.api.setPairing(lanSecond.pairing)],
 ];
 for (const [where, useFirst, useSecond] of others) {
   finding('F-113', `a file that was fetched from one computer is not handed out as the file of ${where}`, async () => {
@@ -671,7 +693,7 @@ finding('F-114', 'a download from a computer on the local network is not finishe
   const held = first.holdNext(isLastPiece);
   const running = download();
   await until(() => held.reached);
-  api.setPairing(lanSecond.pairing);
+  current.api.setPairing(lanSecond.pairing);
   held.release();
   assert.equal((await settled(running, 5000))[0], 'resolved', 'the download neither finished nor failed');
   assert.deepEqual(shared, [], 'the file was offered for sharing');
@@ -687,11 +709,11 @@ finding('F-114', 'a download from a computer on the local network is not finishe
 const folders = () => [...new Set([...disk.keys()].filter((uri) => uri.startsWith(`${CACHE}transfers/`)).map((uri) => uri.slice(`${CACHE}transfers/`.length).split('/')[0]).filter(Boolean))];
 
 finding('F-113', 'a transfer names its computer: an account\'s computer by its id, one on the local network by its address', async () => {
-  assert.equal(api.requestsForCurrentComputer().computer, 'cloud:dev-1');
-  api.setCloudComputer('dev-2');
-  assert.equal(api.requestsForCurrentComputer().computer, 'cloud:dev-2');
+  assert.equal(api.requestsForCurrentComputer().computer, PC1);
+  api.setCloudComputer(PC2);
+  assert.equal(api.requestsForCurrentComputer().computer, PC2);
   lanFirstOnly();
-  assert.equal(api.requestsForCurrentComputer().computer, `lan:${lanFirst.pairing.baseUrl}`);
+  assert.equal(current.api.requestsForCurrentComputer().computer, `lan:${lanFirst.pairing.baseUrl}`);
 });
 
 finding('F-121', 'what is shown for a download says which computer it is from, from the first moment to the last', async () => {
@@ -701,11 +723,11 @@ finding('F-121', 'what is shown for a download says which computer it is from, f
   stop();
   assert.equal(state().done, true, JSON.stringify(toasts));
   assert.ok(seen.length >= 3, 'the download was expected to be shown at several moments');
-  assert.deepEqual(seen.filter((shown) => shown?.computer !== 'cloud:dev-1'), []);
+  assert.deepEqual(seen.filter((shown) => shown?.computer !== PC1), []);
   // One that fails says it too...
   await download('/home/user/none.txt');
   assert.equal(state('/home/user/none.txt').error, true);
-  assert.equal(state('/home/user/none.txt').computer, 'cloud:dev-1');
+  assert.equal(state('/home/user/none.txt').computer, PC1);
   // ...and so does one from a computer on the local network.
   lanFirstOnly();
   await download(ALIKE);
@@ -717,11 +739,11 @@ finding('F-121', 'a download that stopped because the user left is shown as a fa
   const held = first.holdNext(isThirdPiece);
   const running = download(ALIKE);
   await until(() => held.reached);
-  api.setCloudComputer('dev-2');
+  api.setCloudComputer(PC2);
   held.release();
   assert.equal((await settled(running, 5000))[0], 'resolved', 'the download neither finished nor failed');
   assert.equal(state(ALIKE).error, true);
-  assert.equal(state(ALIKE).computer, 'cloud:dev-1', 'the failure would show on the card of the computer the user switched to');
+  assert.equal(state(ALIKE).computer, PC1, 'the failure would show on the card of the computer the user switched to');
 });
 
 finding('F-113', 'the folder a download is kept in is named by a hash in full', async () => {
@@ -761,18 +783,18 @@ finding('F-113', 'of three downloads of one path, from one computer, then anothe
 
 finding('F-121', 'the file card identifies the computer after switching back', async () => {
   const shown = await switchBackDuringDownload();
-  assert.equal(shown.computer, 'cloud:dev-1');
+  assert.equal(shown.computer, PC1);
 });
 
 async function switchBackDuringDownload() {
   const heldFirst = first.holdNext(isThirdPiece);
   const one = download(ALIKE);
   await until(() => heldFirst.reached);
-  api.setCloudComputer('dev-2');
+  api.setCloudComputer(PC2);
   const heldSecond = second.holdNext(isThirdPiece);
   const two = download(ALIKE);
   await until(() => heldSecond.reached);
-  api.setCloudComputer('dev-1');
+  api.setCloudComputer(PC1);
   // The first computer's half is here; the third download finishes it.
   await download(ALIKE);
   assert.equal(state(ALIKE).done, true, `asking the first computer again did nothing: ${JSON.stringify(toasts)}`);
@@ -795,11 +817,11 @@ finding('F-113', 'a download that was replaced while it was asking about the fil
   const held = first.holdNext((method, url) => url.pathname === '/api/transfers/file/stat');
   const old = download(ALIKE);
   await until(() => held.reached);
-  api.setCloudComputer('dev-2');
+  api.setCloudComputer(PC2);
   await download(ALIKE);
   assert.equal(state(ALIKE).done, true, `asking the second computer for the file did nothing: ${JSON.stringify(toasts)}`);
   // The user is back on the first computer when it answers, so the answer itself is in order.
-  api.setCloudComputer('dev-1');
+  api.setCloudComputer(PC1);
   const shown = state(ALIKE);
   const sent = first.transfers().length;
   held.release();
@@ -829,7 +851,7 @@ test('a request that is not part of a transfer is answered as before when the us
   const held = first.holdNext((method, url) => url.pathname === '/api/meta');
   const asked = api.request('/api/meta');
   await until(() => held.reached);
-  api.setCloudComputer('dev-2');
+  api.setCloudComputer(PC2);
   held.release();
   assert.deepEqual(await settled(asked, 5000), ['resolved', { features: { file_digest: 1 } }]);
 });

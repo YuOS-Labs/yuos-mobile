@@ -7,10 +7,13 @@ import { repo, finding, b64, random, text, utf8 } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey, ikResponder, cipher } from './support/noise-ref.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
+import { stableId } from './support/relay-binding.mjs';
 
 const REQUEST_LIMIT_MS = 60_000;
 
 const pcKey = random(32);
+/** The computer's id in the app; 'dev-1' is only what the cloud calls it. */
+const PC = await stableId(pcKey);
 const device = { id: 'dev-1', name: 'My PC', online: true, pc_public_key: b64(publicKey(pcKey)) };
 const world = { relay: null };
 /** Both ends of every relay connection, to see that they are really gone. */
@@ -39,7 +42,7 @@ beforeEach(async () => {
   world.relay = answering();
   const account = await cloud.signIn('user@example.test', 'pw');
   await cloud.claimComputer(account, `yuos://bind?p=pair-1&k=${device.pc_public_key}&t=${b64(random(32))}`);
-  await cloud.connectComputer('dev-1');
+  await cloud.connectComputer(PC);
   await disconnect();
 });
 
@@ -83,7 +86,7 @@ async function connected(t, relay) {
   world.relay = relay;
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
   t.after(disconnect);
-  const connecting = follow(cloud.connectComputer('dev-1'));
+  const connecting = follow(cloud.connectComputer(PC));
   assert.ok(await holds(() => connecting.state !== 'pending'), 'setup: the connection did not come up');
   assert.equal(connecting.state, 'resolved', `setup: ${connecting.value}`);
   assert.equal(relay.seen.handshakes, 1);
@@ -96,7 +99,7 @@ async function connected(t, relay) {
   };
 }
 
-const get = (path, onChunk = () => {}, signal) => cloud.relayRequest('dev-1', { method: 'GET', path }, onChunk, signal);
+const get = (path, onChunk = () => {}, signal) => cloud.relayRequest(PC, { method: 'GET', path }, onChunk, signal);
 
 async function answered(path = '/api/meta') {
   let body = '';
@@ -109,7 +112,7 @@ async function answered(path = '/api/meta') {
 
 const kinds = {
   'a request': () => get('/silent'),
-  'a file transfer request': () => cloud.relayRequestBytes('dev-1', { method: 'GET', path: '/silent' }),
+  'a file transfer request': () => cloud.relayRequestBytes(PC, { method: 'GET', path: '/silent' }),
 };
 for (const [name, send] of Object.entries(kinds)) {
   finding('F-12', `${name} that is never answered ends with a timeout error within 60 s, and the next one reconnects`, async (t) => {
