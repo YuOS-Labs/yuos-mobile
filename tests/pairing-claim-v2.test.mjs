@@ -8,7 +8,8 @@
 // for confirmation), `claimComputer` when the user confirms, and `addComputer` of the store, whose
 // error message the page shows. They look at the requests that arrive at a server on this machine.
 // All accounts, keys and names are made up. The words of a hint are read in code review; the tests
-// check which failures share a hint, and what must not be in one.
+// check which failures share a hint, and what must not be in one. That each hint means what the
+// protocol says for its code (the two 403 not swapped, for example) is part of that review.
 //
 // Not shown here: the confirmation page itself (that Cancel does not call `addComputer`), and
 // everything the cloud decides (order of its checks, expiry, two accounts at once, logs).
@@ -242,6 +243,24 @@ for (const name of ['p', 'k', 't']) {
     pending(`a code ${what} is refused by the scan and by the claim`, () => assertRefused(raw));
   }
 }
+for (const [what, pairingId] of [
+  ['a slash', '../devices/dev-9'],
+  ['a question mark', 'pair-1?x=1'],
+  ['a number sign', 'pair-1#x'],
+  ['a percent sign', 'pair-1%2Fx'],
+  ['a space in front', ' pair-1'],
+  ['a line break at the end', 'pair-1\n'],
+  ['a NUL', 'pair-1\0'],
+  ['a dot', 'pair.1'],
+  ['a plus sign', 'pair+1'],
+  ['an equals sign', 'pair-1='],
+  ['a letter outside ASCII', 'pairé1'],
+  ['a full-width digit', 'pair１'],
+  ['129 characters', 'a'.repeat(129)],
+  ['4000 characters', 'a'.repeat(4000)],
+]) {
+  finding('F-15', `a code whose pairing id has ${what} is refused by the scan and by the claim`, () => assertRefused(code({ p: encodeURIComponent(pairingId) })));
+}
 for (const [what, raw] of [
   ['of another app', code().replace('yuos:', 'other:')],
   ['that is a yuos://pair link', code().replace('bind', 'pair')],
@@ -367,14 +386,30 @@ const REFUSALS = [
 /** What the server writes in `error`; the hint follows from `code`, so none of it is shown. */
 const SERVER_TEXT = 'Made-up server text about other@example.test.';
 const refusal = (status, errorCode, error = SERVER_TEXT) => ({ status, json: { error, code: errorCode } });
-/** Claims a computer, is refused, and returns the error the page would show. */
+/** Answers whose code the phone does not know, or that have none. */
+const UNKNOWN = [
+  ['403 with an unknown code', refusal(403, 'made_up_code')],
+  ['409 with an unknown code', refusal(409, 'made_up_code')],
+  ['500 with an unknown code', refusal(500, 'made_up_code')],
+  ['403 with a known code in capitals', refusal(403, 'INVALID_PROOF')],
+  ['403 with the name of an object property', refusal(403, 'constructor')],
+  ['403 with a number as its code', refusal(403, 403)],
+  ['403 with an object as its code', refusal(403, { code: 'invalid_proof' })],
+  ['403 with null as its code', refusal(403, null)],
+  ['403 without a code', { status: 403, json: { error: SERVER_TEXT } }],
+];
+/** Every refusal: a name and the answer. */
+const ALL_REFUSALS = [...REFUSALS.map(([status, errorCode]) => [`${status} ${errorCode}`, refusal(status, errorCode)]), ...UNKNOWN];
+/** Claims a computer, is refused without a change to the stored list, and returns the error the page would show. */
 async function refusedWith(answer) {
   const account = await signIn();
+  const before = structuredClone(await cloud.getComputers());
   world.claim = () => answer;
   const error = await cloud.claimComputer(account, code()).then(() => assert.fail('the claim succeeded'), (e) => e);
   onlyRequest();
   assert.ok(error instanceof cloud.CloudError, `got ${error?.constructor?.name}: ${error?.message}`);
   assert.equal(error.status, answer.status);
+  assert.deepEqual(await cloud.getComputers(), before, 'the refused claim changed the stored computers');
   return error;
 }
 /** A hint made by the phone: some words, and not what the server or the protocol calls it. */
@@ -384,18 +419,23 @@ function assertOwnHint(error, errorCode) {
   assert.ok(!errorCode || !error.message.includes(errorCode), 'the hint shows the code of the protocol');
 }
 
-for (const [status, errorCode] of REFUSALS) {
-  finding('F-15', `${status} ${errorCode} is asked once, saves nothing and does not use up the scanned code`, async () => {
+for (const [what, answer] of ALL_REFUSALS) {
+  finding('F-15', `${what} is asked once, changes no stored computer and does not use up the scanned code`, async () => {
     const account = await signIn();
     world.claim = () => ({ json: device({ id: 'dev-2', name: 'Known PC' }) });
     await cloud.claimComputer(account, code({ p: 'pair-2' }));
-    const before = await cloud.getComputers();
-    await refusedWith(refusal(status, errorCode));
+    const before = structuredClone(await cloud.getComputers());
+    assert.deepEqual(before.map((c) => [c.id, c.name]), [['dev-2', 'Known PC']]);
+    await refusedWith(answer);
     assert.deepEqual(await cloud.getComputers(), before);
     world.claim = () => ({ json: device() });
     await cloud.claimComputer(account, code());
-    assert.deepEqual((await cloud.getComputers()).map((c) => c.id).sort(), ['dev-1', 'dev-2']);
+    const after = await cloud.getComputers();
+    assert.deepEqual(after.map((c) => c.id).sort(), ['dev-1', 'dev-2']);
+    assert.deepEqual(after.find((c) => c.id === 'dev-2'), before[0]);
   });
+}
+for (const [status, errorCode] of REFUSALS) {
   pending(`${status} ${errorCode} is told apart by its code, with a hint of the phone's own`, async () => {
     const error = await refusedWith(refusal(status, errorCode));
     assert.equal(error.code, errorCode);
@@ -421,13 +461,74 @@ pending('the two 403 answers are different errors with different hints', async (
   assert.notEqual(proof.message, account.message);
 });
 
-// "Check the account you are signed in to" is fine; whose computer it is, is not the phone's to say.
-const GUESS = /\b(another|other|someone|somebody)\b|\b(belongs?|owned|owner|bound|linked|registered)\b|其他|其它|别人|他人|别的账号|已绑定/i;
+/**
+ * Does a hint say whose computer it is, or that it is bound already? Looked at sentence by
+ * sentence: a word like "another" alone is fine ("generate another QR code"), and so is saying
+ * that this account cannot add the computer. It knows common English and Chinese wordings,
+ * listed in the test below; anything else is for the review.
+ */
+const TIED = '(?:bound|linked|registered|associated|tied|paired|belongs?|owned)';
+const TAKEN = `(?:${TIED}|owns|claimed|added|used|taken|in use|already|has (?:this|the|it))`;
+const NOT = "(?:cannot|can't|can not|could not|couldn't|unable to|not|isn't|wasn't|never)(?: (?:be|been|being|yet|currently))*";
+const OTHERS_EN = "(?:(?:another|other|different) (?:\\w+ )?(?:account|user|person|people|owner)|(?:account|user|person) other than|some(?:one|body))";
+const OTHERS_ZH = '(?:(?:其他|其它|另一|另外|别的|不同)的?个?[^，]{0,3}(?:账号|帐号|账户|用户|人)|别人|他人)';
+const GUESSES = [
+  `\\b${OTHERS_EN}.*\\b${TAKEN}\\b`,
+  `\\b${TAKEN}\\b.*\\b${OTHERS_EN}`,
+  "\\b(?:another|other|different) (?:account|user|person)'s (?:computer|pc|device)\\b",
+  "\\bsome(?:one|body)(?: else)?'s (?:computer|pc|device)\\b",
+  `\\b${TIED} (?:to|with|by|under) (?:\\w+ ){0,3}account`,
+  `\\b(?:computer|pc|device|it)(?: is| was| has been|'s)(?: already)? ${TIED}\\b`,
+  '\\bowns (?:this|the) (?:computer|pc|device)\\b',
+  `${OTHERS_ZH}.*(?:属于|绑定|关联|认领|拥有|占用|已|被)`,
+  `(?:属于|绑定|关联|认领|占用|归|被).*${OTHERS_ZH}`,
+  `${OTHERS_ZH}的(?:电脑|设备)`,
+  '(?:电脑|设备)[^，]{0,2}(?:已|被)[^，]{0,3}(?:绑定|关联|认领)',
+].map((source) => new RegExp(source, 'i'));
+const guessesOwner = (hint) => hint.replaceAll('’', "'").split(/[.!?;\n。！？；]+/)
+  .map((sentence) => sentence.replace(/\s+/g, ' ')
+    .replace(new RegExp(`\\b${NOT} ${TAKEN}\\b`, 'gi'), '')
+    .replace(/(?:无法|不能|未能|没有)(?:被)?(?:绑定|关联|认领)/g, ''))
+  .some((sentence) => GUESSES.some((guess) => guess.test(sentence)));
+
+test('the check for guesses about the owner tells them from ordinary hints', () => {
+  for (const hint of [
+    'This account cannot add this computer. Check the account you are signed in to, or generate another QR code on the computer.',
+    'This computer can’t be linked to your account. Scan another code.',
+    'You are signed in as a different user than expected? Check your account.',
+    'Sign in with another account, or make a different code.',
+    'This code has already been used. Generate another QR code on your computer.',
+    'Could not add the computer. Ask someone at the computer for a new code.',
+    'The computer could not be added.',
+    '当前账号无法添加这台电脑，请确认登录的账号，或在电脑上重新生成二维码',
+    '当前账号无法绑定这台电脑。请生成另一个二维码。',
+    '已被使用，请在电脑上重新生成',
+    '认领失败',
+  ]) assert.equal(guessesOwner(hint), false, `an ordinary hint is refused: ${hint}`);
+  for (const hint of [
+    'This computer is associated with a different account.',
+    'This computer belongs to another account.',
+    'This computer cannot be added because it is linked to another Yu account.',
+    'Another user has already added this computer.',
+    'Someone else claimed this computer.',
+    'This code was used by an account other than yours.',
+    'This is another user’s computer.',
+    'The computer is already bound.',
+    'It is registered to an account that is not yours.',
+    'Sign in to the account that owns this computer.',
+    '这台电脑属于其他账号',
+    '这台电脑已绑定，请重新生成',
+    '已被别人使用',
+    '另一个账号已经添加了这台电脑',
+    '这是他人的电脑',
+  ]) assert.equal(guessesOwner(hint), true, `a guess about the owner is missed: ${hint}`);
+});
+
 for (const [status, errorCode] of [[403, 'account_not_allowed'], [409, 'pairing_claimed']]) {
   pending(`the hint for ${errorCode} says nothing about other accounts`, async () => {
     const error = await refusedWith(refusal(status, errorCode, 'This computer belongs to another account, other@example.test.'));
     assertOwnHint(error, errorCode);
-    assert.doesNotMatch(error.message, GUESS);
+    assert.equal(guessesOwner(error.message), false, `the hint guesses whose computer it is: ${error.message}`);
   });
 }
 
@@ -435,19 +536,11 @@ pending('a code the phone does not know gets one general hint, whatever the stat
   const known = new Map();
   for (const [status, errorCode] of REFUSALS) known.set((await refusedWith(refusal(status, errorCode))).message, errorCode);
   const general = new Set();
-  for (const answer of [
-    refusal(403, 'made_up_code'),
-    refusal(409, 'made_up_code'),
-    refusal(500, 'made_up_code'),
-    refusal(403, 'INVALID_PROOF'),
-    refusal(403, 'constructor'),
-    refusal(403, 403),
-    refusal(403, null),
-    { status: 403, json: { error: SERVER_TEXT } },
-  ]) {
+  for (const [what, answer] of UNKNOWN) {
     const error = await refusedWith(answer);
-    assertOwnHint(error, answer.json.code === 'made_up_code' ? 'made_up_code' : '');
-    assert.ok(!known.has(error.message), `${JSON.stringify(answer.json.code)} is shown as ${known.get(error.message)}`);
+    assertOwnHint(error, typeof answer.json.code === 'string' ? answer.json.code : '');
+    assert.equal(guessesOwner(error.message), false, `the hint guesses whose computer it is: ${error.message}`);
+    assert.ok(!known.has(error.message), `${what} is shown as ${known.get(error.message)}`);
     general.add(error.message);
   }
   assert.equal(general.size, 1, `there are several general hints: ${[...general].join(' | ')}`);
@@ -459,14 +552,16 @@ finding('F-15', 'the store adds a claimed computer, and passes a refusal on with
   await store().signIn(EMAIL, 'pw');
   await store().addComputer(code());
   assert.deepEqual(store().computers.map((c) => c.id), ['dev-1']);
-  const before = store().computers;
-  for (const [status, errorCode] of REFUSALS) {
-    world.claim = () => refusal(status, errorCode);
+  // Copies: a change made in place must not change what is expected as well.
+  const before = structuredClone(store().computers);
+  const saved = structuredClone(await cloud.getComputers());
+  for (const [what, answer] of ALL_REFUSALS) {
+    world.claim = () => answer;
     const error = await store().addComputer(code({ p: 'pair-2' })).then(() => assert.fail('the claim succeeded'), (e) => e);
-    assert.equal(error.status, status);
+    assert.equal(error.status, answer.status);
     // What the page shows is the message of the claim itself.
-    assert.equal(error.message, (await refusedWith(refusal(status, errorCode))).message);
-    assert.deepEqual(store().computers, before);
+    assert.equal(error.message, (await refusedWith(answer)).message);
+    assert.deepEqual(store().computers, before, `${what} changed the list`);
   }
-  assert.deepEqual((await cloud.getComputers()).map((c) => c.id), ['dev-1']);
+  assert.deepEqual(await cloud.getComputers(), saved);
 });
