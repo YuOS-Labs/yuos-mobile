@@ -166,10 +166,11 @@ export function getAccount() {
   return inRegistry(readAccount);
 }
 
-// The extension identifies the sender by key and returns the stable id on tap.
-const senders = (computers: Binding[]) => computers
-  .filter(({ cloud }) => cloud?.scanned === true && cloud.authorized === true && !cloud.keyChanged)
-  .map(({ id, name, pc_public_key }) => ({ id, name, pc_public_key }));
+// The extension identifies the sender by key. ApprovalTaps resolves its current cloud id locally.
+const senders = (computers: Binding[]) => computers.flatMap(({ cloud, name, pc_public_key }) => {
+  if (cloud?.scanned !== true || cloud.authorized !== true || cloud.keyChanged || !cloud.device_id) return [];
+  return [{ id: cloud.device_id, name, pc_public_key }];
+});
 
 async function updateSenders(computers: Binding[]) {
   if (!notificationGroup) return;
@@ -198,9 +199,10 @@ export async function writeBindings(previous: Binding[], next: Binding[]) {
     }
   }
   if (notificationGroup) {
-    const trusted = new Set(senders(next).map((s) => s.id));
+    // Revoke the old match if either the cloud id or its pinned key changes.
+    const trusted = new Map(senders(next).map((s) => [s.id, s.pc_public_key]));
     const old = senders(previous);
-    const kept = old.filter((s) => trusted.has(s.id));
+    const kept = old.filter((s) => trusted.get(s.id) === s.pc_public_key);
     if (kept.length !== old.length) {
       await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(kept), NOTIFICATION_STORE)
         .catch(() => SecureStore.deleteItemAsync(COMPUTERS_KEY, NOTIFICATION_STORE));
