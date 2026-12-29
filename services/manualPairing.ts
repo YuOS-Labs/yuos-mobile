@@ -68,6 +68,8 @@ const CERTIFICATE_ERROR = /certif|certpath|trust anchor|chain validation|hostnam
  * each one is checked here before anything is sent again. Rejects only when `signal` aborts.
  */
 async function exchange(url: string, body: string | undefined, signal: AbortSignal): Promise<Reply> {
+  // An earlier abort sends no event, so without this the request would still go out.
+  if (signal.aborted) throw new Error('Aborted');
   const request = new AbortController();
   let stop!: (reply: Reply) => void;
   const stopped = new Promise<Reply>((resolve) => { stop = resolve; });
