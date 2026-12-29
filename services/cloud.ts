@@ -4,7 +4,6 @@
  */
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
-import * as SecureStore from 'expo-secure-store';
 import * as Notifications from 'expo-notifications';
 import * as Application from 'expo-application';
 import { getRandomBytes } from 'expo-crypto';
@@ -12,55 +11,21 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { parsePairingClaim } from '../lib/pairingClaim';
 import { publicKey } from './relay/noise';
-import { removeComputerState } from './tokenStorage';
+import {
+  addDirect, claimCloud, computerId, detachChannel, refreshBindings, type Binding, type Device,
+} from '../lib/computerBindings';
+import {
+  asComputer, b64, getAccount, getComputers, getPhoneKey, inRegistry, readAccount, readBindings,
+  repairSenderList, unb64, writeAccount, writeBindings, type CloudAccount, type CloudComputer,
+} from './computerRegistry';
 import { RelayConnection, RelayError, type RelayRequest } from './relay/transport';
+
+export { getAccount, getComputers, getPhoneKey, type CloudAccount, type CloudComputer };
+export type { Device };
 
 const extra = Constants.expoConfig?.extra ?? {};
 export const CLOUD_SERVER: string | null =
   typeof extra.cloudServer === 'string' && extra.cloudServer.length > 0 ? extra.cloudServer : null;
-
-const notificationGroup = Platform.OS === 'ios' ? extra.keychainGroup : undefined;
-// Scope queries as well as writes: an unscoped iOS lookup can search both groups.
-const PRIVATE: SecureStore.SecureStoreOptions = {
-  keychainService: Platform.OS === 'ios' ? 'yu.cloud.private' : 'yu.cloud',
-  accessGroup: notificationGroup?.slice(0, -'.notifications'.length),
-  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
-};
-// Without a configured team, keep the phone key local and omit the notification list.
-const NOTIFICATION_STORE: SecureStore.SecureStoreOptions = Platform.OS === 'ios' ? {
-  keychainService: notificationGroup ? 'yu.cloud' : PRIVATE.keychainService,
-  accessGroup: notificationGroup,
-  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
-} : PRIVATE;
-const ACCOUNT_KEY = 'account';
-const PHONE_KEY = 'phone_key';
-const COMPUTERS_KEY = 'computers';
-
-export interface CloudAccount {
-  token: string;
-  accountId: string;
-  email: string;
-}
-
-export interface CloudComputer {
-  id: string;
-  name: string;
-  pcPublicKey: string;
-  online: boolean;
-  /** The phone learned this key from a scanned code. */
-  scanned?: boolean;
-  /** The server listed a different key from the scanned one. */
-  keyChanged?: boolean;
-  /** This phone completed the encrypted handshake with the computer. */
-  authorized: boolean;
-  /** One-time secret from the scanned QR, kept until the first handshake. */
-  bindSecret?: string;
-}
-
-const b64 = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const unb64 = (text: string) =>
-  Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
 export class CloudError extends Error {
   constructor(public status: number, message: string, public code?: string) {
@@ -90,85 +55,64 @@ async function call<T>(method: string, path: string, body?: unknown, token?: str
   return data as T;
 }
 
-// ── Local state ──────────────────────────────────────────────────────────
-
-export async function getAccount(): Promise<CloudAccount | null> {
-  const raw = await SecureStore.getItemAsync(ACCOUNT_KEY, PRIVATE);
-  return raw ? JSON.parse(raw) : null;
-}
-
-// A failed keychain write must not restore trust in a changed key.
-const unsavedKeyChanges = new Set<string>();
-
-export async function getComputers(): Promise<CloudComputer[]> {
-  const raw = await SecureStore.getItemAsync(COMPUTERS_KEY, PRIVATE);
-  const computers: CloudComputer[] = raw ? JSON.parse(raw) : [];
-  // Capture legacy scan evidence before a handshake can clear it.
-  for (const c of computers) {
-    if (c.scanned === undefined) c.scanned = c.authorized === true || !!c.bindSecret;
-    if (c.scanned && unsavedKeyChanges.has(c.id)) {
-      c.keyChanged = true;
-      c.authorized = false;
-      delete c.bindSecret;
-    }
-  }
-  return computers;
-}
-
-// Serialize list edits so a handshake cannot overwrite a concurrent key change.
-let computerWrites = Promise.resolve();
+// All versions below are changed inside the registry queue. A list request
+// started before a claim cannot invalidate it, even by omitting the new id.
 let accountVersion = 0;
-function queueComputerWrite<T>(write: () => Promise<T>) {
-  const result = computerWrites.then(write);
-  computerWrites = result.then(() => {}, () => {});
-  return result;
+let loginAttempt = 0;
+let scanVersion = 0;
+const lastScan = new Map<string, number>();
+let listVersion = 0;
+let appliedList = 0;
+let listed = new Map<string, Device>();
+let currentIds = new Set<string>();
+
+function accountChanged() {
+  return new Error('The account has changed. Please try again.');
 }
 
-/** What the notification extension may read: it identifies a sender by its key, so only trusted computers. */
-const senderList = (computers: CloudComputer[]) => JSON.stringify(computers
-  .filter((c) => c.scanned === true && c.authorized === true && !c.keyChanged)
-  .map(({ id, name, pcPublicKey }) => ({ id, name, pc_public_key: pcPublicKey })));
-
-/** Rewrites the shared list if an earlier write of it failed after the private list was saved. */
-async function repairSenderList() {
-  if (!notificationGroup) return;
-  await queueComputerWrite(async () => {
-    // Read inside the queue, so this always reflects the current account's own list.
-    const expected = senderList(await getComputers());
-    const stored = await SecureStore.getItemAsync(COMPUTERS_KEY, NOTIFICATION_STORE);
-    if ((stored ?? '[]') !== expected) await SecureStore.setItemAsync(COMPUTERS_KEY, expected, NOTIFICATION_STORE);
-  }).catch((e) => console.warn('[push] could not update the notification list', e)); // The next connection retries.
+async function checkAccount(account: CloudAccount, version: number) {
+  const saved = await readAccount();
+  if (accountVersion !== version || saved?.accountId !== account.accountId || saved.token !== account.token) {
+    throw accountChanged();
+  }
 }
 
-function editComputers(change: (current: CloudComputer[]) => CloudComputer[], version = accountVersion) {
-  return queueComputerWrite(async () => {
-    if (version !== accountVersion) throw new Error('The account has signed out.');
-    const computers = change(await getComputers());
-    await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(computers), PRIVATE);
-    // Every edit writes the entire list, including any outstanding changes.
-    unsavedKeyChanges.clear();
-    if (notificationGroup) {
-      await SecureStore.setItemAsync(COMPUTERS_KEY, senderList(computers), NOTIFICATION_STORE);
+async function saveBindings(before: Binding[], after: Binding[]) {
+  // Cancel refusals immediately, even when the subsequent keychain write fails.
+  for (const b of after) {
+    if (b.cloud?.keyChanged) cancelCloud(b.id, 'computer_key_changed');
+  }
+  await writeBindings(before, after);
+  currentIds = new Set(after.flatMap((b) => b.cloud ? [b.cloud.device_id] : []));
+  for (const b of before) {
+    const next = after.find((item) => item.id === b.id);
+    if (!next) cancelRelay(b.id, 'phone_authorization_required');
+    else if (b.cloud && !next.cloud) cancelCloud(b.id, 'phone_authorization_required');
+  }
+}
+
+async function changeAccount(next: CloudAccount | null, isCurrent: () => boolean) {
+  return inRegistry(async () => {
+    const previous = await readAccount();
+    const before = await readBindings();
+    if (!isCurrent()) return false;
+    if (!next || next.accountId !== previous?.accountId) {
+      // Strip the old account's channels before making a different account visible.
+      await saveBindings(before, before.filter((b) => b.direct).map((b) => ({ ...b, cloud: null })));
     }
-    return computers;
+    await writeAccount(next);
+    for (const b of before) if (b.cloud) cancelCloud(b.id, 'network');
+    accountVersion++;
+    lastScan.clear();
+    listed.clear();
+    return true;
   });
 }
 
-function updateAuthorization(computer: CloudComputer, authorized: boolean, attempt: RelayAttempt) {
-  return editComputers((computers) => computers.map((c) => {
-    if (attempt.cancelled || c.id !== computer.id || !c.scanned || c.keyChanged) return c;
-    if (c.pcPublicKey !== computer.pcPublicKey || c.bindSecret !== computer.bindSecret) return c;
-    return { ...c, authorized, bindSecret: undefined };
-  }));
-}
-
-/** The phone's static X25519 key; it identifies this phone to every computer. */
-export async function getPhoneKey(): Promise<Uint8Array> {
-  const stored = await SecureStore.getItemAsync(PHONE_KEY, NOTIFICATION_STORE);
-  if (stored) return unb64(stored);
-  const key = getRandomBytes(32);
-  await SecureStore.setItemAsync(PHONE_KEY, b64(key), NOTIFICATION_STORE);
-  return key;
+async function acceptLogin(data: { token: string; account_id: string; email: string }, attempt: number) {
+  const account = { token: data.token, accountId: data.account_id, email: data.email };
+  if (!await changeAccount(account, () => attempt === loginAttempt)) throw accountChanged();
+  return account;
 }
 
 export async function getPhonePublicKey(): Promise<string> {
@@ -178,14 +122,13 @@ export async function getPhonePublicKey(): Promise<string> {
 // ── Account ──────────────────────────────────────────────────────────────
 
 export async function signIn(email: string, password: string): Promise<CloudAccount> {
+  const attempt = ++loginAttempt;
   const data = await call<{ token: string; account_id: string; email: string }>(
     'POST',
     '/v1/sessions',
     { email: email.trim(), password },
   );
-  const account = { token: data.token, accountId: data.account_id, email: data.email };
-  await SecureStore.setItemAsync(ACCOUNT_KEY, JSON.stringify(account), PRIVATE);
-  return account;
+  return acceptLogin(data, attempt);
 }
 
 export async function beginSignUp(email: string, password: string): Promise<void> {
@@ -197,14 +140,13 @@ export async function resendVerification(email: string): Promise<void> {
 }
 
 export async function verifyEmail(email: string, code: string): Promise<CloudAccount> {
+  const attempt = ++loginAttempt;
   const data = await call<{ token: string; account_id: string; email: string }>(
     'POST',
     '/v1/accounts/verify-email',
     { email: email.trim(), code },
   );
-  const account = { token: data.token, accountId: data.account_id, email: data.email };
-  await SecureStore.setItemAsync(ACCOUNT_KEY, JSON.stringify(account), PRIVATE);
-  return account;
+  return acceptLogin(data, attempt);
 }
 
 export async function requestPasswordReset(email: string): Promise<void> {
@@ -218,15 +160,18 @@ export async function resetPassword(email: string, code: string, password: strin
 /** Lets this account's computers push to this phone; the payload is sealed to the phone key. */
 export async function registerPush(account: CloudAccount) {
   if (Platform.OS !== 'ios') return;
+  const session = accountVersion;
   const { granted } = await Notifications.requestPermissionsAsync();
   if (!granted) return;
   const { data: token } = await Notifications.getDevicePushTokenAsync();
   const environment = await Application.getIosPushNotificationServiceEnvironmentAsync();
+  const public_key = await getPhonePublicKey();
+  await inRegistry(() => checkAccount(account, session));
   await call(
     'PUT',
     '/v1/phones/me',
     {
-      public_key: await getPhonePublicKey(),
+      public_key,
       apns_token: token,
       apns_environment: environment === 'development' ? 'sandbox' : 'production',
     },
@@ -234,93 +179,83 @@ export async function registerPush(account: CloudAccount) {
   );
 }
 
-async function clearAccount(isStale: () => boolean) {
-  closeRelay();
-  await queueComputerWrite(async () => {
-    const computers = await getComputers();
-    if (isStale()) return;
-    await SecureStore.deleteItemAsync(ACCOUNT_KEY, PRIVATE);
-    for (const computer of computers) await removeComputerState(computer.id);
-    await SecureStore.deleteItemAsync(COMPUTERS_KEY, PRIVATE);
-    // Invalidate responses queued behind the deletion, even after another sign-in.
-    accountVersion++;
-    lastScan.clear();
-    unsavedKeyChanges.clear();
-    if (notificationGroup) await SecureStore.deleteItemAsync(COMPUTERS_KEY, NOTIFICATION_STORE);
-  });
-}
-
 export async function signOut(account: CloudAccount, isCurrent?: () => boolean) {
   const session = accountVersion;
-  const isStale = () => session !== accountVersion || isCurrent?.() === false;
+  await inRegistry(() => checkAccount(account, session));
+  const current = () => session === accountVersion && isCurrent?.() !== false;
   await call('DELETE', '/v1/phones/me', { public_key: await getPhonePublicKey() }, account.token).catch(() => {});
-  if (isStale()) return;
+  if (!current()) return;
   await call('DELETE', '/v1/sessions/current', undefined, account.token).catch(() => {});
-  if (isStale()) return;
-  await clearAccount(isStale);
+  if (current()) await changeAccount(null, current);
 }
 
 export async function deleteAccount(account: CloudAccount, isCurrent?: () => boolean) {
   const session = accountVersion;
+  await inRegistry(() => checkAccount(account, session));
   await call('DELETE', '/v1/accounts/me', undefined, account.token);
-  // A new sign-in can replace the account even without a local clear.
-  const isStale = () => session !== accountVersion || isCurrent?.() === false;
-  if (isStale()) return;
-  await clearAccount(isStale);
+  const current = () => session === accountVersion && isCurrent?.() !== false;
+  if (current()) await changeAccount(null, current);
 }
 
 // ── Computers ────────────────────────────────────────────────────────────
 
-interface ServerDevice {
-  id: string;
-  name: string;
-  pc_public_key: string;
-  online: boolean;
+export type DirectComputer = Parameters<typeof addDirect>[1];
+
+/** Only verified pairing data is accepted. addDirect copies no handshake secrets. */
+export async function saveDirectComputer(input: DirectComputer): Promise<CloudComputer> {
+  const id = computerId(input.pc_public_key);
+  return inRegistry(async () => {
+    const before = await readBindings();
+    const after = addDirect(before, input);
+    await saveBindings(before, after);
+    closeRelay(id);
+    return asComputer(after.find((b) => b.id === id)!);
+  });
 }
 
-// A list already in flight cannot invalidate a newer scan, even by omitting it.
-let scanVersion = 0;
-const lastScan = new Map<string, number>();
+export function removeDirectComputer(pcId: string): Promise<void> {
+  return inRegistry(async () => {
+    const before = await readBindings();
+    if (!before.some((b) => b.id === pcId && b.direct)) return;
+    await saveBindings(before, detachChannel(before, pcId, 'direct'));
+    closeRelay(pcId);
+  });
+}
 
-/** Server list merged with what this phone knows about each computer. */
+/** Derived only from the last successful list. No unclaimed key is ever pinned. */
+export function getOtherBindings(): Device[] {
+  return [...listed.values()].filter((device) => !currentIds.has(device.id)).map((d) => ({ ...d }));
+}
+
+function deviceRow(value: Device): Device {
+  if (typeof value?.id !== 'string' || !value.id || typeof value.name !== 'string'
+      || typeof value.online !== 'boolean' || typeof value.pc_public_key !== 'string') {
+    throw new Error('Could not update the list of computers.');
+  }
+  const { id, name, online, pc_public_key } = value;
+  return { id, name, online, pc_public_key };
+}
+
 export async function refreshComputers(account: CloudAccount): Promise<CloudComputer[]> {
   const session = accountVersion;
   const version = scanVersion;
-  const { devices } = await call<{ devices: ServerDevice[] }>('GET', '/v1/devices', undefined, account.token);
-  return editComputers((current) => {
-    const known = new Map(current.map((c) => [c.id, c]));
-    const merged = new Map<string, CloudComputer>();
-    for (const d of devices) {
-      // One mismatching entry wins over any matching duplicates.
-      if (merged.get(d.id)?.keyChanged) continue;
-      const local = known.get(d.id);
-      const info = { id: d.id, name: d.name, online: d.online };
-      if (local?.scanned !== true) {
-        merged.set(d.id, { ...info, scanned: false, pcPublicKey: '', authorized: false });
-        continue;
-      }
-      // The server can report a mismatch but only a new scan can replace the key.
-      const pinned = { ...info, scanned: true, pcPublicKey: local.pcPublicKey };
-      if (local.keyChanged || local.pcPublicKey !== d.pc_public_key) {
-        merged.set(d.id, { ...pinned, keyChanged: true, authorized: false });
-      } else {
-        merged.set(d.id, { ...pinned, authorized: local.authorized, bindSecret: local.bindSecret });
-      }
-    }
-    for (const c of current) {
-      if ((lastScan.get(c.id) ?? 0) > version) merged.set(c.id, c);
-    }
-    // Apply refusals before trying to save, but only after protecting newer scans.
-    for (const c of merged.values()) {
-      if (c.keyChanged) unsavedKeyChanges.add(c.id);
-    }
-    for (const id of connections.keys()) {
-      const c = merged.get(id);
-      if (c?.keyChanged) cancelRelay(id, 'computer_key_changed');
-      else if (!c?.scanned) cancelRelay(id, 'phone_authorization_required');
-    }
-    return [...merged.values()];
-  }, session);
+  const request = ++listVersion;
+  const data = await call<{ devices: Device[] }>('GET', '/v1/devices', undefined, account.token);
+  if (!Array.isArray(data?.devices)) throw new Error('Could not update the list of computers.');
+  const devices = data.devices.map(deviceRow);
+  const computers = await inRegistry(async () => {
+    await checkAccount(account, session);
+    const before = await readBindings();
+    if (request <= appliedList) return before;
+    const protectedIds = new Set(before.filter((b) => (lastScan.get(b.id) ?? 0) > version).map((b) => b.id));
+    const { computers } = refreshBindings(before, devices, protectedIds);
+    await saveBindings(before, computers);
+    listed = new Map(devices.map((d) => [d.id, d]));
+    appliedList = request;
+    return computers;
+  });
+  for (const b of computers) retryCleanup(account, session, b);
+  return computers.map(asComputer);
 }
 
 function claimErrorMessage(code?: string): string {
@@ -354,7 +289,7 @@ function claimProof(pairingId: string, accountId: string, secret: string): strin
   return b64(mac.digest());
 }
 
-async function requestClaim(pairingId: string, proof: string, token: string): Promise<ServerDevice> {
+async function requestClaim(pairingId: string, proof: string, token: string): Promise<Device> {
   let resp: Response;
   try {
     resp = await cloudRequest('POST', `/v1/pairings/${pairingId}/claim`, { version: 2, proof }, token);
@@ -385,29 +320,120 @@ export async function claimComputer(account: CloudAccount, uri: string): Promise
   const proof = claimProof(pairingId, account.accountId, secret);
   const device = await requestClaim(pairingId, proof, account.token);
   if (device.pc_public_key !== pcPublicKey) throw new Error('The computer key does not match the code.');
-  const computer: CloudComputer = {
-    id: device.id,
-    name: device.name,
-    pcPublicKey,
-    online: device.online,
-    scanned: true,
-    authorized: false,
-    bindSecret: secret,
-  };
-  await editComputers((current) => [...current.filter((c) => c.id !== device.id), computer], session);
-  lastScan.set(device.id, ++scanVersion);
-  closeRelay(device.id);
-  return computer;
+  const id = computerId(pcPublicKey);
+  return inRegistry(async () => {
+    await checkAccount(account, session);
+    const before = await readBindings();
+    const after = claimCloud(before, device, secret);
+    await saveBindings(before, after);
+    lastScan.set(id, ++scanVersion);
+    closeRelay(id);
+    return asComputer(after.find((b) => b.id === id)!);
+  });
 }
 
-export async function removeComputer(account: CloudAccount, id: string) {
+async function deleteDevice(account: CloudAccount, deviceId: string) {
+  const response = await cloudRequest('DELETE', `/v1/devices/${encodeURIComponent(deviceId)}`, undefined, account.token)
+    .catch(() => null);
+  if (!response?.ok && response?.status !== 404) {
+    throw new CloudError(response?.status ?? 0, 'Could not reach the cloud. The binding is unchanged. Please try again.');
+  }
+}
+
+function forgetListed(deviceId: string) {
+  listed.delete(deviceId);
+  // A list that was requested before the DELETE might still contain this id.
+  appliedList = ++listVersion;
+}
+
+export async function removeComputer(account: CloudAccount, id: string): Promise<void> {
   const session = accountVersion;
-  closeRelay(id);
-  await call('DELETE', `/v1/devices/${encodeURIComponent(id)}`, undefined, account.token);
-  await editComputers((current) => current.filter((c) => c.id !== id), session);
-  lastScan.delete(id);
-  // A new attempt could have started while the deletion was in flight.
-  closeRelay(id);
+  const scan = lastScan.get(id);
+  const deviceId = await inRegistry(async () => {
+    await checkAccount(account, session);
+    if (scan !== lastScan.get(id)) return;
+    return (await readBindings()).find((b) => b.id === id)?.cloud?.device_id;
+  });
+  if (!deviceId) return;
+  await deleteDevice(account, deviceId);
+  await inRegistry(async () => {
+    await checkAccount(account, session);
+    const before = await readBindings();
+    if (scan !== lastScan.get(id) || before.find((b) => b.id === id)?.cloud?.device_id !== deviceId) return;
+    await saveBindings(before, detachChannel(before, id, 'cloud'));
+    forgetListed(deviceId);
+  });
+}
+
+const cleaning = new Set<string>();
+
+function retryCleanup(account: CloudAccount, session: number, binding: Binding) {
+  const { cloud, id } = binding;
+  if (!cloud?.authorized || cloud.keyChanged || cloud.bindSecret) return;
+  for (const deviceId of cloud.superseded) {
+    const key = `${session}:${deviceId}`;
+    if (cleaning.has(key)) continue;
+    cleaning.add(key);
+    // Cleaning an old registration never delays or fails the new connection.
+    deleteOther(account, session, deviceId, id).catch(() => {}).finally(() => cleaning.delete(key));
+  }
+}
+
+/** Automatic cleanup requires a still-authorized owner. Manual deletion requires a visible row. */
+async function deleteOther(account: CloudAccount, session: number, deviceId: string, owner?: string) {
+  const eligible = (bindings: Binding[]) => {
+    if (bindings.some((b) => b.cloud?.device_id === deviceId)) return false;
+    if (!owner) return listed.has(deviceId);
+    const channel = bindings.find((b) => b.id === owner)?.cloud;
+    return channel?.authorized && !channel.keyChanged && !channel.bindSecret && channel.superseded.includes(deviceId);
+  };
+  const allowed = await inRegistry(async () => {
+    await checkAccount(account, session);
+    return eligible(await readBindings());
+  });
+  if (!allowed) {
+    if (owner) return;
+    throw new Error('Refresh the list of bindings and try again.');
+  }
+  await deleteDevice(account, deviceId);
+  await inRegistry(async () => {
+    await checkAccount(account, session);
+    const before = await readBindings();
+    if (before.some((b) => b.cloud?.device_id === deviceId)) return;
+    if (before.some((b) => b.cloud?.superseded.includes(deviceId))) {
+      const after = before.map((b) => {
+        if (!b.cloud?.superseded.includes(deviceId)) return b;
+        const superseded = b.cloud.superseded.filter((d) => d !== deviceId);
+        return { ...b, cloud: { ...b.cloud, superseded } };
+      });
+      await saveBindings(before, after);
+    }
+    forgetListed(deviceId);
+  });
+}
+
+export function removeOtherBinding(account: CloudAccount, deviceId: string): Promise<void> {
+  return deleteOther(account, accountVersion, deviceId);
+}
+
+async function updateAuthorization(computer: Binding, authorized: boolean, attempt: RelayAttempt, account: CloudAccount) {
+  const session = accountVersion;
+  const saved = await inRegistry(async () => {
+    if (attempt.cancelled) throw attempt.cancelled;
+    await checkAccount(account, session);
+    const before = await readBindings();
+    const binding = before.find((b) => b.id === computer.id);
+    const channel = binding?.cloud;
+    if (attempt.cancelled) throw attempt.cancelled;
+    if (!binding || !channel?.scanned || channel.keyChanged || channel.device_id !== computer.cloud?.device_id
+        || channel.bindSecret !== computer.cloud.bindSecret || binding.pc_public_key !== computer.pc_public_key) {
+      throw new RelayError('phone_authorization_required');
+    }
+    const updated = { ...binding, cloud: { ...channel, authorized, bindSecret: undefined } };
+    await saveBindings(before, before.map((b) => b.id === binding.id ? updated : b));
+    return updated;
+  });
+  if (!attempt.cancelled && authorized) retryCleanup(account, session, saved);
 }
 
 // ── Relay ────────────────────────────────────────────────────────────────
@@ -486,6 +512,10 @@ function cancelRelay(deviceId: string, code: string) {
   attempt?.cancel(code);
 }
 
+function cancelCloud(pcId: string, code: string) {
+  cancelRelay(pcId, code);
+}
+
 export function closeRelay(deviceId?: string) {
   if (deviceId !== undefined) return cancelRelay(deviceId, 'network');
   for (const id of connections.keys()) cancelRelay(id, 'network');
@@ -504,34 +534,34 @@ async function waitForHandshake(relay: RelayConnection) {
   }
 }
 
-async function openRelay(deviceId: string, attempt: RelayAttempt): Promise<RelayConnection> {
-  // A refresh may have just cancelled this device and still be saving the list.
-  await computerWrites;
-  const account = await getAccount();
-  const computer = (await getComputers()).find((c) => c.id === deviceId);
-  if (!account || !computer) throw new RelayError('phone_authorization_required');
-  if (computer.scanned !== true) throw new RelayError('phone_authorization_required');
-  if (computer.keyChanged) throw new RelayError('computer_key_changed');
+async function openRelay(pcId: string, attempt: RelayAttempt): Promise<RelayConnection> {
+  const { account, computer } = await inRegistry(async () => ({
+    account: await readAccount(),
+    computer: (await readBindings()).find((c) => c.id === pcId),
+  }));
+  const channel = computer?.cloud;
+  if (!account || !computer || !channel?.scanned) throw new RelayError('phone_authorization_required');
+  if (channel.keyChanged) throw new RelayError('computer_key_changed');
   if (!CLOUD_SERVER) throw new RelayError('cloud_server_not_configured');
   const phoneKey = await getPhoneKey();
   // Right after a QR claim the computer starts its connector; give it a moment to come online.
-  const deadline = Date.now() + (computer.bindSecret ? 30_000 : 0);
+  const deadline = Date.now() + (channel.bindSecret ? 30_000 : 0);
   for (;;) {
     if (attempt.cancelled) throw attempt.cancelled;
     const relay = new RelayConnection({
-      url: `${CLOUD_SERVER.replace(/^http/, 'ws')}/v1/relay/connect?device=${encodeURIComponent(deviceId)}`,
+      url: `${CLOUD_SERVER.replace(/^http/, 'ws')}/v1/relay/connect?device=${encodeURIComponent(channel.device_id)}`,
       headers: { Authorization: `Bearer ${account.token}` },
-      pcPublicKey: unb64(computer.pcPublicKey),
+      pcPublicKey: unb64(computer.pc_public_key),
       phoneKey,
       ephemeralKey: getRandomBytes(32),
-      bindSecret: computer.bindSecret,
+      bindSecret: channel.bindSecret,
     });
     attempt.socket = relay;
     try {
       await waitForHandshake(relay);
       if (attempt.cancelled) throw attempt.cancelled;
-      if (!computer.authorized || computer.bindSecret) {
-        await updateAuthorization(computer, true, attempt);
+      if (!channel.authorized || channel.bindSecret) {
+        await updateAuthorization(computer, true, attempt, account);
       } else {
         await repairSenderList();
       }
@@ -541,7 +571,7 @@ async function openRelay(deviceId: string, attempt: RelayAttempt): Promise<Relay
     } catch (err) {
       if (attempt.cancelled) throw attempt.cancelled;
       if (err instanceof RelayError && err.code === 'phone_authorization_required') {
-        await updateAuthorization(computer, false, attempt);
+        await updateAuthorization(computer, false, attempt, account);
       }
       if (!(err instanceof RelayError) || err.code !== 'device_offline' || Date.now() > deadline) throw err;
       await new Promise((r) => setTimeout(r, 2000));
@@ -552,7 +582,7 @@ async function openRelay(deviceId: string, attempt: RelayAttempt): Promise<Relay
 /** Opens a direct connection when the phone is on the computer's network. */
 async function connectLan(deviceId: string, addresses: string[], attempt: RelayAttempt) {
   const computer = (await getComputers()).find((c) => c.id === deviceId);
-  if (computer?.scanned !== true || computer.keyChanged) return;
+  if (computer?.cloud?.scanned !== true || computer.cloud.keyChanged) return;
   const pcPublicKey = unb64(computer.pcPublicKey);
   const phoneKey = await getPhoneKey();
   for (const address of addresses) {
