@@ -25,10 +25,6 @@ const sample = (size, seed = 1) => Buffer.alloc(size, createHash('sha512').updat
 const LONG = sample(2 * MIB + 7);
 const flipped = (bytes, at) => { const copy = Buffer.from(bytes); copy[at] ^= 1; return copy; };
 
-// fixed.json lists F-21, so these tests would fail every run until the native digest is used.
-// They still run in full; only `--strict all` enforces them, `--strict F-21` does not.
-const NATIVE_PENDING = !(process.env.YU_TEST_STRICT ?? '').split(',').includes('all');
-
 // How many bytes the JavaScript SHA-256 was given. It still does its work.
 let hashedInJs = 0;
 const jsUpdate = _SHA256.prototype.update;
@@ -85,8 +81,7 @@ async function phone(os, native) {
   if (native) modules.set('TransferDigest', TransferDigest);
   await launch();
 }
-beforeEach((t) => {
-  if (NATIVE_PENDING && t.name.startsWith('F-21: ')) t.todo('downloads do not use the native digest yet');
+beforeEach(() => {
   resetDisk();
   resetNative();
   files.clear();
