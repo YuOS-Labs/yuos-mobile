@@ -20,16 +20,6 @@ import { finding, repo, replace, b64, hex, utf8 } from './support/harness.mjs';
 import { startCloud } from './support/fake-cloud.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 
-// TEMPORARY, REMOVE WITH THE IMPLEMENTATION (this constant and `pending`, whose tests become `finding`).
-// fixed.json already lists F-15 for the tests in cloud-api.test.mjs and request-paths.test.mjs, so
-// the tests that wait for version 2 would fail every run until then. They still run in full; only
-// `--strict all` enforces them, `--strict F-15` does not. Tests that pass today are not marked.
-const CLAIM_PENDING = !(process.env.YU_TEST_STRICT ?? '').split(',').includes('all');
-const pending = (title, fn) => finding('F-15', title, (t) => {
-  if (CLAIM_PENDING) t.todo('claim message version 2 is not implemented yet');
-  return fn(t);
-});
-
 replace('stores/toastStore');
 
 // ── The protocol, written a second time ──────────────────────────────────────
@@ -133,14 +123,14 @@ async function assertRefused(raw) {
 
 // ── What is sent ─────────────────────────────────────────────────────────────
 for (const { pairingId, accountId, proof } of SAMPLES) {
-  pending(`the sample ${pairingId} with ${accountId} is claimed with version 2 and its fixed proof`, async () => {
+  finding('F-15', `the sample ${pairingId} with ${accountId} is claimed with version 2 and its fixed proof`, async () => {
     const account = await signIn(accountId);
     await cloud.claimComputer(account, code({ p: pairingId, t: b64(SAMPLE_SECRET) }));
     assertClaim(proof, pairingId);
   });
 }
 
-pending('the two samples get different proofs, each sent to the path of its own pairing', async () => {
+finding('F-15', 'the two samples get different proofs, each sent to the path of its own pairing', async () => {
   const sent = [];
   for (const { pairingId, accountId } of SAMPLES) {
     const account = await signIn(accountId);
@@ -181,7 +171,7 @@ for (const [what, raw, pairingId, secret] of valid) {
     assert.equal(saved.bindSecret, b64(secret));
     assert.equal(saved.authorized, false, 'a claim alone does not authorize the phone');
   });
-  pending(`a code ${what} is claimed with version 2 and nothing but the proof`, async () => {
+  finding('F-15', `a code ${what} is claimed with version 2 and nothing but the proof`, async () => {
     const account = await signIn();
     await cloud.claimComputer(account, raw);
     assertClaim(proofOf(secret, pairingId, 'acc-1'), pairingId);
@@ -199,7 +189,7 @@ for (const [what, accountId] of [
   ['the same letter written as two code points', 'cafe\u0301'],
   ['capitals and spaces at its ends', ' Acc-1 '],
 ]) {
-  pending(`the proof covers the bytes of an account id of ${what}`, async () => {
+  finding('F-15', `the proof covers the bytes of an account id of ${what}`, async () => {
     const account = await signIn(accountId);
     await cloud.claimComputer(account, code());
     assertClaim(proofOf(SECRET_BYTES, PAIRING, accountId), PAIRING);
@@ -212,7 +202,7 @@ for (const [what, accountId] of [
   ['43 characters of 129 bytes', '电'.repeat(43)],
   ['33 emoji of 132 bytes', '😀'.repeat(33)],
 ]) {
-  pending(`nothing is sent for an account id of ${what}`, async () => {
+  finding('F-15', `nothing is sent for an account id of ${what}`, async () => {
     const account = await signIn(accountId);
     assert.equal(utf8(accountId).length <= 128 && accountId !== '', false);
     const outcome = await cloud.claimComputer(account, code()).then(() => 'claimed', () => 'refused');
@@ -240,7 +230,7 @@ for (const name of ['p', 'k', 't']) {
     [`with a second, empty ${name}`, `${code()}&${name}=`],
     [`with a second ${name} whose name is percent-encoded`, `${code()}&%${name.charCodeAt(0).toString(16)}=${OTHERS[name]}`],
   ]) {
-    pending(`a code ${what} is refused by the scan and by the claim`, () => assertRefused(raw));
+    finding('F-15', `a code ${what} is refused by the scan and by the claim`, () => assertRefused(raw));
   }
 }
 for (const [what, pairingId] of [
@@ -269,7 +259,7 @@ for (const [what, raw] of [
 ]) {
   finding('F-15', `a code ${what} is refused by the scan and by the claim`, () => assertRefused(raw));
 }
-pending('a code with a second question mark is refused by the scan and by the claim', () => assertRefused(`${code()}?x=1`));
+finding('F-15', 'a code with a second question mark is refused by the scan and by the claim', () => assertRefused(`${code()}?x=1`));
 
 /** The same 32 bytes to a lenient decoder: the two unused bits of the last character are not zero. */
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
@@ -304,7 +294,7 @@ for (const [name, title] of [['k', 'public key'], ['t', 'secret']]) {
     ['unused bits set to 2', loose(value, 2)],
     ['unused bits set to 3', loose(value, 3)],
   ]) {
-    pending(`a code whose ${title} has ${what} is refused by the scan and by the claim`, () => assertRefused(code({ [name]: wrong })));
+    finding('F-15', `a code whose ${title} has ${what} is refused by the scan and by the claim`, () => assertRefused(code({ [name]: wrong })));
   }
 }
 
@@ -436,7 +426,7 @@ for (const [what, answer] of ALL_REFUSALS) {
   });
 }
 for (const [status, errorCode] of REFUSALS) {
-  pending(`${status} ${errorCode} is told apart by its code, with a hint of the phone's own`, async () => {
+  finding('F-15', `${status} ${errorCode} is told apart by its code, with a hint of the phone's own`, async () => {
     const error = await refusedWith(refusal(status, errorCode));
     assert.equal(error.code, errorCode);
     assertOwnHint(error, errorCode);
@@ -445,7 +435,7 @@ for (const [status, errorCode] of REFUSALS) {
   });
 }
 
-pending('each refusal has its own hint', async () => {
+finding('F-15', 'each refusal has its own hint', async () => {
   const hints = new Map();
   for (const [status, errorCode] of REFUSALS) {
     const { message } = await refusedWith(refusal(status, errorCode, 'Made-up.'));
@@ -454,7 +444,7 @@ pending('each refusal has its own hint', async () => {
   }
 });
 
-pending('the two 403 answers are different errors with different hints', async () => {
+finding('F-15', 'the two 403 answers are different errors with different hints', async () => {
   const proof = await refusedWith(refusal(403, 'invalid_proof', 'Made-up.'));
   const account = await refusedWith(refusal(403, 'account_not_allowed', 'Made-up.'));
   assert.deepEqual([proof.code, account.code], ['invalid_proof', 'account_not_allowed']);
@@ -545,14 +535,14 @@ test('the check for guesses about the owner tells them from ordinary hints', () 
 });
 
 for (const [status, errorCode] of [[403, 'account_not_allowed'], [409, 'pairing_claimed']]) {
-  pending(`the hint for ${errorCode} says nothing about other accounts`, async () => {
+  finding('F-15', `the hint for ${errorCode} says nothing about other accounts`, async () => {
     const error = await refusedWith(refusal(status, errorCode, 'This computer belongs to another account, other@example.test.'));
     assertOwnHint(error, errorCode);
     assert.equal(guessesOwner(error.message), false, `the hint guesses whose computer it is: ${error.message}`);
   });
 }
 
-pending('a code the phone does not know gets one general hint, whatever the status', async () => {
+finding('F-15', 'a code the phone does not know gets one general hint, whatever the status', async () => {
   const known = new Map();
   for (const [status, errorCode] of REFUSALS) known.set((await refusedWith(refusal(status, errorCode))).message, errorCode);
   const general = new Set();
