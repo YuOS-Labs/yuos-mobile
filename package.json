@@ -7,7 +7,7 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "postinstall": "node scripts/patch-css-interop.js",
+    "postinstall": "node scripts/patch-css-interop.js && node scripts/patch-expo-file-read.js",
     "typecheck": "tsc --noEmit",
     "test": "node tests/run.mjs"
   },

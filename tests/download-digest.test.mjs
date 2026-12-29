@@ -8,7 +8,7 @@ import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
-import { finding, replace, restart, b64, random, settled, sleep, until, text, utf8 } from './support/harness.mjs';
+import { gate, finding, replace, restart, b64, random, settled, sleep, until, text, utf8 } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
@@ -108,9 +108,9 @@ function fileServer() {
 const listeners = [];
 async function onLan() {
   const pc = fileServer();
-  const listener = http.createServer((req, res) => {
+  const listener = http.createServer(async (req, res) => {
     req.resume();
-    const answer = pc.answer(req.url);
+    const answer = await pc.answer(req.url);
     if (answer === 'drop') return req.socket.destroy();
     // No idle connections: their timers would be among those that `quick` runs at once.
     res.writeHead(answer.status, { Connection: 'close' }).end(answer.body);
@@ -595,3 +595,52 @@ finding('F-21', 'a part from one computer is not finished with the file of anoth
   await assertOpens();
   assert.deepEqual(offsets(), [3]);
 });
+
+// Hold the second response on A until the user has left A and come back.
+// Without a replacement the original card is still current, so comparing only
+// the computer id or the card identity cannot detect the intervening switch.
+for (const replaceDownload of [false, true]) {
+  finding('F-21', 'leaving and returning stops the old download ' +
+    (replaceDownload ? 'even after a replacement finishes' : 'without a replacement'), async () => {
+    const content = Buffer.alloc(2 * MIB + 1, 'sample');
+    pc.put(content);
+    const held = gate();
+    pc.onRead = ({ offset }) => {
+      if (offset !== MIB) return;
+      pc.onRead = null;
+      return held.passed.then(() => ({ status: 200, body: content.subarray(MIB, 2 * MIB) }));
+    };
+    const running = app.transfers.getState().open(PATH);
+    let shown;
+    try {
+      await until(() => pc.reads.length === 2);
+      assert.deepEqual(offsets(), [0, MIB]);
+      await useRelayed();
+      if (replaceDownload) await assertOpens(HELLO, PATH, { skipPauses: false });
+      await auth().selectLan();
+      if (replaceDownload) {
+        await assertOpens(content);
+        shown = state();
+      }
+    } finally {
+      held.open();
+      await running;
+    }
+    if (replaceDownload) {
+      assert.equal(state(), shown);
+      assert.deepEqual(offsets(), [0, MIB, MIB, 2 * MIB]);
+      assert.equal(shared.length, 2);
+      same(disk.get(uriOf()), content);
+      assert.deepEqual(toasts, []);
+    } else {
+      assert.equal(state().error, true);
+      assert.deepEqual(offsets(), [0, MIB]);
+      assert.deepEqual(shared, []);
+      assert.deepEqual(stored().map(([uri, bytes]) => [uri.split('/').pop(), bytes.length]), [['download.part', MIB]]);
+      same(stored()[0][1], content.subarray(0, MIB));
+      toasts.length = 0;
+      await assertOpens(content);
+      assert.deepEqual(offsets(), [0, MIB, MIB, 2 * MIB]);
+    }
+  });
+}
