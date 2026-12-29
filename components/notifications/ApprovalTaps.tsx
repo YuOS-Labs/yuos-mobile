@@ -14,6 +14,11 @@ function sender(computers: CloudComputer[], deviceId: string) {
   return computers.find(({ cloud }) => cloud?.device_id === deviceId && cloud.authorized && !cloud.keyChanged);
 }
 
+/** The computer bound under this cloud device id, whether or not it may be used. */
+function boundId(computers: CloudComputer[], deviceId: string) {
+  return computers.find(({ cloud }) => cloud?.device_id === deviceId)?.id;
+}
+
 function alertNotAuthorized() {
   Alert.alert('Computer', 'This phone is not authorized on this computer yet.');
 }
@@ -24,9 +29,12 @@ async function selectTarget(deviceId: unknown, current: () => boolean): Promise<
   const { account, computers, selectComputer } = useAuthStore.getState();
   const match = sender(computers, deviceId);
   if (!account) return;
+  const bound = boundId(computers, deviceId);
   const saved = await getComputers().catch(() => undefined);
   const auth = useAuthStore.getState();
   if (!saved || !current() || auth.account !== account || useLockStore.getState().status !== 'unlocked') return;
+  // A tap on a binding that has since been removed or replaced says nothing about its successor.
+  if (boundId(auth.computers, deviceId) !== bound || boundId(saved, deviceId) !== bound) return;
   if (!sender(saved, deviceId)) {
     // Say why, in the app's own words: nothing from the notification is shown.
     const changed = saved.find(({ cloud }) => cloud?.device_id === deviceId && cloud.keyChanged);
