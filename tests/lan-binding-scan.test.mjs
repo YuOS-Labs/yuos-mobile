@@ -2,18 +2,10 @@
 //   yuos://lan?v=1&k=<public key>&t=<one-time secret>&a=<1 to 4 IPv4:port, separated by commas>
 // The keys, secrets and addresses are made up. Only the result of parsePairingScan() is looked at, and
 // that it neither sends nor stores anything; connecting and authorizing are not part of the parser.
-//
-// The parser does not know yuos://lan yet, so it answers null to every such code. The refusals below
-// therefore pass today and begin to count once the tests marked "todo" pass.
 import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { repo, b64 } from './support/harness.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
-
-// Temporary, until R4 teaches the parser this code: then `pending(` becomes `test(`. `--strict all` enforces these now.
-const LAN_SCAN_PENDING = 'F-1a: yuos://lan is not parsed yet';
-const strict = (process.env.YU_TEST_STRICT ?? '').split(',').includes('all');
-const pending = (title, fn) => test(title, { todo: strict ? false : LAN_SCAN_PENDING }, fn);
 
 // No cloud server is configured, and nothing may reach the network.
 delete process.env.YU_TEST_CLOUD;
@@ -40,12 +32,12 @@ const without = (name) => Object.fromEntries(Object.entries(FIELDS).filter(([key
 const direct = ({ k = KEY, t = SECRET, a = ADDRESS } = {}) => ({ kind: 'direct', pcPublicKey: k, secret: t, addresses: a.split(',') });
 
 // ── Codes that are taken ─────────────────────────────────────────────────────
-pending('a code as the computer writes it is a direct computer, without any cloud server', () => {
+test('a code as the computer writes it is a direct computer, without any cloud server', () => {
   assert.deepEqual(parsePairingScan(lan()), direct());
 });
 
 const permutations = (list) => (list.length < 2 ? [list] : list.flatMap((one, i) => permutations(list.toSpliced(i, 1)).map((rest) => [one, ...rest])));
-pending('the parameters may come in any order', () => {
+test('the parameters may come in any order', () => {
   const orders = permutations(Object.keys(FIELDS));
   assert.equal(orders.length, 24);
   for (const order of orders) {
@@ -55,7 +47,7 @@ pending('the parameters may come in any order', () => {
 
 const FOUR = ['192.168.1.20:47913', '10.0.0.5:1', '172.16.3.4:65535', '169.254.7.8:443'];
 for (let count = 1; count <= 4; count++) {
-  pending(`${count} address(es) are kept in the order of the code`, () => {
+  test(`${count} address(es) are kept in the order of the code`, () => {
     for (const list of [FOUR.slice(0, count), FOUR.slice(0, count).reverse()]) {
       assert.deepEqual(parsePairingScan(lan({ a: list.join() })), direct({ a: list.join() }));
     }
@@ -69,18 +61,18 @@ for (const [range, first, last] of [
   ['169.254.0.0/16 (link-local)', '169.254.0.0', '169.254.255.255'],
 ]) {
   for (const ip of [first, last]) {
-    pending(`${ip}, at the edge of ${range}, is taken`, () => {
+    test(`${ip}, at the edge of ${range}, is taken`, () => {
       assert.deepEqual(parsePairingScan(lan({ a: `${ip}:47913` })), direct({ a: `${ip}:47913` }));
     });
   }
 }
 for (const port of [1, 65535]) {
-  pending(`port ${port} is taken`, () => {
+  test(`port ${port} is taken`, () => {
     assert.deepEqual(parsePairingScan(lan({ a: `10.0.0.5:${port}` })), direct({ a: `10.0.0.5:${port}` }));
   });
 }
 for (const name of ['k', 't']) {
-  pending(`${name} may be any 32 bytes, with - and _ and every possible last character`, () => {
+  test(`${name} may be any 32 bytes, with - and _ and every possible last character`, () => {
     const values = [0x00, 0xfb, 0xff].map((byte) => b64(new Uint8Array(32).fill(byte)));
     for (let low = 0; low < 16; low++) values.push(b64(new Uint8Array(32).fill(low, 31)));
     for (const value of values) assert.deepEqual(parsePairingScan(lan({ [name]: value })), direct({ [name]: value }), value);
@@ -89,13 +81,13 @@ for (const name of ['k', 't']) {
 
 // ── Other versions ───────────────────────────────────────────────────────────
 for (const v of ['2', '10', '9007199254740993']) {
-  pending(`version ${v} only asks for an update`, () => {
+  test(`version ${v} only asks for an update`, () => {
     assert.deepEqual(parsePairingScan(lan({ v })), { kind: 'update' });
   });
 }
 // A valid code of version 1 stays below 200 bytes; a long version number is what brings one to the limit.
 const sized = (bytes) => lan({ v: '9'.repeat(bytes - lan({ v: '' }).length) });
-pending('a code of exactly 512 bytes is read', () => {
+test('a code of exactly 512 bytes is read', () => {
   assert.equal(Buffer.byteLength(sized(512)), 512);
   assert.deepEqual(parsePairingScan(sized(512)), { kind: 'update' });
 });
