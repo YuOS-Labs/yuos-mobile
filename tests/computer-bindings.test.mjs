@@ -2,12 +2,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { statSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { b64, repo } from './support/harness.mjs';
 
 const { parsePairingScan } = await repo('lib/pairingScan.ts');
 const { parsePairingClaim } = await repo('lib/pairingClaim.ts');
+const bindings = await repo('lib/computerBindings.ts');
 
 // Two synthetic X25519 public keys. Even the names are the same.
 const desk = {
@@ -48,16 +48,11 @@ test('F-1a control: the fixed pc: ids use the raw 32 bytes of each public key', 
   }
 });
 
-// Temporary until the module lands. Any import error in an existing module must fail the run.
-const file = new URL('../lib/computerBindings.ts', import.meta.url);
-const bindings = statSync(file, { throwIfNoEntry: false }) ? await import(file) : null;
-const strict = (process.env.YU_TEST_STRICT ?? '').split(',').includes('all');
-const todo = !bindings && !strict ? 'M6.R4.bindings: lib/computerBindings.ts is pending' : false;
-const behavior = (title, fn) => test(`F-1a bindings: ${title}`, { todo }, fn);
+const behavior = (title, fn) => test(`F-1a bindings: ${title}`, fn);
 
 function pure(name) {
   return (...args) => {
-    assert.equal(typeof bindings?.[name], 'function', `Missing expected export ${name} from lib/computerBindings.ts`);
+    assert.equal(typeof bindings[name], 'function', `Missing expected export ${name} from lib/computerBindings.ts`);
     const inputs = structuredClone(args);
     const result = bindings[name](...inputs);
     assert.deepEqual(inputs, args, `${name} changed its inputs`);
@@ -195,6 +190,21 @@ behavior('claiming D2 with a new key moves only D2, without transferring trust o
   expectComputers(claimCloud([both, laptopLocal], replacement, second), [local, { ...moved, direct: manual }]);
   const previouslyClaimed = claimCloud([both, otherPC], replacement, second);
   expectComputers(previouslyClaimed, [local, { ...moved, cloud: { ...moved.cloud, superseded: [d4.id] } }]);
+});
+
+behavior('claiming a superseded id for another computer removes it from the old cleanup list', () => {
+  const d5 = { ...d1, id: 'dev-5' };
+  const claimed = [[d1, first], [d2, second], [d5, fresh]]
+    .reduce((computers, [device, secret]) => claimCloud(computers, device, secret), [local, otherPC]);
+  const cloud = { ...pending1, device_id: d5.id, superseded: [d1.id, d2.id], bindSecret: fresh };
+  expectComputers(claimed, [{ ...local, cloud }, otherPC]);
+
+  // Cleanup after a handshake with the old computer would delete D1, now the laptop's current id.
+  const moved = claimCloud(claimed, { ...d1, pc_public_key: laptop.pc_public_key }, second);
+  expectComputers(moved, [
+    { ...local, cloud: { ...cloud, superseded: [d2.id] } },
+    { ...laptop, direct: null, cloud: { ...pending1, superseded: [d4.id], bindSecret: second } },
+  ]);
 });
 
 const current = { ...d2, name: 'Renamed', online: false };
