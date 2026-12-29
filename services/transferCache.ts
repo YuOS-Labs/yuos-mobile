@@ -7,7 +7,7 @@ function hash(value: string) {
 }
 
 // Keep the full transfer hash and record its owner on disk, including for partial files.
-// The owner is the cloud:id or lan:baseUrl captured by requestsForCurrentComputer.
+// requestsForCurrentComputer captures the stable pc:id or legacy cloud:id / lan:baseUrl.
 export function downloadDirectory(computer: string, key: string) {
   return new Directory(Paths.cache, 'transfers', hash(key), hash(computer));
 }

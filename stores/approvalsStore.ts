@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { computerOwner, isStableComputerId } from '../lib/computerScope';
 import { forgetKey, loadKeys, saveKey, type PhoneKey } from '../services/approvalKeys';
 import * as Haptics from 'expo-haptics';
 import { randomUUID } from 'expo-crypto';
@@ -64,7 +65,7 @@ function decodeStatement(text: string): Record<string, unknown> {
 const computerId = () => useAuthStore.getState().computer?.id;
 function approvalOwner() {
   const computer = useAuthStore.getState().computer;
-  return computer && `${computer.kind}:${computer.id}`;
+  return computer && computerOwner(computer.id, computer.kind);
 }
 const toast = (message: string, type: 'success' | 'error' = 'error') =>
   useToastStore.getState().show(message, type);
@@ -132,9 +133,11 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
 
     loadPhone: async () => {
       const owner = approvalOwner();
+      // Only legacy computers may match a pre-ownership key by phone id alone.
+      const allowUnscoped = owner && !isStableComputerId(owner);
       const [{ phones }, keys] = await Promise.all([api.getPhoneApprovals(), loadKeys()]);
       const phone = keys.find((k) =>
-        (k.owner === undefined || k.owner === owner) && phones.some((p) => p.id === k.id)) ?? null;
+        (k.owner === owner || (allowUnscoped && k.owner === undefined)) && phones.some((p) => p.id === k.id)) ?? null;
       if (approvalOwner() === owner) set({ phone });
       return phone;
     },

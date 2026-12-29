@@ -1,7 +1,6 @@
 // M6 F-1a, protocol section 4.3: chats, hand-offs, approvals and downloads belong to the stable id
 // of a computer, `pc:` and 32 hex digits, whichever way the phone reaches it. Computers on the local
-// network and of the account that have no such id yet are the controls. Tests marked "todo" are for
-// what the app does not do yet; `--strict all` enforces them.
+// network and of the account that have no such id yet are the controls.
 // The keychain here also refuses the item names Expo SecureStore refuses. How an id becomes part of
 // a name is up to the app: the tests look at what was submitted, never for a certain spelling.
 import test, { beforeEach } from 'node:test';
@@ -11,9 +10,6 @@ import { replace, repo } from './support/harness.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 import * as files from './stubs/expo-file-system.mjs';
 import * as native from './stubs/local/modules__approval-key.mjs';
-
-const strict = (process.env.YU_TEST_STRICT ?? '').split(',').includes('all');
-const pending = (title, fn) => test(`F-1a: ${title}`, { todo: strict ? false : 'stable computer ids are not supported yet' }, fn);
 
 // ── The keychain, with the names Expo accepts ────────────────────────────────
 const VALID_NAME = /^[A-Za-z0-9._-]+$/;
@@ -136,7 +132,7 @@ for (const [name, kind] of Object.entries(KINDS)) {
     await roundTrip(kind, OLD, [OLD2, LAN]);
     await roundTrip(kind, LAN, [OLD, OLD2]);
   });
-  pending(`the ${name} of a computer with a stable id is kept, read and deleted for it alone`, async () => {
+  test(`F-1a: the ${name} of a computer with a stable id is kept, read and deleted for it alone`, async () => {
     await roundTrip(kind, A, [B, OLD, LAN]);
     await roundTrip(kind, B, [A, OLD, LAN]);
   });
@@ -199,8 +195,8 @@ test('downloads and approvals of the computers without a stable id keep their ow
   await assertTransferOwner([OLD, OLD2, LAN]);
   await assertEnrollment([OLD, OLD2, LAN]);
 });
-pending('downloads are filed under exactly the stable id', () => assertTransferOwner([A, B, OLD, LAN]));
-pending('approvals are set up under exactly the stable id', () => assertEnrollment([A, B, OLD, LAN]));
+test('F-1a: downloads are filed under exactly the stable id', () => assertTransferOwner([A, B, OLD, LAN]));
+test('F-1a: approvals are set up under exactly the stable id', () => assertEnrollment([A, B, OLD, LAN]));
 
 // ── Removing one computer ────────────────────────────────────────────────────
 const directory = (id) => downloadDirectory(ownerOf(id), `file of ${id}`);
@@ -238,5 +234,13 @@ async function assertRemoval({ fill, check }, ids, removed) {
 for (const [name, what] of Object.entries(REMOVAL)) {
   test(`removing a computer without a stable id clears its ${name} and no others`, () =>
     assertRemoval(what, name === 'chats' ? [OLD, OLD2, LAN] : ALL, OLD));
-  pending(`removing a computer with a stable id clears its ${name} and no others`, () => assertRemoval(what, ALL, A));
+  test(`F-1a: removing a computer with a stable id clears its ${name} and no others`, () => assertRemoval(what, ALL, A));
 }
+
+test('F-1a: removing another computer preserves the full id of the selected computer', async () => {
+  await saveOn(KINDS.chat, [A]);
+  use(B);
+  await storage.saveSelectedComputer(B);
+  await storage.removeComputerState(A);
+  assert.equal(await storage.getSelectedComputer(), B);
+});

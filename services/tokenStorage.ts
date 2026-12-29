@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import { chatKeySuffix, computerOwner } from '../lib/computerScope';
 import { clearDownloads } from './transferCache';
 import { clearApprovalKeys } from './approvalKeys';
 
@@ -7,14 +8,14 @@ const CHAT_SESSION_KEY = 'yu_chat_session';
 const PENDING_TASK_KEY = 'yu_pending_task';
 const SELECTED_KEY = 'yu_selected_computer';
 
-// Chat state is kept per cloud computer; the LAN pairing keeps the original keys.
+// The legacy LAN pairing keeps the original, unsuffixed keys.
 let scope = '';
 
-export function setComputerScope(cloudComputerId: string | null) {
-  scope = cloudComputerId ? `.${cloudComputerId}` : '';
+export function setComputerScope(id: string | null) {
+  scope = id ? chatKeySuffix(id) : '';
 }
 
-/** `'lan'` or the id of the selected cloud computer. */
+/** `'lan'` or the full id of the selected computer. */
 export async function saveSelectedComputer(id: string | null): Promise<void> {
   if (id) await SecureStore.setItemAsync(SELECTED_KEY, id);
   else await SecureStore.deleteItemAsync(SELECTED_KEY);
@@ -24,11 +25,13 @@ export async function getSelectedComputer(): Promise<string | null> {
   return SecureStore.getItemAsync(SELECTED_KEY);
 }
 
-export async function removeComputerState(cloudComputerId: string): Promise<void> {
-  clearDownloads(`cloud:${cloudComputerId}`);
-  await SecureStore.deleteItemAsync(`${CHAT_SESSION_KEY}.${cloudComputerId}`);
-  await SecureStore.deleteItemAsync(`${PENDING_TASK_KEY}.${cloudComputerId}`);
-  await clearApprovalKeys(`cloud:${cloudComputerId}`);
+export async function removeComputerState(id: string): Promise<void> {
+  const owner = computerOwner(id);
+  const suffix = chatKeySuffix(id);
+  clearDownloads(owner);
+  await SecureStore.deleteItemAsync(CHAT_SESSION_KEY + suffix);
+  await SecureStore.deleteItemAsync(PENDING_TASK_KEY + suffix);
+  await clearApprovalKeys(owner);
 }
 
 export interface Pairing {
