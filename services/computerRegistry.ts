@@ -3,6 +3,8 @@ import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { getRandomBytes } from 'expo-crypto';
 import { computerId, type Binding } from '../lib/computerBindings';
+import { isStableComputerId } from '../lib/computerScope';
+import { removeComputerState } from './tokenStorage';
 
 const notificationGroup = Platform.OS === 'ios' ? Constants.expoConfig?.extra?.keychainGroup : undefined;
 // Scope lookups as well as writes. An unscoped iOS lookup can search both groups.
@@ -19,6 +21,7 @@ const NOTIFICATION_STORE: SecureStore.SecureStoreOptions = Platform.OS === 'ios'
 const ACCOUNT_KEY = 'account';
 const PHONE_KEY = 'phone_key';
 const COMPUTERS_KEY = 'computers';
+const CLEANUP_KEY = 'computer_cleanup';
 
 export interface CloudAccount {
   token: string;
@@ -111,6 +114,29 @@ function fromLegacy(row: CloudComputer): Binding | null {
 // Failure to persist a key change must never restore the previous trust.
 const refused = new Set<string>();
 
+async function pendingCleanup(): Promise<string[]> {
+  const raw = await SecureStore.getItemAsync(CLEANUP_KEY, PRIVATE);
+  return raw ? JSON.parse(raw).filter(isStableComputerId) : [];
+}
+
+/** Run inside the registry queue. A failed list write may have left an active id marked. */
+export async function retryComputerCleanup(active: Binding[]) {
+  const pending = await pendingCleanup();
+  const failed: string[] = [];
+  for (const id of pending) {
+    if (active.some((b) => b.id === id)) continue;
+    // Approval keys share one index, so clean computers sequentially.
+    try {
+      await removeComputerState(id);
+    } catch {
+      failed.push(id);
+    }
+  }
+  if (failed.length === pending.length) return;
+  if (failed.length) await SecureStore.setItemAsync(CLEANUP_KEY, JSON.stringify(failed), PRIVATE);
+  else await SecureStore.deleteItemAsync(CLEANUP_KEY, PRIVATE);
+}
+
 export async function readBindings(): Promise<Binding[]> {
   const raw = await SecureStore.getItemAsync(COMPUTERS_KEY, PRIVATE);
   const rows: CloudComputer[] = raw ? JSON.parse(raw) : [];
@@ -126,7 +152,10 @@ export async function readBindings(): Promise<Binding[]> {
     }
     bindings.set(binding.id, binding);
   }
-  return [...bindings.values()];
+  const active = [...bindings.values()];
+  // Retry on the next read, including after a restart. A failed cleanup stays marked.
+  await retryComputerCleanup(active).catch(() => {});
+  return active;
 }
 
 export function getComputers(): Promise<CloudComputer[]> {
@@ -157,6 +186,17 @@ export async function repairSenderList() {
 /** Called inside inRegistry. Revoke before changing private state, grant only after saving it. */
 export async function writeBindings(previous: Binding[], next: Binding[]) {
   for (const b of next) if (b.cloud?.keyChanged) refused.add(b.id);
+  const removed = previous.filter((b) => !next.some((n) => n.id === b.id)).map((b) => b.id);
+  const added = next.filter((b) => !previous.some((p) => p.id === b.id));
+  if (removed.length || added.length) {
+    const pending = await pendingCleanup();
+    if (added.some((b) => pending.includes(b.id))) throw new Error('Could not clear previous computer data. Please retry.');
+    // Record the ids before removing the last channels, even if the app stops between writes.
+    if (removed.length) {
+      const ids = [...new Set([...pending, ...removed])];
+      await SecureStore.setItemAsync(CLEANUP_KEY, JSON.stringify(ids), PRIVATE);
+    }
+  }
   if (notificationGroup) {
     const trusted = new Set(senders(next).map((s) => s.id));
     const old = senders(previous);
@@ -170,4 +210,5 @@ export async function writeBindings(previous: Binding[], next: Binding[]) {
   refused.clear();
   // A grant can be retried on the next connection. The private write already succeeded.
   await updateSenders(next).catch(() => {});
+  return removed;
 }

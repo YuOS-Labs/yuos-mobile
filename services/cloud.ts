@@ -16,11 +16,10 @@ import {
 } from '../lib/computerBindings';
 import {
   asComputer, b64, getAccount, getComputers, getPhoneKey, inRegistry, readAccount, readBindings,
-  repairSenderList, unb64, writeAccount, writeBindings, type CloudAccount, type CloudComputer,
+  repairSenderList, retryComputerCleanup, unb64, writeAccount, writeBindings, type CloudAccount, type CloudComputer,
 } from './computerRegistry';
 import { RelayConnection, RelayError, type RelayRequest } from './relay/transport';
 import { reopenDirect } from './relay/directOpener';
-import { removeComputerState } from './tokenStorage';
 
 export { getAccount, getComputers, getPhoneKey, type CloudAccount, type CloudComputer };
 export { registerDirectOpener } from './relay/directOpener';
@@ -101,7 +100,7 @@ async function saveBindings(before: Binding[], after: Binding[]) {
       stopCleanup(b.id);
     }
   }
-  await writeBindings(before, after);
+  const removed = await writeBindings(before, after);
   currentIds = new Set(after.flatMap((b) => b.cloud ? [b.cloud.device_id] : []));
   for (const b of before) {
     const next = after.find((item) => item.id === b.id);
@@ -109,10 +108,8 @@ async function saveBindings(before: Binding[], after: Binding[]) {
     if (!next) cancelRelay(b.id, 'phone_authorization_required');
     else if (b.cloud && !next.cloud) cancelCloud(b.id, 'phone_authorization_required');
   }
-  // Close every lost channel before touching local data, including on partial failures.
-  for (const { id } of before) {
-    if (!after.some((b) => b.id === id)) await removeComputerState(id);
-  }
+  // Close every lost channel first. Failures stay in the private cleanup list.
+  if (removed.length) await retryComputerCleanup(after).catch(() => {});
 }
 
 async function changeAccount(next: CloudAccount | null, isCurrent: () => boolean) {
