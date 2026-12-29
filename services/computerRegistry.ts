@@ -119,8 +119,11 @@ async function pendingCleanup(): Promise<string[]> {
   return raw ? JSON.parse(raw).filter(isStableComputerId) : [];
 }
 
-/** Run inside the registry queue. A failed list write may have left an active id marked. */
-export async function retryComputerCleanup(active: Binding[]) {
+/**
+ * Run inside the registry queue. A failed list write may have left an active id marked.
+ * Resolves with the ids whose data is still there.
+ */
+export async function retryComputerCleanup(active: Binding[]): Promise<string[]> {
   const pending = await pendingCleanup();
   const failed: string[] = [];
   for (const id of pending) {
@@ -132,9 +135,10 @@ export async function retryComputerCleanup(active: Binding[]) {
       failed.push(id);
     }
   }
-  if (failed.length === pending.length) return;
+  if (failed.length === pending.length) return failed;
   if (failed.length) await SecureStore.setItemAsync(CLEANUP_KEY, JSON.stringify(failed), PRIVATE);
   else await SecureStore.deleteItemAsync(CLEANUP_KEY, PRIVATE);
+  return failed;
 }
 
 export async function readBindings(): Promise<Binding[]> {
