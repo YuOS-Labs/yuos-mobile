@@ -1,7 +1,8 @@
-// Reference implementation of two Noise handshakes, written from the Noise
+// Reference implementation of three Noise handshakes, written from the Noise
 // Protocol Framework specification (revision 34) and independent of the code
-// under test: Noise_IK_25519_ChaChaPoly_SHA256 (the relay session) and
-// Noise_N_25519_ChaChaPoly_SHA256 (sealed push notifications).
+// under test: Noise_IK_25519_ChaChaPoly_SHA256 (the relay session),
+// Noise_X_25519_ChaChaPoly_SHA256 (sealed push notifications, M6 §5) and
+// Noise_N_25519_ChaChaPoly_SHA256 (their previous version).
 // tests/noise.test.mjs checks this file against the published test vectors
 // first, then checks the app's code against this file.
 import { x25519 } from '@noble/curves/ed25519.js';
@@ -72,11 +73,12 @@ function symmetric(protocolName, prologue) {
 }
 
 const IK = 'Noise_IK_25519_ChaChaPoly_SHA256';
+const X = 'Noise_X_25519_ChaChaPoly_SHA256';
 const N = 'Noise_N_25519_ChaChaPoly_SHA256';
 
 /** IK initiator: `s` and `e` are private keys, `rs` is the responder's public key. */
-export function ikInitiator({ s, e, rs, prologue = EMPTY }) {
-  const ss = symmetric(IK, prologue);
+export function ikInitiator({ s, e, rs, prologue = EMPTY, protocol = IK }) {
+  const ss = symmetric(protocol, prologue);
   ss.mixHash(rs);
   return {
     /** -> e, es, s, ss */
@@ -103,8 +105,8 @@ export function ikInitiator({ s, e, rs, prologue = EMPTY }) {
 }
 
 /** IK responder: `s` and `e` are private keys. */
-export function ikResponder({ s, e, prologue = EMPTY }) {
-  const ss = symmetric(IK, prologue);
+export function ikResponder({ s, e, prologue = EMPTY, protocol = IK }) {
+  const ss = symmetric(protocol, prologue);
   ss.mixHash(publicKey(s));
   let re = null;
   let rs = null;
@@ -130,6 +132,13 @@ export function ikResponder({ s, e, prologue = EMPTY }) {
     hash: ss.hash,
   };
 }
+
+// X is one message with the same tokens as the first message of IK; only the name differs.
+/** X initiator (the sender): `s` and `e` are private keys, `rs` is the recipient's public key. */
+export const xInitiator = (keys) => ({ write: ikInitiator({ ...keys, protocol: X }).write });
+
+/** X responder (the recipient): `s` is its private key. Reads the payload and the sender's static public key. */
+export const xResponder = (keys) => ({ read: ikResponder({ ...keys, protocol: X }).read });
 
 /** N initiator (the sender of a sealed message): `e` is a private key, `rs` the recipient's public key. */
 export function nInitiator({ e, rs, prologue = EMPTY }) {

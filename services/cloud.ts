@@ -132,8 +132,11 @@ function editComputers(change: (current: CloudComputer[]) => CloudComputer[], ve
     // Every edit writes the entire list, including any outstanding changes.
     unsavedKeyChanges.clear();
     if (notificationGroup) {
-      const names = computers.map(({ id, name }) => ({ id, name }));
-      await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(names), NOTIFICATION_STORE);
+      // The extension identifies a sender by its key, so list only computers this phone trusts.
+      const senders = computers
+        .filter((c) => c.scanned === true && c.authorized === true && !c.keyChanged)
+        .map(({ id, name, pcPublicKey }) => ({ id, name, pc_public_key: pcPublicKey }));
+      await SecureStore.setItemAsync(COMPUTERS_KEY, JSON.stringify(senders), NOTIFICATION_STORE);
     }
     return computers;
   });

@@ -1,0 +1,14 @@
+{
+  "body_bytes": 198,
+  "body_utf8": "{\"v\":2,\"message_id\":\"00112233445566778899aabbccddeeff\",\"notification_id\":\"n-1\",\"kind\":\"approval.waiting\",\"sent_at\":1798416000,\"expires_at\":1798502400,\"title\":\"需要批准\",\"body\":\"Yu 正在等待\"}",
+  "enc": "AnsNR9k0J_gxEWB4HHxzP9ifiJcK70kNiqDuGaTLihsUD8nEtTl6L9CDqGomj1bKNX8yOmcGe5HMaaQ4OeVxm8T-BAGfTHwcNqWjgHC7l_pyVGygRMBuHP2AKV51wC7mZ7Xxvhq6Ky38byvja70VvTc-AWEA9QCzQg8hsue5LDgiU9RcQNw3iI15vmlq448Jl-2Y6oFCbVjQO-ZVbhcYhgX3UxeW7q1d0SBsNpcouoWmacW3ryBvG4x4Eg7oC7Df0MZiPNoEzkdqGscn5F3iMps-ucZ07Ai-1Lor2ogRj4g5lSJtfgz8TyVyyfY7gT9QEHtL-gAWD896Xl3T-BcX-CGSid8_hxKx9qUzbxmqWvPktbFIURSuuCLIVSgr_wYgamuWJAXl2g",
+  "envelope_bytes": 295,
+  "ephemeral_key_byte": 51,
+  "pattern": "Noise_X_25519_ChaChaPoly_SHA256",
+  "pc_key_byte": 17,
+  "pc_public_key": "e06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxM",
+  "phone_key_byte": 34,
+  "phone_public_key": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+  "prologue": "yuos-push-v2",
+  "test_only": true
+}

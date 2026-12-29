@@ -76,10 +76,12 @@ test('a tap on a notification of the current computer opens its waiting requests
   assert.deepEqual(alerts, []);
 });
 
-test('a notification that does not name a computer opens the waiting requests of the current one', async () => {
+test('a notification that does not name a computer selects and opens nothing', async (t) => {
+  const select = t.mock.method(auth(), 'selectComputer');
   tap(waiting());
-  await until(() => pushed.length > 0);
-  assert.deepEqual(pushed, [TASKS]);
+  await aMoment();
+  assert.equal(select.mock.callCount(), 0);
+  assert.deepEqual(pushed, []);
   assert.equal(auth().computer.id, 'dev-1');
 });
 
@@ -175,16 +177,22 @@ async function tappedSlowComputer() {
 }
 /** Long enough for a connection that was let through to be made and acted on. */
 const aWhile = () => sleep(600);
-for (const [which, later] of [['of the current computer', () => waiting('dev-1')], ['that does not name a computer', () => waiting()]]) {
+// A tap that names no computer opens nothing itself (F-11), and the earlier one must not either.
+for (const [which, later, opened] of [
+  ['of the current computer', () => waiting('dev-1'), [TASKS]],
+  ['that does not name a computer', () => waiting(), []],
+]) {
   finding('F-118', `a tap on a notification ${which} is not undone by an earlier tap that was still switching`, async () => {
     const open = await tappedSlowComputer();
     tap(later());
-    await until(() => pushed.length > 0);
+    if (opened.length) await until(() => pushed.length > 0);
+    else await aMoment();
+    assert.deepEqual(pushed, opened);
     assert.equal(auth().computer.id, 'dev-1');
     open();
     await aWhile();
     assert.equal(auth().computer.id, 'dev-1', 'the earlier tap took the user to its computer after all');
-    assert.deepEqual(pushed, [TASKS], 'the earlier tap opened the page again');
+    assert.deepEqual(pushed, opened, 'the earlier tap opened the page');
     assert.deepEqual(alerts, []);
     assert.equal(keychain.find('yu_selected_computer')?.value, 'dev-1', 'after a restart the app would open the computer of the earlier tap');
   });

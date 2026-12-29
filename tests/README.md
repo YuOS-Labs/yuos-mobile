@@ -129,6 +129,11 @@ is covered by `computer-cleanup.test.mjs`, downloads by F-123 in
 `download-cleanup.test.mjs`, and phone approval records and native entries
 by F-124 in `approval-cleanup.test.mjs`.
 
+F-11 (M6 protocol section 5.4) is covered by `notification-v2.test.mjs`: which
+computers the app shares with the notification extension, and which computer a
+tapped notification may open. A notification without a listed `device_id` opens
+nothing.
+
 ## Noise test vectors
 
 `vectors/noise-official.json` holds the published vectors for
@@ -142,6 +147,13 @@ reproduce the published vectors, and the app's code must then match the
 reference byte for byte. The app's `CipherState` is also run directly on the
 published transport messages.
 
-`vectors/sealed-push.json` holds known answers for the sealed push format that
-the notification extension opens. The Swift code is not run by these tests; the
-file is there for an XCTest to use.
+`vectors/sealed-push-v2.json` is the public synthetic example for M6 protocol
+section 5.6: `0x02 || Noise_X_25519_ChaChaPoly_SHA256` with the prologue
+`yuos-push-v2`. It was generated with snow. Its keys are fixed repeated bytes
+and are only for offline tests, never for real notifications. The file is an
+exact copy and must stay unchanged. `notification-v2-vector.test.mjs` computes
+the same envelope with the reference implementation and opens it again.
+
+`vectors/sealed-push.json` holds known answers for the previous format (`0x01`,
+`Noise_N`). It is kept only for the historical test in `noise.test.mjs`. These
+tests do not run the Swift code.

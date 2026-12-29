@@ -13,7 +13,6 @@ import { router, pushed, replaced } from './stubs/expo-router.mjs';
 import { alerts } from './stubs/react-native.mjs';
 
 replace('modules/approval-key', 'stores/toastStore');
-const pending = { todo: (process.env.YU_TEST_STRICT ?? '').split(',').includes('all') ? false : 'M6.R6.mobile F-11' };
 const APP = 'TEAMID0000.os.yu.mobile';
 const GROUP = `${APP}.notifications`;
 const A = 'dev-1', B = 'dev-2';
@@ -116,7 +115,7 @@ for (const [os, team] of [['ios', true], ['ios', false], ['android', true]]) {
 }
 
 for (const ids of [[], [A], [A, B]]) {
-  test(`only computers with completed handshakes are shared (${ids.length} of 2)`, pending, async (t) => {
+  test(`only computers with completed handshakes are shared (${ids.length} of 2)`, async (t) => {
     const { cloud, connect } = await setup(t);
     const scanned = (await cloud.getComputers()).sort(byId).map((c) => [c.id, c.scanned, c.authorized]);
     assert.deepEqual(scanned, [[A, true, false], [B, true, false]]);
@@ -125,7 +124,7 @@ for (const ids of [[], [A], [A, B]]) {
   });
 }
 
-test('a key change drops that computer, keeping the renamed offline peer', pending, async (t) => {
+test('a key change drops that computer, keeping the renamed offline peer', async (t) => {
   const { cloud, account, connect } = await setup(t);
   await connect(A, B);
   devices = [{ ...device(A), pc_public_key: b64(publicKey(random(32))) }, { ...device(B), name: 'Desk', online: false }];
@@ -134,7 +133,7 @@ test('a key change drops that computer, keeping the renamed offline peer', pendi
   assertList({ ...entry(B), name: 'Desk' });
 });
 
-test('revocation removes only the computer that no longer authorizes this phone', pending, async (t) => {
+test('revocation removes only the computer that no longer authorizes this phone', async (t) => {
   const { cloud, connect } = await setup(t);
   await connect(A, B);
   cloud.closeRelay(A);
@@ -147,7 +146,7 @@ test('revocation removes only the computer that no longer authorizes this phone'
 // Refresh normally clears authorization along with a key change or missing scan.
 // Vary one flag on a real private record to check each predicate independently.
 for (const flag of [{ scanned: false }, { keyChanged: true }]) {
-  test(`authorization alone is insufficient with ${JSON.stringify(flag)}`, pending, async (t) => {
+  test(`authorization alone is insufficient with ${JSON.stringify(flag)}`, async (t) => {
     const { cloud, account, connect } = await setup(t);
     await connect(A, B);
     const records = await cloud.getComputers();
@@ -218,20 +217,20 @@ async function listener(t, status = 'unlocked') {
   return { ...ctx, asked, lock, check };
 }
 
-for (const [label, fields, options = pending] of [
+for (const [label, fields] of [
   ['missing device_id', {}], ['empty id', { device_id: '' }], ['blank id', { device_id: ' \t ' }],
   ['null id', { device_id: null }], ['number', { device_id: 1 }], ['array', { device_id: [B] }],
   ['object', { device_id: { id: B } }], ['unknown id', { device_id: 'dev-7' }], ['padded id', { device_id: ` ${B} ` }],
-  ['non-waiting notification', { kind: 'task.done', device_id: B }, {}],
+  ['non-waiting notification', { kind: 'task.done', device_id: B }],
 ]) {
-  test(`${label} cannot select or open any computer`, options, async (t) => {
+  test(`${label} cannot select or open any computer`, async (t) => {
     const { check } = await listener(t);
     tap({ ...waiting, ...fields });
     await check({ selected: [] });
   });
 }
 
-test('a removed computer is ineligible even while the current reference remains', pending, async (t) => {
+test('a removed computer is ineligible even while the current reference remains', async (t) => {
   const { cloud, account, auth, useAuthStore, check } = await listener(t);
   await cloud.removeComputer(account, A);
   useAuthStore.setState({ computers: await cloud.getComputers() });
