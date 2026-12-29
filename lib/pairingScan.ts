@@ -1,4 +1,5 @@
 import { parsePairingAddress } from '../services/api';
+import { parsePairingClaim } from './pairingClaim';
 
 type PairingScan =
   | { kind: 'lan'; url: string; code: string }
@@ -21,15 +22,8 @@ export function parsePairingScan(raw: string): PairingScan | null {
       const params = new URLSearchParams(raw.slice('yuos://pair?'.length));
       return lan(field(params, 'url'), field(params, 'code'));
     }
-    if (raw.startsWith('yuos://bind?')) {
-      const query = raw.slice('yuos://bind?'.length);
-      // The claim service reads only the part between the first two question marks.
-      if (/[?#]/.test(query)) return null;
-      const params = new URLSearchParams(query);
-      const pairingId = field(params, 'p');
-      if (!/^[A-Za-z0-9_-]{1,128}$/.test(pairingId) || !field(params, 'k').trim() || !field(params, 't').trim()) return null;
-      return { kind: 'cloud', pairingId };
-    }
+    const claim = parsePairingClaim(raw);
+    if (claim) return { kind: 'cloud', pairingId: claim.pairingId };
     const value = JSON.parse(raw);
     return lan(value?.url, value?.code);
   } catch {

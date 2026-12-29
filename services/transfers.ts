@@ -10,6 +10,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { Directory, File } from 'expo-file-system';
 import { downloadDirectory } from './transferCache';
 import { type ComputerMeta, ComputerChangedError, requestsForCurrentComputer } from './api';
+import TransferDigest, { type Sha256 } from '../modules/transfer-digest';
 import { useToastStore } from '../stores/toastStore';
 
 const MIB = 1024 * 1024;
@@ -139,9 +140,19 @@ async function readStat(target: Target, path: string, check: () => void): Promis
   }
 }
 
-// Rebuild the incremental hash without loading a large cached file into memory.
-async function hashLocal(file: File, size: number, check: () => void) {
+function createDownloadHash(): Sha256 {
+  // Only an absent module or the web uses JS. Native failures must stop the download.
+  if (Platform.OS !== 'web' && TransferDigest !== null) return new TransferDigest.Sha256();
   const hash = sha256.create();
+  return {
+    update: (bytes) => hash.update(bytes),
+    digest: () => bytesToHex(hash.digest()),
+    release: () => hash.destroy(),
+  };
+}
+
+// Rebuild the incremental hash without loading a large cached file into memory.
+async function hashLocal(file: File, size: number, hash: Sha256, check: () => void) {
   const handle = file.open();
   try {
     let offset = 0;
@@ -155,7 +166,6 @@ async function hashLocal(file: File, size: number, check: () => void) {
         check();
       }
     }
-    return hash;
   } finally {
     handle.close();
   }
@@ -167,28 +177,33 @@ async function fillPart(
   if (!part.exists) part.create();
   let offset = part.size;
   if (offset > stat.size) return false;
-  const hash = await hashLocal(part, offset, check);
-  check();
-  const query = 'path=' + encodeURIComponent(stat.path) + '&sha256=' + stat.sha256;
-  const handle = part.open();
+  const hash = createDownloadHash();
   try {
-    while (offset < stat.size) {
-      onProgress(offset / stat.size);
-      const bytes = await retry(() => {
+    await hashLocal(part, offset, hash, check);
+    check();
+    const query = 'path=' + encodeURIComponent(stat.path) + '&sha256=' + stat.sha256;
+    const handle = part.open();
+    try {
+      while (offset < stat.size) {
+        onProgress(offset / stat.size);
+        const bytes = await retry(() => {
+          check();
+          return target.requestBytes('/api/transfers/file?' + query + '&offset=' + offset + '&length=' + CHUNK);
+        }, transientDownload);
         check();
-        return target.requestBytes('/api/transfers/file?' + query + '&offset=' + offset + '&length=' + CHUNK);
-      }, transientDownload);
-      check();
-      if (!bytes.length || bytes.length > Math.min(CHUNK, stat.size - offset)) return false;
-      handle.offset = offset;
-      handle.writeBytes(bytes);
-      hash.update(bytes);
-      offset += bytes.length;
+        if (!bytes.length || bytes.length > Math.min(CHUNK, stat.size - offset)) return false;
+        handle.offset = offset;
+        handle.writeBytes(bytes);
+        hash.update(bytes);
+        offset += bytes.length;
+      }
+    } finally {
+      handle.close();
     }
+    return part.size === stat.size && hash.digest() === stat.sha256;
   } finally {
-    handle.close();
+    hash.release();
   }
-  return part.size === stat.size && bytesToHex(hash.digest()) === stat.sha256;
 }
 
 // Different links can resolve to the same staging file. Only one active
@@ -236,9 +251,14 @@ async function downloadFile(
       const file = new File(destination, !name || name === '.' || name === '..' ? 'download' : name);
       if (file.exists) {
         if (file.size === stat.size) {
-          const hash = await hashLocal(file, stat.size, check);
-          check();
-          if (bytesToHex(hash.digest()) === stat.sha256) return file.uri;
+          const hash = createDownloadHash();
+          try {
+            await hashLocal(file, stat.size, hash, check);
+            check();
+            if (hash.digest() === stat.sha256) return file.uri;
+          } finally {
+            hash.release();
+          }
         }
         file.delete();
       }

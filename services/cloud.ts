@@ -10,6 +10,7 @@ import * as Application from 'expo-application';
 import { getRandomBytes } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { hmac } from '@noble/hashes/hmac.js';
+import { parsePairingClaim } from '../lib/pairingClaim';
 import { publicKey } from './relay/noise';
 import { removeComputerState } from './tokenStorage';
 import { RelayConnection, RelayError, type RelayRequest } from './relay/transport';
@@ -62,16 +63,16 @@ const unb64 = (text: string) =>
   Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
 export class CloudError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public code?: string) {
     super(message);
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown, token?: string): Promise<T> {
+function cloudRequest(method: string, path: string, body?: unknown, token?: string) {
   if (!CLOUD_SERVER) {
     throw new CloudError(503, 'Cloud access is not configured in this build. Set YUOS_CLOUD_SERVER and rebuild.');
   }
-  const resp = await fetch(`${CLOUD_SERVER}${path}`, {
+  return fetch(`${CLOUD_SERVER}${path}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
@@ -79,6 +80,10 @@ async function call<T>(method: string, path: string, body?: unknown, token?: str
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+}
+
+async function call<T>(method: string, path: string, body?: unknown, token?: string): Promise<T> {
+  const resp = await cloudRequest(method, path, body, token);
   const text = await resp.text();
   const data = text ? JSON.parse(text) : undefined;
   if (!resp.ok) throw new CloudError(resp.status, data?.error ?? `Request failed (${resp.status})`);
@@ -303,20 +308,67 @@ export async function refreshComputers(account: CloudAccount): Promise<CloudComp
   }, session);
 }
 
+function claimErrorMessage(code?: string): string {
+  switch (code) {
+    case 'unauthorized': return 'Please sign in again.';
+    case 'invalid_request': return 'This QR code is invalid. Generate a new one.';
+    case 'version_mismatch': return 'Please update Yu.';
+    case 'pairing_not_found': return 'This QR code is no longer valid. Generate a new one on your computer.';
+    case 'invalid_proof': return 'This QR code is incorrect. Scan it again.';
+    case 'pairing_claimed': return 'This QR code has already been used. Generate a new one on your computer.';
+    case 'pairing_expired': return 'This QR code has expired. Generate a new one.';
+    case 'account_not_allowed':
+      return 'This account cannot add this computer. Check which account you are signed in to, or generate a new QR code on the computer.';
+    default: return 'Could not claim the computer.';
+  }
+}
+
+function claimProof(pairingId: string, accountId: string, secret: string): string {
+  const utf8 = new TextEncoder();
+  // TextEncoder replaces unpaired surrogates, which would change the account ID.
+  const accountBytes = typeof accountId === 'string' && !/[\uD800-\uDFFF]/u.test(accountId)
+    ? utf8.encode(accountId) : null;
+  if (!accountBytes?.length || accountBytes.length > 128) throw new Error(claimErrorMessage('unauthorized'));
+
+  const mac = hmac.create(sha256, sha256(unb64(secret)));
+  for (const bytes of [utf8.encode('yuos-pairing-claim-v2'), utf8.encode(pairingId), accountBytes]) {
+    const length = new Uint8Array(4);
+    new DataView(length.buffer).setUint32(0, bytes.length, false);
+    mac.update(length).update(bytes);
+  }
+  return b64(mac.digest());
+}
+
+async function requestClaim(pairingId: string, proof: string, token: string): Promise<ServerDevice> {
+  let resp: Response;
+  try {
+    resp = await cloudRequest('POST', `/v1/pairings/${pairingId}/claim`, { version: 2, proof }, token);
+  } catch (error) {
+    if (error instanceof CloudError) throw error;
+    throw new Error(claimErrorMessage());
+  }
+
+  // The confirmation page displays the message directly. Never pass on server text.
+  const data = await resp.json().catch(() => undefined);
+  if (resp.status !== 200) {
+    const code = typeof data?.code === 'string' ? data.code : undefined;
+    throw new CloudError(resp.status, claimErrorMessage(code), code);
+  }
+  if (typeof data?.id !== 'string' || !data.id || typeof data.name !== 'string'
+      || typeof data.online !== 'boolean' || typeof data.pc_public_key !== 'string') {
+    throw new CloudError(resp.status, claimErrorMessage());
+  }
+  return data;
+}
+
 /** Claims a computer from its `yuos://bind?p=&k=&t=` QR code. */
 export async function claimComputer(account: CloudAccount, uri: string): Promise<CloudComputer> {
   const session = accountVersion;
-  const query = uri.startsWith('yuos://bind?') ? new URLSearchParams(uri.split('?')[1]) : null;
-  const pairingId = query?.get('p');
-  const pcPublicKey = query?.get('k');
-  const secret = query?.get('t');
-  if (!pairingId || !/^[A-Za-z0-9_-]{1,128}$/.test(pairingId) || !pcPublicKey || !secret) {
-    throw new Error('This is not a Yu computer code.');
-  }
-  const encoder = new TextEncoder();
-  const message = encoder.encode(`yuos pairing claim v1\0${pairingId}${account.accountId}`);
-  const proof = hmac(sha256, sha256(unb64(secret)), message);
-  const device = await call<ServerDevice>('POST', `/v1/pairings/${pairingId}/claim`, { proof: b64(proof) }, account.token);
+  const claim = parsePairingClaim(uri);
+  if (!claim) throw new Error(claimErrorMessage('invalid_request'));
+  const { pairingId, pcPublicKey, secret } = claim;
+  const proof = claimProof(pairingId, account.accountId, secret);
+  const device = await requestClaim(pairingId, proof, account.token);
   if (device.pc_public_key !== pcPublicKey) throw new Error('The computer key does not match the code.');
   const computer: CloudComputer = {
     id: device.id,
