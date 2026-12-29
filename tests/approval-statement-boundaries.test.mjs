@@ -11,7 +11,6 @@ import { XMLHttpRequest, streams } from './stubs/xml-http-request.mjs';
 replace('modules/approval-key', 'stores/toastStore');
 globalThis.XMLHttpRequest = XMLHttpRequest;
 const { agentPermission, approvalText, reviewCard, verifyStatement } = await repo('lib/approvalStatement.ts');
-const pc = 'http://127.0.0.1:31001';
 const session = { id: 'chat', created_ms: 0 };
 const phone = 'ph-' + 'a'.repeat(32);
 const once = { kind: 'allow_once', id: 'yes', name: 'Once' };
@@ -108,15 +107,16 @@ test('the statement binds the offered option, phone, challenge and exact 60-seco
 });
 
 /** Exercise the production decision path with an in-memory computer and the existing native stand-in. */
-async function setup(t, checkingVersion) {
+async function setup(t, checkingVersion, openChat = true) {
   keychain.reset();
   native.reset();
   native.phone.sign = 'test-signature';
+  let pc = 'http://127.0.0.1:31001';
   const world = {
-    reviews: [yu], sign: () => ({}), change: {}, asks: [], signatures: [], denials: [], offset: 0,
+    reviews: [yu], sign: () => ({}), change: {}, asks: [], signatures: [], denials: [], offset: 0, reads: 0,
   };
   const now = Date.now;
-  t.mock.method(Date, 'now', () => now() + world.offset);
+  t.mock.method(Date, 'now', () => (world.now ?? now()) + world.offset);
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const { pathname, origin } = new URL(url);
     assert.equal(origin, pc);
@@ -125,19 +125,32 @@ async function setup(t, checkingVersion) {
     switch (pathname) {
       case '/api/auth/token': return reply({ access_token: 'test', expires_at: Math.floor(Date.now() / 1000) + 3600 });
       case '/api/meta':
-        if (checkingVersion && !world.connected) return reply({ features: { enrollment_code: 2 } });
+        if (checkingVersion && !world.connected) {
+          return reply({ features: { enrollment_code: 2, approval_statement: world.initialVersion } });
+        }
+        if (world.connected) world.reads++;
+        if (typeof checkingVersion === 'function') return checkingVersion(world);
         await checkingVersion;
         return reply({ features: { approval_statement: 2, enrollment_code: 2 } });
       case '/api/phone-approvals':
         return reply(init.method === 'POST' ? { id: phone, expires_at: Math.floor(Date.now() / 1000) + 300 } : { phones: [{ id: phone }] });
       case '/api/approvals/reviews': {
+        if (world.offline) throw new TypeError('fetch failed');
         const reviews = structuredClone(world.reviews);
         await world.holdPoll;
         return reply({ reviews, app_reviews: [], system_reviews: [] });
       }
+      case '/api/phone-approvals/challenge':
       case '/api/phone-approvals/challenge-agent': {
         world.asks.push(body);
-        const s = statement({ challenge: String(world.asks.length).padStart(32, '0'), ...world.change });
+        const challenge = String(world.asks.length).padStart(32, '0');
+        let s = statement({ id: body.request, session: body.session, challenge, ...world.change });
+        if (body.id) {
+          const { choices, requires_administrator, ...review } = world.reviews.find((r) => r.id === body.id);
+          const { issued_at, expires_at } = s;
+          s = { ...review, choice: body.choice, challenge, phone, computer: 'Desk', issued_at, expires_at,
+            purpose: 'yuos-phone-approval-v2', ...world.change };
+        }
         await world.holdChallenge;
         return reply({ challenge: s.challenge, statement: b64(JSON.stringify(s)) });
       }
@@ -162,16 +175,23 @@ async function setup(t, checkingVersion) {
   const store = approvals.getState;
   const card = () => agents.getState().permissions[0];
   const emit = (...events) => streams[0].emit(...events);
-  await auth.getState().pair(pc, 'test-code');
-  world.connected = true;
+  const pair = async (address, initialVersion) => {
+    pc = address;
+    Object.assign(world, { initialVersion, connected: false });
+    await auth.getState().pair(address, 'test-code');
+    world.connected = true;
+  };
+  await pair(pc);
   await store().enroll();
   await store().pollEnrollment();
   toasts.length = 0;
-  void chat.followAgentChat(session);
-  await until(() => streams.length);
-  emit(event);
-  await until(() => checkingVersion ? card() : card()?.choices.length);
-  return Object.assign(world, { store, card, emit, chat, allow: () => store().allow(card(), 'allow_once') });
+  if (openChat) {
+    void chat.followAgentChat(session);
+    await until(() => streams.length);
+    emit(event);
+    await until(() => checkingVersion ? card() : card()?.choices.length);
+  }
+  return Object.assign(world, { store, card, emit, chat, pair, agents: agents.getState, allow: () => store().allow(card(), 'allow_once') });
 }
 
 test('duplicate taps and a status snapshot of the same request lead to one submission', async (t) => {
@@ -267,6 +287,213 @@ test('an expired statement is never signed or sent and the next tap obtains a fr
   native.phone.sign = 'next';
   await app.allow();
   assert.deepEqual(app.signatures, [{ challenge: '3'.padStart(32, '0'), signature: 'next' }]);
+});
+
+// A small difference between the two wall clocks is normal. The expiry itself stays fixed.
+for (const seconds of [0.5, 1, 2, 5]) {
+  test(`a phone ${seconds}s behind can unlock and submit a fresh statement`, async (t) => {
+    const app = await setup(t);
+    const issued_at = Math.floor(Date.now() / 1000);
+    app.now = (issued_at - seconds) * 1000;
+    app.change = { issued_at, expires_at: issued_at + 60 };
+    await app.allow();
+    assert.deepEqual([app.asks.length, native.signatures.length, app.signatures.length], [1, 1, 1]);
+    assert.deepEqual(toasts, []);
+  });
+}
+
+test('a statement outside the clock tolerance cannot be signed, and a fast phone can still approve before expiry', async (t) => {
+  const app = await setup(t);
+  const issued_at = Math.floor(Date.now() / 1000);
+  app.change = { issued_at, expires_at: issued_at + 60 };
+  app.now = issued_at * 1000 - 5001;
+  await app.allow();
+  assert.deepEqual([native.signatures.length, app.signatures.length], [0, 0]);
+  app.now = (issued_at + 58) * 1000;
+  await app.allow();
+  assert.deepEqual([native.signatures.length, app.signatures.length], [1, 1]);
+});
+
+test('the same clock tolerance applies after unlocking, without extending expiry', async (t) => {
+  const app = await setup(t, undefined, false);
+  app.now = Math.floor(Date.now() / 1000) * 1000;
+  for (const [offset, expected] of [[-20_000, 0], [60_000, 0], [-5_000, 1]]) {
+    app.offset = 0;
+    await app.store().refresh();
+    native.phone.sign = () => { app.offset = offset; return 'test-signature'; };
+    await app.store().allow(app.store().reviews[0], 'allow_once');
+    assert.equal(app.signatures.length, expected);
+  }
+  assert.equal(native.signatures.length, 3);
+});
+
+const supported = () => Response.json({ features: { approval_statement: 2 } });
+for (const [problem, first, hint] of [
+  ['an old computer', () => Response.json({ features: { enrollment_code: 2 } }), /update.*computer/i],
+  ['a lost connection', () => { throw new TypeError('fetch failed'); }, /could not.*check|reconnect/i],
+  ['a 401 on the version check', () => Response.json({ error: 'server text' }, { status: 401 }), /could not.*check|reconnect/i],
+]) {
+  const meta = ({ reads }) => reads === 1 ? first() : supported();
+  for (const reconnect of [false, true]) {
+    const retry = reconnect ? 'reconnecting' : 'receiving a new request';
+    test(`agent cards recover from ${problem} after ${retry}, with one read per request`, async (t) => {
+      const app = await setup(t, meta);
+      await until(() => app.card()?.unavailable || app.card()?.choices.length);
+      assert.match(app.card().unavailable, hint);
+      assert.deepEqual(app.card().choices, []);
+      await app.allow();
+      app.emit({ type: 'status', running: true, pending_permissions: [event] });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(app.reads, 1);
+      assert.deepEqual(app.asks, []);
+      if (reconnect) {
+        const previous = streams[0];
+        void app.chat.followAgentChat(session);
+        await until(() => streams.length && streams[0] !== previous);
+      }
+      const id = reconnect ? event.request_id : 'new';
+      app.emit({ ...event, request_id: id });
+      const next = () => app.agents().permissions.find((p) => p.id === id);
+      await until(() => next()?.choices.length || next()?.unavailable);
+      assert.equal(app.reads, 2);
+      assert.deepEqual(next().choices, ['allow_once']);
+      await app.store().allow(next(), 'allow_once');
+      assert.deepEqual([app.reads, app.asks.length, app.signatures.length], [2, 1, 1]);
+    });
+
+    test(`Yu cards recover from ${problem} after ${retry}, with one read per request`, async (t) => {
+      const app = await setup(t, meta, false);
+      await app.store().refresh();
+      const original = app.store().reviews[0];
+      assert.match(original.unavailable, hint);
+      assert.deepEqual(original.choices, []);
+      await app.store().allow(original, 'allow_once');
+      await app.store().refresh();
+      assert.equal(app.reads, 1);
+      assert.deepEqual(app.asks, []);
+      if (reconnect) {
+        app.offline = true;
+        await app.store().refresh();
+        app.offline = false;
+      } else {
+        app.reviews = [yu, { ...yu, id: 'new' }];
+      }
+      await app.store().refresh();
+      assert.equal(app.reads, 2);
+      const next = app.store().reviews.at(-1);
+      assert.ok(next.choices.includes('allow_once'));
+      await app.store().allow(next, 'allow_once');
+      assert.deepEqual([app.reads, app.asks.length, app.signatures.length], [2, 1, 1]);
+    });
+  }
+}
+
+test('a late version read for an agent cannot disable a separate Yu approval or enrollment', async (t) => {
+  const first = gate();
+  const app = await setup(t, async ({ reads }) => {
+    if (reads > 1) return supported();
+    await first.passed;
+    throw new TypeError('fetch failed');
+  });
+  const pending = app.store().refresh();
+  await new Promise((resolve) => setImmediate(resolve));
+  first.open();
+  await pending;
+  await until(() => app.card()?.unavailable);
+  assert.equal(app.reads, 2);
+  assert.doesNotMatch(app.card().unavailable, /update/i);
+  assert.ok(app.store().reviews[0].choices.includes('allow_once'));
+  await app.store().enroll();
+  assert.ok(app.store().enrollment?.code);
+  assert.equal(app.reads, 2);
+});
+
+test('checking the version again after a reconnect preserves a computer-only decision', async (t) => {
+  const app = await setup(t, supported, false);
+  await app.store().refresh();
+  app.signStatus = 409;
+  app.sign = () => ({ code: 'approval_computer_only' });
+  await app.store().allow(app.store().reviews[0], 'allow_once');
+  assert.deepEqual(app.store().reviews[0].choices, []);
+  app.offline = true;
+  await app.store().refresh();
+  app.offline = false;
+  await app.store().refresh();
+  assert.equal(app.reads, 2);
+  assert.deepEqual(app.store().reviews[0].choices, []);
+  assert.match(app.store().reviews[0].unavailable, /decide on your computer/i);
+});
+
+test('overlapping polls share one read until the pending revision changes', async (t) => {
+  const first = gate();
+  const app = await setup(t, async ({ reads }) => {
+    if (reads > 1) return supported();
+    await first.passed;
+    return Response.json({ features: {} });
+  }, false);
+  app.reviews = [yu, structuredClone(yu)];
+  const a = app.store().refresh();
+  await until(() => app.reads === 1);
+  const b = app.store().refresh();
+  await new Promise((resolve) => setImmediate(resolve));
+  first.open();
+  await Promise.all([a, b]);
+  assert.equal(app.reads, 1);
+  assert.equal(app.store().reviews.length, 1);
+  assert.deepEqual(app.store().reviews[0].choices, []);
+  app.reviews = [{ ...yu, revision: '18446744073709551614' }];
+  await app.store().refresh();
+  await app.store().allow(app.store().reviews[0], 'allow_once');
+  assert.deepEqual([app.reads, app.asks.length, app.signatures.length], [2, 1, 1]);
+});
+
+test('one stalled version check does not hold up the next Yu request or restore a decided card', async (t) => {
+  const first = gate();
+  const app = await setup(t, async ({ reads }) => {
+    if (reads > 1) return supported();
+    await first.passed;
+    throw new TypeError('fetch failed');
+  }, false);
+  const original = app.store().refresh();
+  await until(() => app.reads === 1);
+  app.reviews = [yu, { ...yu, id: 'later' }];
+  const next = app.store().refresh();
+  await until(() => app.reads === 2);
+  await new Promise((resolve) => setImmediate(resolve));
+  const ready = app.store().reviews.find((r) => r.id === 'later');
+  try {
+    assert.ok(ready?.choices.includes('allow_once'));
+    await app.store().allow(ready, 'allow_once');
+    assert.deepEqual([app.reads, app.asks.length, app.signatures.length], [2, 1, 1]);
+  } finally {
+    first.open();
+    await Promise.all([original, next]);
+  }
+  assert.deepEqual(app.store().reviews.map((r) => r.id), [yu.id]);
+  assert.match(app.store().reviews[0].unavailable, /reconnect/i);
+});
+
+test('a late positive read from the first computer does not authorize the same ID on the next', async (t) => {
+  const first = gate();
+  const app = await setup(t, async ({ reads }) => {
+    if (reads === 1) await first.passed;
+    if (reads === 2) return Response.json({ features: { approval_statement: '2' } });
+    return supported();
+  }, false);
+  const previous = app.store().refresh();
+  await until(() => app.reads === 1);
+  await app.pair('http://127.0.0.1:31002', 1);
+  await app.store().refresh();
+  first.open();
+  await previous;
+  const card = app.store().reviews[0];
+  assert.match(card.unavailable, /update.*computer/i);
+  await app.store().allow(card, 'allow_once');
+  assert.deepEqual([app.reads, app.asks.length], [2, 0]);
+  app.reviews = [{ ...yu, id: 'later' }];
+  await app.store().refresh();
+  assert.equal(app.reads, 3);
+  assert.ok(app.store().reviews[0].choices.includes('allow_once'));
 });
 
 test('a late poll cannot restore a denied review or replace a newer revision', async (t) => {

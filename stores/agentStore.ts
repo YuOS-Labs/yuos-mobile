@@ -4,7 +4,7 @@
  */
 import { create } from 'zustand';
 import { listAgents, supportsApprovalStatements, type AgentPermission, type AgentSession, type ExternalAgent } from '../services/api';
-import { agentPermission, COMPUTER_ONLY, TOO_LONG, UPDATE_COMPUTER, type PermissionEvent } from '../lib/approvalStatement';
+import { agentPermission, approvalVersionProblem, COMPUTER_ONLY, TOO_LONG, type PermissionEvent } from '../lib/approvalStatement';
 
 interface AgentState {
   agents: ExternalAgent[];
@@ -67,7 +67,8 @@ export function receivePermission(session: string, event: PermissionEvent) {
   if (old) replacePermission(old, waiting);
   else useAgentStore.setState({ permissions: [...state.permissions, waiting] });
   void supportsApprovalStatements().then((supported) => {
-    if (!supported) replacePermission(waiting, { ...waiting, unavailable: UPDATE_COMPUTER });
+    const unavailable = approvalVersionProblem(supported);
+    if (unavailable) replacePermission(waiting, { ...waiting, unavailable });
     else if (!card.unavailable) replacePermission(waiting, card);
   });
 }

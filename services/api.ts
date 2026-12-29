@@ -496,20 +496,24 @@ export interface ApprovalReview {
 export type SignedChoice = 'allow_once' | 'allow_session';
 export type ApprovalChallenge = { challenge: string; statement: string };
 
-// Each selection starts with its own meta response. Share a single follow-up read across cards.
-let approvalCheck: { selection: number; supported: Promise<boolean> } | undefined;
+// Only the version announced at selection applies to every request. A follow-up belongs to its card.
+let approvalSelection: number | undefined;
 export function setApprovalVersion(version?: number) {
-  approvalCheck = version === undefined ? undefined : { selection, supported: Promise.resolve(version === 2) };
+  approvalSelection = version === 2 ? selection : undefined;
 }
 
-export async function supportsApprovalStatements() {
-  if (approvalCheck?.selection !== selection) {
-    const supported = getMeta(requestsForCurrentComputer().request)
-      .then((meta) => meta?.features?.approval_statement === 2, () => false);
-    approvalCheck = { selection, supported };
+/** null means the version could not be read, e.g. while the computer is offline. */
+export async function supportsApprovalStatements(): Promise<boolean | null> {
+  if (approvalSelection === selection) return true;
+  try {
+    const route = requestsForCurrentComputer();
+    // This is already the card's one follow-up read, even if the LAN token is refused.
+    const meta = await getMeta((path, init) => request(path, init, route.checkComputer, false));
+    route.checkComputer();
+    return meta ? meta.features?.approval_statement === 2 : null;
+  } catch {
+    return null;
   }
-  const check = approvalCheck;
-  return await check.supported && check.selection === selection;
 }
 
 /** A new decision always starts with a new tap, including after a 401. */

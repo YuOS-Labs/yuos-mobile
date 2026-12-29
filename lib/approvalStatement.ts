@@ -7,7 +7,11 @@ export function sameCard(a: Approval | null, b: Approval) {
   return a === b || (!!a && 'session' in a && 'session' in b && a.instance === b.instance);
 }
 
-export const UPDATE_COMPUTER = 'Update Yu OS on your computer to approve from this phone.';
+export function approvalVersionProblem(supported: boolean | null) {
+  if (supported === null) return 'Could not check the approval version. Reconnect to your computer.';
+  if (!supported) return 'Update Yu OS on your computer to approve from this phone.';
+}
+
 export const COMPUTER_ONLY = 'Decide on your computer.';
 export const TOO_LONG = 'This request is too long to show in full. You can only deny it.';
 export const NOT_PENDING = 'This request was already handled or cancelled.';
@@ -84,7 +88,7 @@ function validReview(r: ApprovalReview) {
     Array.isArray(r.choices) && r.choices.every(text) && r.requires_administrator === false;
 }
 
-function sameReview(a: ApprovalReview, b: Partial<ApprovalReview>) {
+export function sameReview(a: ApprovalReview, b: Partial<ApprovalReview>) {
   const { details } = b;
   return yuFields.every((key) => a[key] === b[key]) && a.task_id === b.task_id &&
     Array.isArray(details) && a.details.length === details.length &&
@@ -92,8 +96,8 @@ function sameReview(a: ApprovalReview, b: Partial<ApprovalReview>) {
 }
 
 /** A poll of the same request must not interrupt an unlock or restore a disallowed choice. */
-export function reviewCard(r: ApprovalReview, supported: boolean, old?: ApprovalReview): ApprovalReview {
-  const unavailable = !supported ? UPDATE_COMPUTER : !validReview(r) ? UNAVAILABLE : undefined;
+export function reviewCard(r: ApprovalReview, supported: boolean | null, old?: ApprovalReview): ApprovalReview {
+  const unavailable = approvalVersionProblem(supported) ?? (!validReview(r) ? UNAVAILABLE : undefined);
   const card = {
     ...r, label: text(r.label) ? r.label : 'Permission requested',
     target: text(r.target) ? r.target : '', reason: text(r.reason) ? r.reason : '',
@@ -123,6 +127,12 @@ function decodeStatement(encoded: string) {
   }
 }
 
+const STATEMENT_SECONDS = 60;
+const CLOCK_SKEW_SECONDS = 5; // Allow a slow phone at issuance only. Never extend expiry.
+export function statementTooEarly(expiresAt: number, now: number) {
+  return expiresAt - STATEMENT_SECONDS > now + CLOCK_SKEW_SECONDS;
+}
+
 /** Only the original encoded statement goes to the native signer. */
 export function verifyStatement(
   { challenge, statement }: ApprovalChallenge, card: Approval, choice: SignedChoice, phone: string,
@@ -131,7 +141,7 @@ export function verifyStatement(
   if (!s || !text(challenge) || !/^[0-9a-fA-F]{32}$/.test(challenge) || s.challenge !== challenge ||
       !text(phone) || !/^ph-[0-9a-fA-F]{32}$/.test(phone) || s.phone !== phone || !text(s.computer) ||
       !Number.isSafeInteger(s.issued_at) || !Number.isSafeInteger(s.expires_at) ||
-      s.expires_at - s.issued_at !== 60 || s.issued_at > Date.now() / 1000 ||
+      s.expires_at - s.issued_at !== STATEMENT_SECONDS || statementTooEarly(s.expires_at, Date.now() / 1000) ||
       !text(s.id) || !s.id || s.id !== card.id || s.choice !== choice ||
       !card.choices.includes(choice) || card.unavailable) return null;
   if ('session' in card) {

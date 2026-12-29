@@ -5,7 +5,7 @@ import { randomUUID } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha2.js';
 import approvalKey, { type UnlockMethod } from '../modules/approval-key';
 import {
-  approvalText, COMPUTER_ONLY, NOT_PENDING, reviewCard, sameCard, TOO_LONG, UPDATE_COMPUTER, verifyStatement, type Approval,
+  approvalText, COMPUTER_ONLY, NOT_PENDING, reviewCard, sameCard, sameReview, statementTooEarly, TOO_LONG, verifyStatement, type Approval,
 } from '../lib/approvalStatement';
 import { followAgentChat } from '../services/agentChat';
 import * as api from '../services/api';
@@ -80,6 +80,7 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
   const discard = (key: PhoneKey) => writeKey(() => forgetKey(key)).catch(() => toast('Could not remove the approval key.'));
 
   let refreshId = 0;
+  let reviewChecks = new Map<string, { revision: string; task: string | null; read: Promise<boolean | null> }>();
   let deciding: { card: Approval; canDeny: boolean } | null = null;
   const unconfirmed = new Set<string>();
   const shown = (card: Approval) => 'session' in card
@@ -93,6 +94,7 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
     } else {
       refreshId++;
       unconfirmed.delete(card.id);
+      if (!unavailable) reviewChecks.delete(card.id);
       set((s) => ({ reviews: unavailable
         ? s.reviews.map((r) => r === card ? { ...r, unavailable, choices: [] } : r)
         : s.reviews.filter((r) => r !== card) }));
@@ -144,7 +146,7 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
           throw new api.ComputerChangedError();
         }
         const now = Date.now() / 1000;
-        if (expires !== null && (now < expires - 60 || now >= expires)) {
+        if (expires !== null && (statementTooEarly(expires, now) || now >= expires)) {
           throw Object.assign(new Error(), { errorCode: 'approval_expired' });
         }
       };
@@ -152,12 +154,7 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
         submitting = true;
         await ('session' in card ? api.declineAgent(card, check) : api.denyApproval(card, check));
       } else {
-        const supported = await api.supportsApprovalStatements();
-        check();
-        if (!supported) {
-          finish(card, UPDATE_COMPUTER);
-          return toast(UPDATE_COMPUTER);
-        }
+        // Only a checked card offers an allow choice. Never reread its version on a tap.
         const phone = await get().loadPhone();
         check();
         if (!phone) return await get().enroll();
@@ -233,6 +230,7 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
 
     reset: () => {
       refreshId++;
+      reviewChecks.clear();
       deciding = null;
       unconfirmed.clear();
       void get().cancelEnrollment();
@@ -246,23 +244,47 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => {
       const route = api.requestsForCurrentComputer();
       if (route.computer !== owner) return;
       const pending = await api.listApprovals(route.request).catch(() => null);
-      if (!Array.isArray(pending?.reviews) || id !== refreshId) return;
+      if (id !== refreshId) return;
+      if (!Array.isArray(pending?.reviews)) {
+        reviewChecks.clear(); // Check again when the list reconnects.
+        return;
+      }
       const requests = pending.reviews.filter((r) => typeof r?.id === 'string' && r.id && !r.requires_administrator && !('session' in r));
-      const supported = requests.length > 0 && await api.supportsApprovalStatements();
-      if (id !== refreshId || approvalOwner() !== owner) return;
-      const reviews = requests.map((r) => reviewCard(r, supported, get().reviews.find((old) => old.id === r.id)));
+      // Reuse even an in-flight read for the same pending revision. Drop retired requests.
+      const previous = reviewChecks;
+      reviewChecks = new Map();
+      const byId = () => new Map(get().reviews.map((card) => [card.id, card]));
+      const ordered = (cards: Map<string, ApprovalReview>) => [...reviewChecks.keys()].flatMap((key) => cards.get(key) ?? []);
+      const current = byId();
+      const checks = requests.map(async (r) => {
+        const old = reviewChecks.get(r.id) ?? previous.get(r.id);
+        const read = old && old.revision === r.revision && old.task === r.task_id
+          ? old.read : api.supportsApprovalStatements();
+        const prior = current.get(r.id);
+        if (read !== old?.read && !(prior?.unavailable && sameReview(prior, r))) current.delete(r.id);
+        const check = { revision: r.revision, task: r.task_id, read };
+        reviewChecks.set(r.id, check);
+        // Publish each result independently, only while this poll still owns that request.
+        const supported = await read;
+        if (reviewChecks.get(r.id) !== check || approvalOwner() !== owner) return;
+        const shown = get().reviews.find((card) => card.id === r.id);
+        const card = reviewCard(r, supported, shown);
+        if (card !== shown) set({ reviews: ordered(byId().set(r.id, card)) });
+      });
       for (const waiting of unconfirmed) {
         if (!requests.some((r) => r.id === waiting)) toast(NOT_PENDING);
       }
       unconfirmed.clear();
       set({
-        reviews,
+        reviews: ordered(current),
         computerOnly: [
           ...pending.reviews.filter((r) => r?.requires_administrator && typeof r.label === 'string').map((r) => r.label),
           ...(pending.app_reviews ?? []).filter((r) => typeof r?.label === 'string').map((r) => r.label),
           ...(pending.system_reviews ?? []).map(() => 'System change'),
         ],
       });
+      await Promise.all(checks);
+      if (id !== refreshId || approvalOwner() !== owner) return;
       if (get().phone === undefined && get().reviews.length) await get().loadPhone().catch(() => {});
     },
 
