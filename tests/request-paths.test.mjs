@@ -7,6 +7,7 @@ import http from 'node:http';
 import { finding, repo, b64, random } from './support/harness.mjs';
 import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
+import { stableId, webBuild } from './support/relay-binding.mjs';
 
 const TOKEN = 'access-token';
 // One answer that satisfies every call. It does not depend on the path, so that a wrong
@@ -32,6 +33,8 @@ const lanUrl = `http://127.0.0.1:${lan.address().port}`;
 
 // The same computer behind the cloud relay.
 const pcKey = random(32);
+/** The computer's id in the app; 'dev-1' is only what the cloud calls it. */
+const PC = await stableId(pcKey);
 const pcPublicKey = b64(publicKey(pcKey));
 const pc = computer(pcKey, { respond: (request) => ({ status: 200, body: answerTo(request.headers.Accept) }) });
 const device = { id: 'dev-1', name: 'My PC', online: true, pc_public_key: pcPublicKey };
@@ -62,11 +65,21 @@ globalThis.XMLHttpRequest = class {
 const cloud = await repo('services/cloud.ts');
 const api = await repo('services/api.ts');
 const chat = await repo('services/chat.ts');
+// Only the browser talks to a computer on the local network over HTTP with a token.
+const [webApi, webChat] = await webBuild('services/api.ts', 'services/chat.ts');
+const native = { api, chat, os: 'ios' };
+const web = { api: webApi, chat: webChat, os: 'web' };
+/** The build the running test uses. */
+let app = native;
+function use(build) {
+  app = build;
+  globalThis.__yuTest.os = build.os;
+}
 
 before(async () => {
   const account = await cloud.signIn(ACCOUNT.email, 'pw');
   await cloud.claimComputer(account, `yuos://bind?p=pair-1&k=${pcPublicKey}&t=${b64(random(32))}`);
-  await cloud.connectComputer('dev-1');
+  await cloud.connectComputer(PC);
 });
 after(() => {
   cloud.closeRelay();
@@ -75,34 +88,36 @@ after(() => {
   lan.close();
 });
 beforeEach(() => {
-  api.resetAppViews();
-  api.setPairing({ baseUrl: lanUrl, code: 'code', token: TOKEN, expiresAt: Date.now() + 3_600_000 });
-  api.setCloudComputer(null);
+  for (const { api } of [native, web]) {
+    api.resetAppViews();
+    api.setCloudComputer(null);
+  }
+  web.api.setPairing({ baseUrl: lanUrl, code: 'code', token: TOKEN, expiresAt: Date.now() + 3_600_000 });
   lanRequests.length = 0;
   pc.seen.requests.length = 0;
 });
 
 const attachments = [{ name: '说明 1.txt', media_type: 'text/plain', data: 'aGk=' }];
 async function callApp(id) {
-  assert.deepEqual(await api.appCall(id, 'notes/list', { folder: '工作/2026' }), { answer: 42 });
+  assert.deepEqual(await app.api.appCall(id, 'notes/list', { folder: '工作/2026' }), { answer: 42 });
 }
 
 /** Each call: how the app makes it, the segments around the id, and the body it sends. */
 const CALLS = [
   {
     name: 'prompt of an agent session',
-    run: (id) => api.promptAgent(id, '看看 a/b?', attachments),
+    run: (id) => app.api.promptAgent(id, '看看 a/b?', attachments),
     path: (id) => ['api', 'external-agents', 'sessions', id, 'prompt'],
     body: { text: '看看 a/b?', attachments },
   },
   {
     name: 'cancel of an agent session',
-    run: (id) => api.cancelAgent(id),
+    run: (id) => app.api.cancelAgent(id),
     path: (id) => ['api', 'external-agents', 'sessions', id, 'cancel'],
   },
   {
     name: 'decline of an agent session',
-    run: (id) => api.declineAgent({ session: id, id: 'request/1 号', label: '', target: '', choices: [] }),
+    run: (id) => app.api.declineAgent({ session: id, id: 'request/1 号', label: '', target: '', choices: [] }),
     path: (id) => ['api', 'external-agents', 'sessions', id, 'decline'],
     body: { request_id: 'request/1 号' },
   },
@@ -110,7 +125,7 @@ const CALLS = [
     name: 'events of an agent session',
     run: async (id) => {
       const events = [];
-      await chat.streamAgent(id, (event) => events.push(event));
+      await app.chat.streamAgent(id, (event) => events.push(event));
       assert.deepEqual(events, [{ type: 'text', data: { text: '你好' } }]);
     },
     path: (id) => ['api', 'external-agents', 'sessions', id, 'events'],
@@ -141,7 +156,8 @@ function assertPath(path, segments) {
 }
 
 async function check(call, id, route) {
-  if (route === 'relay') api.setCloudComputer('dev-1');
+  use(route === 'relay' ? native : web);
+  if (route === 'relay') app.api.setCloudComputer(PC);
   await call.run(id);
   const requests = route === 'relay' ? pc.seen.requests : lanRequests;
   assert.equal(requests.length, call.of ?? 1);

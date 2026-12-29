@@ -5,8 +5,11 @@ import { repo, b64, random, settled, until } from './support/harness.mjs';
 import { startCloud, computer, silentComputer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
+import { stableId } from './support/relay-binding.mjs';
 
 const pcKey = random(32);
+/** The computer's id in the app; 'dev-1' is only what the cloud calls it. */
+const PC = await stableId(pcKey);
 const pc = computer(pcKey);
 const device = { id: 'dev-1', name: 'My PC', online: true, pc_public_key: b64(publicKey(pcKey)) };
 const world = { relay: pc };
@@ -25,12 +28,12 @@ beforeEach(async () => {
   world.relay = pc;
   const account = await cloud.signIn('user@example.test', 'pw');
   await cloud.claimComputer(account, `yuos://bind?p=pair-1&k=${device.pc_public_key}&t=${b64(random(32))}`);
-  await cloud.connectComputer('dev-1');
+  await cloud.connectComputer(PC);
   cloud.closeRelay();
 });
 
 test('a computer that answers is connected at once', async () => {
-  assert.equal((await settled(cloud.connectComputer('dev-1'), 5000))[0], 'resolved');
+  assert.equal((await settled(cloud.connectComputer(PC), 5000))[0], 'resolved');
 });
 
 // The bound: connecting to a computer that never answers the handshake fails within 25
@@ -41,8 +44,8 @@ test('a computer that answers is connected at once', async () => {
 test('a handshake that gets no answer fails in bounded time, closes its socket, and the next attempt starts over', async () => {
   const silent = silentComputer();
   world.relay = silent;
-  const waiting = cloud.connectComputer('dev-1');
-  const request = cloud.relayRequest('dev-1', { method: 'GET', path: '/api/meta' }, () => {});
+  const waiting = cloud.connectComputer(PC);
+  const request = cloud.relayRequest(PC, { method: 'GET', path: '/api/meta' }, () => {});
   // If this test stops early, what is still waiting must not outlive it.
   waiting.catch(() => {});
   request.catch(() => {});
@@ -64,6 +67,6 @@ test('a handshake that gets no answer fails in bounded time, closes its socket, 
 
   // The computer is reachable again: the phone opens a new socket instead of waiting on a dead one.
   world.relay = pc;
-  assert.equal((await settled(cloud.connectComputer('dev-1'), 5000))[0], 'resolved');
-  assert.equal((await cloud.relayRequest('dev-1', { method: 'GET', path: '/api/meta' }, () => {})).status, 200);
+  assert.equal((await settled(cloud.connectComputer(PC), 5000))[0], 'resolved');
+  assert.equal((await cloud.relayRequest(PC, { method: 'GET', path: '/api/meta' }, () => {})).status, 200);
 });
