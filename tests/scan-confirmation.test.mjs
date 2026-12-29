@@ -20,8 +20,8 @@ const URL_HTTP = 'http://192.168.1.20:7878';
 const URL_HTTPS = 'https://yu-pc.example.test:7878';
 const CODE = 'example-code+/=&1';
 const PAIRING = 'example-pairing-01';
-const KEY = 'ZXhhbXBsZS1wdWJsaWMta2V5';
-const SECRET = 'ZXhhbXBsZS1zZWNyZXQ';
+const KEY = 'ZXhhbXBsZS1wdWJsaWMta2V5LW9mLTMyLWJ5dGVzLTA';
+const SECRET = 'ZXhhbXBsZS1zZWNyZXQtb2YtMzItYnl0ZXMtMDAwMDA';
 
 const query = (fields) => new URLSearchParams(fields).toString();
 const pair = (fields) => `yuos://pair?${query(fields)}`;
