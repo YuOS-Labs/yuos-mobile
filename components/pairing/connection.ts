@@ -37,8 +37,11 @@ export function inputTarget(address: string, code: string, existing?: ExistingCo
   if (isLanAddress(value)) {
     return { kind: 'change', pcPublicKey, name, addresses: [value], server: null };
   }
-  // Don't silently reinterpret a malformed local address as an HTTPS server.
-  if (/^\d+(?:\.\d+){3}:/.test(value)) throw new ManualPairingError('invalid_address');
+  // Public IPv4 servers can omit https:// too. Reject ambiguous leading zeros before URL
+  // can reinterpret a mistyped local socket as a different address.
+  if (/^\d+(?:\.\d+){3}:\d+$/.test(value) && /(?:^|[.:])0\d/.test(value)) {
+    throw new ManualPairingError('invalid_address');
+  }
   const server = normalizeServerAddress(value);
   if ('problem' in server) throw new ManualPairingError(server.problem);
   return { kind: 'change', pcPublicKey, name, addresses: [], server: server.base };
@@ -48,7 +51,12 @@ export function inputTarget(address: string, code: string, existing?: ExistingCo
 export class PairingSession {
   private manual?: ManualPairing;
   private key?: Promise<Uint8Array>;
-  codeMayBeUsed = false;
+  private possiblyUsedCode?: string;
+
+  codeMayBeUsed(input: string) {
+    const parsed = normalizePairingCode(input);
+    return 'code' in parsed && parsed.code === this.possiblyUsedCode;
+  }
 
   async verify(
     target: Target, signal: AbortSignal, onStage: (stage: ManualPairingStage) => void,
@@ -68,7 +76,7 @@ export class PairingSession {
       signal.addEventListener('abort', cancel);
       try {
         const result = await pairing.connect(target.server, target.code, (stage) => {
-          if (stage === 'redeeming' || stage === 'connecting') this.codeMayBeUsed = true;
+          if (stage === 'redeeming' || stage === 'connecting') this.possiblyUsedCode = target.code;
           if (!signal.aborted) onStage(stage);
         });
         result.connection.close();
@@ -79,7 +87,9 @@ export class PairingSession {
           server: result.server,
         };
       } catch (error) {
-        if (error instanceof ManualPairingError) this.codeMayBeUsed = error.codeMayBeUsed;
+        if (error instanceof ManualPairingError) {
+          this.possiblyUsedCode = error.codeMayBeUsed ? target.code : undefined;
+        }
         throw error;
       } finally {
         signal.removeEventListener('abort', cancel);

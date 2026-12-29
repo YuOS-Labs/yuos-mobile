@@ -117,7 +117,7 @@ function PairingForm({ onVerified, onCancel, initialScan, existing, onCloudScan 
   }, []);
 
   const discard = useCallback(() => {
-    const used = session.current?.codeMayBeUsed;
+    const used = session.current?.codeMayBeUsed(code);
     session.current = null;
     initial.current = undefined;
     stop();
@@ -128,7 +128,7 @@ function PairingForm({ onVerified, onCancel, initialScan, existing, onCloudScan 
     setStage(null);
     // Both blur and background can report the same interruption.
     setError((message) => used || message === cancelled ? cancelled : '');
-  }, [abort, stop]);
+  }, [abort, stop, code]);
 
   useLayoutEffect(() => {
     const off = navigation.addListener('blur', discard);
@@ -142,17 +142,21 @@ function PairingForm({ onVerified, onCancel, initialScan, existing, onCloudScan 
     return () => {
       off();
       subscription.remove();
-      abort();
-      session.current = null;
     };
-  }, [navigation, discard, abort, requestingPermission]);
+  }, [navigation, discard, requestingPermission]);
+
+  // Editing the code updates the cancellation message but must not end the retry session.
+  useLayoutEffect(() => () => {
+    abort();
+    session.current = null;
+  }, [abort]);
 
   const cancel = useCallback(() => {
     if (attempt.current?.saving) return;
-    if (session.current?.codeMayBeUsed) useToastStore.getState().show(cancelled, 'warning');
+    if (session.current?.codeMayBeUsed(code)) useToastStore.getState().show(cancelled, 'warning');
     discard();
     onCancel();
-  }, [discard, onCancel]);
+  }, [code, discard, onCancel]);
 
   const back = useCallback(() => {
     if (attempt.current) return;
