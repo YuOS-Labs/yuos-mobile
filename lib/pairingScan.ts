@@ -25,7 +25,8 @@ const directPrefix = 'yuos://lan?';
 // As in pairingClaim, 32 bytes leave two unused bits in the last base64url character.
 const keyPattern = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 
-function isLanAddress(address: string) {
+/** `IPv4:port` with a private or link-local address. */
+export function isLanAddress(address: string) {
   const parts = address.split(':');
   if (parts.length !== 2) return false;
   const [ip, port] = parts;

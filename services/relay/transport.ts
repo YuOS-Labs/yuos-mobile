@@ -26,6 +26,16 @@ export class RelayError extends Error {
   }
 }
 
+/** The parts of WebSocket a connection uses. */
+export interface RelaySocket {
+  binaryType: string;
+  onopen: ((event: any) => void) | null;
+  onmessage: ((event: any) => void) | null;
+  onclose: ((event: any) => void) | null;
+  send(data: Uint8Array): void;
+  close(): void;
+}
+
 export interface RelayTarget {
   /** The relay's `/v1/relay/connect?device=` URL, or `ws://ip:port` on the local network. */
   url: string;
@@ -34,6 +44,8 @@ export interface RelayTarget {
   phoneKey: Uint8Array;
   ephemeralKey: Uint8Array;
   bindSecret?: string;
+  /** Opens the socket in place of React Native's WebSocket. */
+  openSocket?: (url: string) => RelaySocket;
 }
 
 export interface RelayRequest {
@@ -76,7 +88,11 @@ export class RelayConnection {
   }
   /** Where the computer can be reached directly on the local network, from its handshake reply. */
   lan: string[] = [];
-  private ws!: WebSocket;
+  /** The WebSocket opened, so a later failure is not about reaching the address. */
+  opened = false;
+  /** The server answered, but not with a WebSocket. */
+  upgradeFailed = false;
+  private ws?: RelaySocket;
   private session: Session | null = null;
   private pending = new Map<number, Pending>();
   private heartbeatTimer?: ReturnType<typeof setTimeout>;
@@ -85,14 +101,16 @@ export class RelayConnection {
 
   constructor(target: RelayTarget) {
     this.ready = new Promise((resolve, reject) => {
-      const Socket = WebSocket as unknown as new (url: string, protocols: undefined, options: object) => WebSocket;
-      const ws = new Socket(target.url, undefined, { headers: target.headers ?? {} });
+      const Socket = WebSocket as unknown as new (url: string, protocols: undefined, options: object) => RelaySocket;
+      const ws = target.openSocket?.(target.url)
+        ?? new Socket(target.url, undefined, { headers: target.headers ?? {} });
       this.ws = ws;
       ws.binaryType = 'arraybuffer';
       const payload = target.bindSecret ? encoder.encode(JSON.stringify({ bind_secret: target.bindSecret })) : new Uint8Array(0);
       const handshake = initiate(target.phoneKey, target.pcPublicKey, target.ephemeralKey, payload);
 
       ws.onopen = () => {
+        this.opened = true;
         if (this.closing) ws.close();
         else ws.send(handshake.message);
       };
@@ -116,6 +134,9 @@ export class RelayConnection {
       ws.onclose = (event) => {
         const code = event.code === 4403 && event.reason ? event.reason : event.code === 4404 ? 'device_offline' : 'network';
         const error = new RelayError(code);
+        // The messages of OkHttp and SocketRocket when the reply is not a 101 upgrade.
+        this.upgradeFailed = !this.opened
+          && /^Expected (HTTP 101|'|a WebSocket)|bad response code|Sec-WebSocket-Accept/i.test(event.reason ?? '');
         this.closed = true;
         clearTimeout(this.heartbeatTimer);
         reject(error);
@@ -157,7 +178,7 @@ export class RelayConnection {
   }
 
   private send(plain: Uint8Array) {
-    this.ws.send(this.session!.send.encrypt(plain));
+    this.ws!.send(this.session!.send.encrypt(plain));
   }
 
   /** Streams one HTTP exchange; resolves with the status once the response has ended. */
@@ -241,6 +262,6 @@ export class RelayConnection {
     this.closing = true;
     clearTimeout(this.heartbeatTimer);
     this.rejectPending(error);
-    this.ws.close();
+    this.ws?.close();
   }
 }
