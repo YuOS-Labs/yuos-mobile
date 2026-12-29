@@ -1,8 +1,8 @@
 import { create } from 'zustand';
+import { Platform } from 'react-native';
 import {
   getPairing,
   getSelectedComputer,
-  removeComputerState,
   removePairing,
   savePairing,
   saveSelectedComputer,
@@ -20,8 +20,9 @@ import {
   type ComputerMeta,
 } from '../services/api';
 import * as cloud from '../services/cloud';
-import type { CloudAccount, CloudComputer } from '../services/cloud';
-import { RelayError } from '../services/relay/transport';
+import type { CloudAccount, CloudComputer, Device, DirectComputer } from '../services/cloud';
+import { RelayError, type RelayConnection } from '../services/relay/transport';
+import { useLockStore } from './lockStore';
 import { useChatStore } from './chatStore';
 import { useCalendarStore } from './calendarStore';
 import { useNoteStore } from './noteStore';
@@ -30,8 +31,8 @@ import { useAgentStore } from './agentStore';
 import { closeAgentChat } from '../services/agentChat';
 
 /**
- * The selected Yu computer: on the local network (`id` is its address) or
- * bound to the Yu account (`id` is its device id).
+ * Native computers use the encrypted API client ('cloud') with a stable pc: id
+ * on both channels. The browser's in-memory manual pairing still uses 'lan'.
  */
 export interface Computer {
   id: string;
@@ -51,7 +52,10 @@ interface AuthState {
   isLoading: boolean;
   account: CloudAccount | null;
   computers: CloudComputer[];
-  /** Address of the stored LAN pairing, which stays available beside cloud computers. */
+  otherBindings: Device[];
+  legacyPairingRemoved: boolean;
+  bindingNotice: 'removed' | 'rebound' | null;
+  /** Browser-only manual pairing. */
   lanAddress: string | null;
 
   pair: (address: string, code: string, options?: { allowInsecureHttp?: boolean }) => Promise<Computer>;
@@ -68,7 +72,10 @@ interface AuthState {
   deleteAccount: () => Promise<void>;
   refreshComputers: () => Promise<void>;
   addComputer: (qr: string) => Promise<CloudComputer>;
+  addDirectComputer: (input: DirectComputer, verified?: RelayConnection) => Promise<CloudComputer>;
   removeComputer: (id: string) => Promise<void>;
+  removeDirectComputer: (id: string) => Promise<void>;
+  removeOtherBinding: (deviceId: string) => Promise<void>;
   selectComputer: (id: string) => Promise<void>;
   selectLan: () => Promise<void>;
 }
@@ -87,8 +94,8 @@ function cloudComputer(c: CloudComputer): Computer {
   return { id: c.id, kind: 'cloud', baseUrl: '', hostname: c.name, model: '', provider: '', version: '' };
 }
 
-function usableComputer(computers: CloudComputer[], id: string | null) {
-  return computers.find((c) => c.id === id && c.scanned === true && !c.keyChanged);
+function usableComputer(computers: CloudComputer[], id: string | null, account: CloudAccount | null) {
+  return computers.find((c) => c.id === id && (c.direct || (account && c.cloud?.scanned && !c.cloud.keyChanged)));
 }
 
 export const useAuthStore = create<AuthState>((set, get) => {
@@ -108,11 +115,51 @@ export const useAuthStore = create<AuthState>((set, get) => {
     set((s) => ({ computer, isAuthenticated: !!computer, activation: computer ? s.activation + 1 : s.activation }));
   };
 
-  const applyRefreshedComputers = (computers: CloudComputer[]) => {
-    set({ computers });
-    const current = get().computer;
-    if (current?.kind === 'cloud' && !usableComputer(computers, current.id)) activate(null);
+  let selectionVersion = 0;
+  let selecting: string | null = null;
+  let selectionWrites = Promise.resolve();
+  const persistSelection = (id: string | null, version: number) => {
+    const write = selectionWrites.then(async () => {
+      if (version !== selectionVersion) return;
+      await saveSelectedComputer(id);
+      // A newer selection may have started while this write was in Keychain.
+      // Keep the last active computer if that new handshake ultimately fails.
+      if (version !== selectionVersion) await saveSelectedComputer(get().computer?.id ?? null);
+    });
+    selectionWrites = write.catch(() => {});
+    return write;
   };
+
+  const beginSelection = (id: string | null) => {
+    if (selecting && selecting !== id && selecting !== get().computer?.id) cloud.closeRelay(selecting);
+    selecting = id;
+    return ++selectionVersion;
+  };
+
+  const syncComputers = async (fromList = false) => {
+    const { account } = get();
+    const computers = await cloud.getComputers();
+    if (get().account !== account) return;
+    const otherBindings = account ? cloud.getOtherBindings() : [];
+    const removed = fromList && get().computers.find((b) =>
+      b.cloud && !computers.some((c) => c.id === b.id && c.cloud));
+    if (removed) {
+      const rebound = otherBindings.some((d) => d.pc_public_key === removed.pc_public_key);
+      set({ bindingNotice: rebound ? 'rebound' : 'removed' });
+    }
+    set({ computers, otherBindings });
+    const current = get().computer;
+    if (current?.kind !== 'cloud') return;
+    const chosen = usableComputer(computers, current.id, account);
+    if (!chosen) {
+      activate(null);
+      if (!selecting || selecting === current.id) await persistSelection(null, beginSelection(null));
+    } else if (current.hostname !== chosen.name) {
+      set({ computer: { ...current, hostname: chosen.name } });
+    }
+  };
+
+  cloud.onBindingsChanged(() => { syncComputers().catch(() => {}); });
 
   const loadMeta = async () => {
     const current = get().computer;
@@ -130,30 +177,32 @@ export const useAuthStore = create<AuthState>((set, get) => {
   };
 
   const acceptAccount = async (account: CloudAccount) => {
-    set({ account });
-    cloud.registerPush(account).catch((e) => console.warn('[push] register failed', e));
+    beginSelection(null);
+    set({ account, otherBindings: [], bindingNotice: null });
+    await syncComputers();
+    if (get().account !== account) return;
+    cloud.registerPush(account).catch(() => {});
     await get().refreshComputers();
   };
 
   const signOuts = new Map<CloudAccount | null, Promise<void>>();
-  const selectionWrites = new Set<Promise<void>>();
 
   const finishSignOut = async () => {
-    // Stop pending selections before clearing the last id they could have written.
-    applyRefreshedComputers([]);
-    const pending = selectionWrites.size > 0;
-    if (pending) await Promise.allSettled(selectionWrites);
-    if (get().computer?.kind !== 'lan') await saveSelectedComputer(null);
-    else if (pending) await saveSelectedComputer('lan');
-    if (get().computer?.kind === 'cloud') activate(null);
-    set({ account: null, computers: [] });
+    beginSelection(null);
+    set({ account: null, otherBindings: [], bindingNotice: null });
+    await selectionWrites;
+    if (get().account) return;
+    await syncComputers();
+    // The lock screen must leave no active computer behind, even a direct one.
+    if (useLockStore.getState().signOutState === 'busy' && !get().account) await get().disconnect();
   };
 
   const checkSelection = (id: string) => {
-    const chosen = get().computers.find((c) => c.id === id);
-    if (chosen?.keyChanged) throw new RelayError('computer_key_changed');
-    if (chosen && chosen.scanned !== true) throw new RelayError('phone_authorization_required');
-    return chosen;
+    const { computers, account } = get();
+    const chosen = usableComputer(computers, id, account);
+    if (chosen) return chosen;
+    if (computers.find((c) => c.id === id)?.cloud?.keyChanged) throw new RelayError('computer_key_changed');
+    throw new RelayError('phone_authorization_required');
   };
 
   return {
@@ -163,9 +212,13 @@ export const useAuthStore = create<AuthState>((set, get) => {
     isLoading: true,
     account: null,
     computers: [],
+    otherBindings: [],
+    legacyPairingRemoved: false,
+    bindingNotice: null,
     lanAddress: null,
 
     pair: async (address, code, options) => {
+      if (Platform.OS !== 'web') throw new Error('Generate a new 12-character pairing code on the computer.');
       const { baseUrl, requiresConfirmation } = parsePairingAddress(address);
       if (requiresConfirmation && options?.allowInsecureHttp !== true) {
         throw new Error('Confirm the unencrypted connection before pairing.');
@@ -195,11 +248,13 @@ export const useAuthStore = create<AuthState>((set, get) => {
       }
     },
 
-    /** Leaves the current computer: forgets a LAN pairing, or returns to the computer list. */
+    /** Disconnecting an encrypted computer keeps both of its saved channels. */
     disconnect: async () => {
+      const version = beginSelection(null);
       const current = get().computer;
+      if (current?.kind === 'cloud') cloud.closeRelay(current.id);
       activate(null);
-      await saveSelectedComputer(null);
+      await persistSelection(null, version);
       if (current?.kind === 'lan') {
         setPairing(null);
         set({ lanAddress: null });
@@ -208,23 +263,44 @@ export const useAuthStore = create<AuthState>((set, get) => {
     },
 
     restoreToken: async () => {
-      const [pairing, account, computers, selected] = await Promise.all([
-        getPairing().catch(() => null),
-        cloud.getAccount().catch(() => null),
-        cloud.getComputers().catch(() => []),
+      const version = beginSelection(null);
+      if (Platform.OS === 'web') {
+        const pairing = await getPairing().catch(() => null);
+        if (version !== selectionVersion) return;
+        setPairing(pairing);
+        if (pairing) activate(lanComputer(pairing.baseUrl));
+        else if (get().computer) activate(null);
+        set({ isLoading: false, lanAddress: pairing?.baseUrl ?? null });
+        loadMeta();
+        return;
+      }
+      setPairing(null);
+      let legacyPairingRemoved = false;
+      const [savedAccount, savedComputers, selected] = await Promise.all([
+        cloud.getAccount().catch(() => undefined),
+        cloud.getComputers().catch(() => undefined),
         getSelectedComputer().catch(() => null),
+        getPairing(() => { legacyPairingRemoved = true; }).catch(() => null),
       ]);
-      if (pairing) setPairing(pairing);
-      set({ account, computers });
-      const chosen = account ? usableComputer(computers, selected) : undefined;
+      if (version !== selectionVersion) return;
+      const account = savedAccount ?? null;
+      const computers = savedComputers ?? [];
+      set({ account, computers, legacyPairingRemoved, lanAddress: null });
+      // Only a previously selected, locally claimed entry may translate a legacy id.
+      const legacy = selected && selected !== 'lan' && !selected.startsWith('pc:')
+        ? computers.find((c) => c.cloud?.device_id === selected) : undefined;
+      const chosen = usableComputer(computers, legacy?.id ?? selected, account);
       if (chosen) activate(cloudComputer(chosen));
-      else if (pairing && (selected === 'lan' || !account)) activate(lanComputer(pairing.baseUrl));
       else if (get().computer) activate(null);
-      set({ isLoading: false, lanAddress: pairing?.baseUrl ?? null });
+      // A failed Keychain read cannot establish that the saved selection is obsolete.
+      if (savedAccount !== undefined && savedComputers !== undefined && selected && selected !== chosen?.id) {
+        persistSelection(chosen?.id ?? null, version).catch(() => {});
+      }
+      set({ isLoading: false });
       loadMeta();
       if (account) {
         get().refreshComputers().catch(() => {});
-        cloud.registerPush(account).catch((e) => console.warn('[push] register failed', e));
+        cloud.registerPush(account).catch(() => {});
       }
     },
 
@@ -243,10 +319,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       // Register before changing state so a concurrent 401 joins this sign-out.
       const operation = Promise.resolve().then(async () => {
         if (!isCurrent()) return;
-        if (get().computer?.kind === 'cloud') {
-          activate(null);
-          await saveSelectedComputer(null);
-        }
+        beginSelection(null);
         if (account && isCurrent()) await cloud.signOut(account, isCurrent);
         if (isCurrent()) await finishSignOut();
       }).finally(() => signOuts.delete(account));
@@ -269,10 +342,9 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
     refreshComputers: async () => {
       const account = get().account;
-      if (!account) return;
-      let computers: CloudComputer[];
+      if (!account) return syncComputers();
       try {
-        computers = await cloud.refreshComputers(account);
+        await cloud.refreshComputers(account);
       } catch (err) {
         if (get().account !== account) return;
         if (err instanceof cloud.CloudError && err.status === 401) {
@@ -280,19 +352,25 @@ export const useAuthStore = create<AuthState>((set, get) => {
           return;
         }
         // A key change can be known in memory even if the keychain write failed.
-        const local = await cloud.getComputers().catch(() => null);
-        if (get().account !== account) return;
-        if (local) applyRefreshedComputers(local);
+        await syncComputers().catch(() => {});
         throw err;
       }
-      if (get().account === account) applyRefreshedComputers(computers);
+      if (get().account === account) await syncComputers(true);
     },
 
     addComputer: async (qr) => {
       const account = get().account;
       if (!account) throw new Error('Sign in to add a computer.');
       const added = await cloud.claimComputer(account, qr);
-      set({ computers: await cloud.getComputers() });
+      if (get().account === account) set({ bindingNotice: null });
+      await syncComputers();
+      if (get().account !== account) throw new Error('The account has changed.');
+      return added;
+    },
+
+    addDirectComputer: async (input, verified) => {
+      const added = await cloud.saveDirectComputer(input, verified);
+      await syncComputers();
       return added;
     },
 
@@ -300,40 +378,44 @@ export const useAuthStore = create<AuthState>((set, get) => {
       const account = get().account;
       if (!account) return;
       await cloud.removeComputer(account, id);
-      await removeComputerState(id);
-      if (get().computer?.id === id) {
-        activate(null);
-        await saveSelectedComputer(null);
-      }
-      set({ computers: await cloud.getComputers() });
+      await syncComputers();
+    },
+
+    removeDirectComputer: async (id) => {
+      await cloud.removeDirectComputer(id);
+      await syncComputers();
+    },
+
+    removeOtherBinding: async (deviceId) => {
+      const account = get().account;
+      if (!account) return;
+      await cloud.removeOtherBinding(account, deviceId);
+      await syncComputers();
     },
 
     selectComputer: async (id) => {
-      const account = get().account;
+      checkSelection(id);
+      const version = beginSelection(id);
       try {
-        await cloud.connectComputer(id);
+        try {
+          await cloud.connectComputer(id);
+        } finally {
+          if (version === selectionVersion) await syncComputers();
+        }
+        if (version !== selectionVersion) return;
+        checkSelection(id);
+        await persistSelection(id, version);
+        if (version !== selectionVersion) return;
+        const chosen = checkSelection(id);
+        if (get().computer?.id !== id) activate(cloudComputer(chosen));
+        loadMeta();
       } finally {
-        // A refresh or sign-out may have replaced the list during this read.
-        const previous = get().computers;
-        const computers = await cloud.getComputers();
-        if (get().account === account && get().computers === previous) set({ computers });
+        if (version === selectionVersion) selecting = null;
       }
-      if (get().account !== account || !checkSelection(id)) return;
-      const write = saveSelectedComputer(id);
-      selectionWrites.add(write);
-      try {
-        await write;
-      } finally {
-        selectionWrites.delete(write);
-      }
-      if (get().account !== account) return;
-      const chosen = checkSelection(id);
-      if (!chosen) return;
-      activate(cloudComputer(chosen));
-      loadMeta();
     },
 
     selectLan: async () => {
+      if (Platform.OS !== 'web') return;
       const address = get().lanAddress;
       if (!address) return;
       await saveSelectedComputer('lan');
