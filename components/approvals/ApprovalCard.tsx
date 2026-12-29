@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from 'react-native';
 import ReAnimated from 'react-native-reanimated';
 import { useThemeColors } from '../../hooks/useThemeColors';
@@ -17,12 +17,23 @@ const PEEK = 7;
 /** Text this much larger than normal gets the full width: nothing shares a line with it. */
 const LARGE = 1.2;
 
+let measured = 0;
+
 /**
- * Android remembers how tall a text is by its content and width, not by the font scale, so after the
- * scale changes it reuses the old height and cuts the text off. Adding this invisible fraction of a
- * point to what sets the text's width makes it measure again. It is 0 at the normal scale.
+ * Android remembers the size of a text by its content and width for the whole process, not by the font
+ * scale. A changed scale would reuse the old size and cut the text off. Worse, changing it restarts the
+ * screen, and what the old screen still measures while it stops is remembered as empty.
+ * So each card, and each scale it is shown at, measures under a width of its own: `nudge` is an
+ * invisible fraction of a point (under 0.05) for whatever sets that width, and `id` remounts the text.
+ * By the time a nudge comes round again, 250 cards later, newer texts have normally pushed out what was remembered.
  */
-const remeasure = (fontScale = 1) => (fontScale - 1) * 0.05;
+function useFreshText(fontScale: number) {
+  return useMemo(() => {
+    measured += 1;
+    return { id: `text-${measured}`, nudge: (measured % 250) * 0.0002 };
+    // A new scale needs a new measurement, though it is not part of the result.
+  }, [fontScale]);
+}
 
 /** One request the agent is waiting on, with up to two of the `more` behind it. */
 export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalReview | AgentPermission; more?: number }) {
@@ -34,7 +45,7 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
   const colors = useThemeColors();
   const { height, fontScale } = useWindowDimensions();
   const large = fontScale > LARGE;
-  const nudge = remeasure(fontScale);
+  const { id, nudge } = useFreshText(fontScale);
   const [open, setOpen] = useState(false);
   const [choice, setChoice] = useState<string | null>(null);
   const busy = useApprovalsStore((s) => s.busy);
@@ -111,7 +122,7 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
       {Array.from({ length: behind }, (_, i) => behind - i).map((n) => (
         <Raised key={n} radius={RADIUS} style={{ position: 'absolute', top: -n * PEEK, left: n * 14, right: n * 14, height: 64 }} />
       ))}
-      <Raised key={`scale-${fontScale}`} radius={RADIUS} style={{ padding: 18 + nudge }}>
+      <Raised key={id} radius={RADIUS} style={{ padding: 18 + nudge }}>
         <ScrollView
           key={agent ? request.operation_sha256 : request.revision}
           style={{ maxHeight: height * 0.4, flexGrow: 0 }}
@@ -193,13 +204,14 @@ export function ApprovalCard({ review: request, more = 0 }: { review: ApprovalRe
 export function ComputerApprovals({ labels }: { labels: string[] }) {
   const colors = useThemeColors();
   const { height, fontScale } = useWindowDimensions();
+  const { id, nudge } = useFreshText(fontScale);
   if (!labels.length) return null;
   return (
     <ReAnimated.View entering={arrive} exiting={depart} style={{ marginHorizontal: 16, marginBottom: 10 }}>
       <Raised
-        key={`scale-${fontScale}`}
+        key={id}
         radius={RADIUS}
-        style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 + remeasure(fontScale) }}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 + nudge }}
       >
         <Icon name="computer" size={22} color={colors.ink.secondary} />
         <View className="flex-1">
