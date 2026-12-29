@@ -276,13 +276,15 @@ export const useAuthStore = create<AuthState>((set, get) => {
       }
       setPairing(null);
       let legacyPairingRemoved = false;
-      const [account, computers, selected] = await Promise.all([
-        cloud.getAccount().catch(() => null),
-        cloud.getComputers().catch(() => []),
+      const [savedAccount, savedComputers, selected] = await Promise.all([
+        cloud.getAccount().catch(() => undefined),
+        cloud.getComputers().catch(() => undefined),
         getSelectedComputer().catch(() => null),
         getPairing(() => { legacyPairingRemoved = true; }).catch(() => null),
       ]);
       if (version !== selectionVersion) return;
+      const account = savedAccount ?? null;
+      const computers = savedComputers ?? [];
       set({ account, computers, legacyPairingRemoved, lanAddress: null });
       // Only a previously selected, locally claimed entry may translate a legacy id.
       const legacy = selected && selected !== 'lan' && !selected.startsWith('pc:')
@@ -290,7 +292,10 @@ export const useAuthStore = create<AuthState>((set, get) => {
       const chosen = usableComputer(computers, legacy?.id ?? selected, account);
       if (chosen) activate(cloudComputer(chosen));
       else if (get().computer) activate(null);
-      if (selected && selected !== chosen?.id) persistSelection(chosen?.id ?? null, version).catch(() => {});
+      // A failed Keychain read cannot establish that the saved selection is obsolete.
+      if (savedAccount !== undefined && savedComputers !== undefined && selected && selected !== chosen?.id) {
+        persistSelection(chosen?.id ?? null, version).catch(() => {});
+      }
       set({ isLoading: false });
       loadMeta();
       if (account) {
@@ -357,6 +362,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       const account = get().account;
       if (!account) throw new Error('Sign in to add a computer.');
       const added = await cloud.claimComputer(account, qr);
+      if (get().account === account) set({ bindingNotice: null });
       await syncComputers();
       if (get().account !== account) throw new Error('The account has changed.');
       return added;
