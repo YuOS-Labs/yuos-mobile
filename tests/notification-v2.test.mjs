@@ -1,0 +1,333 @@
+// F-11, M6 §5.4. Exercise the app on both sides of the notification extension.
+// The in-memory keychain records the groups requested by the app. It has no iOS entitlements.
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { setImmediate as turn } from 'node:timers/promises';
+import { b64, random, replace, restart, until } from './support/harness.mjs';
+import { ACCOUNT, computer, startCloud } from './support/fake-cloud.mjs';
+import { publicKey } from './support/noise-ref.mjs';
+import { mount } from './support/hooks.mjs';
+import * as keychain from './stubs/expo-secure-store.mjs';
+import { clearLastNotificationResponse, tap } from './stubs/expo-notifications.mjs';
+import { router, pushed, replaced } from './stubs/expo-router.mjs';
+import { alerts } from './stubs/react-native.mjs';
+
+replace('modules/approval-key', 'stores/toastStore');
+const APP = 'TEAMID0000.os.yu.mobile';
+const GROUP = `${APP}.notifications`;
+const A = 'dev-1', B = 'dev-2';
+// These fictitious computers exercise both '-' and '_' in base64url.
+const keys = { [A]: new Uint8Array(32).fill(4), [B]: new Uint8Array(32).fill(2) };
+const entry = (id) => ({ id, name: `PC ${id}`, pc_public_key: b64(publicKey(keys[id])) });
+const device = (id) => ({ ...entry(id), online: true });
+let devices, pcs;
+const server = await startCloud({
+  api: ({ path }) => {
+    if (path === '/v1/sessions') return { json: ACCOUNT };
+    if (path === '/v1/devices') return { json: { devices } };
+    const id = /^\/v1\/pairings\/pair-([^/]+)\/claim$/.exec(path)?.[1];
+    return { json: id ? device(id) : {} };
+  },
+  relay: (socket, req) => {
+    const pc = pcs[new URL(req.url, server.url).searchParams.get('device')];
+    if (pc) pc.accept(socket);
+    else socket.close(4404, 'device_offline');
+  },
+});
+after(() => server.close());
+// Constants captures the loopback server address at import time.
+const extra = (await import('./stubs/expo-constants.mjs')).default.expoConfig.extra;
+
+async function setup(t, os = 'ios', team = true) {
+  keychain.reset();
+  globalThis.__yuTest.os = os;
+  if (!team) delete extra.keychainGroup;
+  devices = [device(A), device(B)];
+  pcs = Object.fromEntries([A, B].map((id) => [id, computer(keys[id], {
+    respond: () => ({ status: 200, body: JSON.stringify({ hostname: id, version: '1', model: 'm', provider: 'p' }) }),
+  })]));
+  const load = restart();
+  const cloud = await load('services/cloud.ts');
+  t.after(() => { cloud.closeRelay(); extra.keychainGroup = GROUP; delete globalThis.__yuTest.os; });
+  const { useAuthStore } = await load('stores/authStore.ts');
+  const auth = useAuthStore.getState;
+  await auth().restoreToken();
+  await auth().signIn(ACCOUNT.email, 'pw');
+  const phone = b64(await cloud.getPhoneKey());
+  const secrets = { [A]: b64(random(32)), [B]: b64(random(32)) };
+  const qr = (id) => `yuos://bind?p=pair-${id}&k=${entry(id).pc_public_key}&t=${secrets[id]}`;
+  for (const id of [A, B]) await auth().addComputer(qr(id));
+  async function connect(...ids) {
+    for (const id of ids) {
+      await cloud.connectComputer(id);
+      assert.deepEqual(pcs[id].seen.payloads.map((p) => JSON.parse(p)), [{ bind_secret: secrets[id] }]);
+      assert.equal((await cloud.getComputers()).find((c) => c.id === id).authorized, true);
+    }
+  }
+  return { load, cloud, useAuthStore, auth, account: auth().account, secrets, phone, connect };
+}
+
+const shared = () => keychain.all().filter((item) => item.options?.accessGroup === GROUP);
+const list = () => JSON.parse(shared().find((i) => i.service === 'yu.cloud' && i.key === 'computers')?.value ?? '[]');
+const byId = (a, b) => a.id.localeCompare(b.id);
+function assertList(...expected) {
+  assert.deepEqual(shared().filter((i) => i.service !== 'yu.cloud' || !['computers', 'phone_key'].includes(i.key)), []);
+  const actual = list();
+  assert.deepEqual(actual.sort(byId), expected.sort(byId), 'unexpected notification fields or computers');
+  for (const { pc_public_key: key } of actual) {
+    const bytes = Buffer.from(key, 'base64url');
+    assert.equal(bytes.length, 32);
+    assert.equal(b64(bytes), key, 'expected canonical unpadded base64url');
+  }
+}
+
+for (const [os, team] of [['ios', true], ['ios', false], ['android', true]]) {
+  test(`${os} (team: ${team}): private records survive pairing and restart`, async (t) => {
+    const { load, connect, phone, secrets, account, cloud: first } = await setup(t, os, team);
+    const pairing = { baseUrl: server.url, token: 'lan-token', expiresAt: null };
+    const approval = { owner: `cloud:${A}`, id: 'phone-id', tag: 'approval-tag', method: 'face' };
+    await (await load('services/tokenStorage.ts')).savePairing(pairing);
+    await (await load('services/approvalKeys.ts')).saveKey(approval);
+    await connect(A);
+    first.closeRelay();
+    const app = restart();
+    const cloud = await app('services/cloud.ts');
+    assert.deepEqual(await cloud.getAccount(), account);
+    assert.equal(b64(await cloud.getPhoneKey()), phone);
+    assert.deepEqual(await (await app('services/tokenStorage.ts')).getPairing(), pairing);
+    assert.deepEqual(await (await app('services/approvalKeys.ts')).loadKeys(), [approval]);
+    assert.deepEqual((await cloud.getComputers()).sort(byId), [A, B].map((id) => ({
+      id, name: entry(id).name, pcPublicKey: entry(id).pc_public_key, online: true, scanned: true,
+      authorized: id === A, ...(id === B ? { bindSecret: secrets[B] } : {}),
+    })));
+    if (os !== 'ios' || !team) {
+      assert.equal(keychain.all().filter((i) => i.key === 'computers').length, 1);
+      assert.deepEqual(keychain.all().filter((i) => i.options?.accessGroup?.endsWith('.notifications')), []);
+      return;
+    }
+    assert.deepEqual(shared().map((i) => [i.service, i.key]).sort(), [['yu.cloud', 'computers'], ['yu.cloud', 'phone_key']]);
+    assert.equal(shared().find((i) => i.key === 'phone_key').value, phone);
+    const outside = keychain.all().filter((i) => (i.options?.accessGroup ?? APP) !== APP);
+    for (const value of [...Object.values(account), ...Object.values(secrets), pairing.baseUrl, pairing.token, approval.id, approval.tag]) {
+      assert.ok(outside.every((i) => !i.value.includes(value)), 'a private value was stored outside the app group');
+    }
+  });
+}
+
+for (const ids of [[], [A], [A, B]]) {
+  test(`only computers with completed handshakes are shared (${ids.length} of 2)`, async (t) => {
+    const { cloud, connect } = await setup(t);
+    const scanned = (await cloud.getComputers()).sort(byId).map((c) => [c.id, c.scanned, c.authorized]);
+    assert.deepEqual(scanned, [[A, true, false], [B, true, false]]);
+    await connect(...ids);
+    assertList(...ids.map(entry));
+  });
+}
+
+test('a key change drops that computer, keeping the renamed offline peer', async (t) => {
+  const { cloud, account, connect } = await setup(t);
+  await connect(A, B);
+  devices = [{ ...device(A), pc_public_key: b64(publicKey(random(32))) }, { ...device(B), name: 'Desk', online: false }];
+  const changed = (await cloud.refreshComputers(account)).find((c) => c.id === A);
+  assert.equal(changed.keyChanged, true);
+  assertList({ ...entry(B), name: 'Desk' });
+});
+
+test('revocation removes only the computer that no longer authorizes this phone', async (t) => {
+  const { cloud, connect } = await setup(t);
+  await connect(A, B);
+  cloud.closeRelay(A);
+  pcs[A].accept = (socket) => socket.close(4403, 'phone_authorization_required');
+  await assert.rejects(cloud.connectComputer(A), { code: 'phone_authorization_required' });
+  assert.equal((await cloud.getComputers()).find((c) => c.id === A).authorized, false);
+  assertList(entry(B));
+});
+
+// Refresh normally clears authorization along with a key change or missing scan.
+// Vary one flag on a real private record to check each predicate independently.
+for (const flag of [{ scanned: false }, { keyChanged: true }]) {
+  test(`authorization alone is insufficient with ${JSON.stringify(flag)}`, async (t) => {
+    const { cloud, account, connect } = await setup(t);
+    await connect(A, B);
+    const records = await cloud.getComputers();
+    Object.assign(records.find((c) => c.id === A), flag);
+    const item = keychain.all().find((i) => i.key === 'computers' && (i.options?.accessGroup ?? APP) === APP);
+    await keychain.setItemAsync(item.key, JSON.stringify(records), item.options);
+    await cloud.removeComputer(account, B);
+    assert.deepEqual(await cloud.getComputers(), records.filter((c) => c.id === A));
+    assertList();
+  });
+}
+
+test('removing a paired computer and signing out clear the respective entries', async (t) => {
+  const { cloud, account, connect } = await setup(t);
+  await connect(A, B);
+  const before = list().sort(byId);
+  assert.deepEqual(before.map((c) => c.id), [A, B]);
+  await cloud.removeComputer(account, A);
+  assert.deepEqual(list(), [before[1]]);
+  await cloud.signOut(account);
+  assertList();
+  assert.equal(await cloud.getAccount(), null);
+  assert.deepEqual(await cloud.getComputers(), []);
+});
+
+// Mount the real listener with two paired computers and a current selection.
+const waiting = { kind: 'approval.waiting', notification_id: 'note-1' };
+const TASKS = '/(tabs)/today/tasks';
+async function listener(t, status = 'unlocked') {
+  const ctx = await setup(t);
+  const { load, auth, connect } = ctx;
+  await connect(A, B);
+  await auth().selectComputer(A);
+  await until(() => auth().computer?.version === '1');
+  const { useLockStore } = await load('stores/lockStore.ts');
+  const { useApprovalsStore } = await load('stores/approvalsStore.ts');
+  const { ApprovalTaps } = await load('components/notifications/ApprovalTaps.tsx');
+  const select = t.mock.method(auth(), 'selectComputer');
+  const decisions = ['allow', 'deny'].map((name) => t.mock.method(useApprovalsStore.getState(), name));
+  const asked = () => select.mock.calls.map((call) => call.arguments[0]);
+  const { push } = router;
+  const atPush = [];
+  t.mock.method(router, 'push', (href) => {
+    atPush.push([useLockStore.getState().status, auth().computer?.id]);
+    return push(href);
+  });
+  const lock = useLockStore.getState().setStatus;
+  lock(status);
+  pushed.length = replaced.length = alerts.length = 0;
+  clearLastNotificationResponse();
+  const view = mount(ApprovalTaps);
+  t.after(() => { view.unmount(); clearLastNotificationResponse(); });
+  async function check({ current = A, routes = [], selected } = {}) {
+    // Let hook effects run, then follow any real selection through success or failure.
+    await turn();
+    await Promise.allSettled(select.mock.calls.map((call) => call.result));
+    await turn();
+    assert.deepEqual(pushed, routes);
+    assert.deepEqual(atPush, routes.map(() => ['unlocked', current]));
+    assert.deepEqual(replaced, []);
+    assert.equal(auth().computer?.id, current);
+    if (selected !== undefined) assert.deepEqual(asked(), selected);
+    if (current === B) await until(() => auth().computer?.version === '1');
+    assert.deepEqual(decisions.map((fn) => fn.mock.callCount()), [0, 0]);
+    const requests = Object.values(pcs).flatMap((pc) => pc.seen.requests);
+    assert.deepEqual(requests.filter((r) => r.method !== 'GET' && r.path.includes('approvals')), []);
+  }
+  return { ...ctx, asked, lock, check };
+}
+
+for (const [label, fields] of [
+  ['missing device_id', {}], ['empty id', { device_id: '' }], ['blank id', { device_id: ' \t ' }],
+  ['null id', { device_id: null }], ['number', { device_id: 1 }], ['array', { device_id: [B] }],
+  ['object', { device_id: { id: B } }], ['unknown id', { device_id: 'dev-7' }], ['padded id', { device_id: ` ${B} ` }],
+  ['non-waiting notification', { kind: 'task.done', device_id: B }],
+]) {
+  test(`${label} cannot select or open any computer`, async (t) => {
+    const { check } = await listener(t);
+    tap({ ...waiting, ...fields });
+    await check({ selected: [] });
+  });
+}
+
+test('a removed computer is ineligible even while the current reference remains', async (t) => {
+  const { cloud, account, auth, useAuthStore, check } = await listener(t);
+  await cloud.removeComputer(account, A);
+  useAuthStore.setState({ computers: await cloud.getComputers() });
+  assert.deepEqual(auth().computers.map((c) => c.id), [B]);
+  assert.equal(auth().computer.id, A);
+  tap({ ...waiting, device_id: A });
+  await check({ selected: [] });
+});
+
+test('an unknown computer still shows the F-104 explanation', async (t) => {
+  const { check } = await listener(t);
+  tap({ ...waiting, device_id: 'dev-7' });
+  await check(); // The separate unknown-id case forbids even attempting selection.
+  assert.deepEqual(alerts.map(({ title, message }) => [title, message]), [
+    ['Computer', 'This phone is not authorized on this computer yet.'],
+  ]);
+});
+
+test('a waiting notification for the current listed computer opens tasks once', async (t) => {
+  const { check } = await listener(t);
+  tap({ ...waiting, device_id: A });
+  await check({ routes: [TASKS] });
+});
+
+test('a failed switch never opens tasks on the current computer', async (t) => {
+  const { cloud, check } = await listener(t);
+  cloud.closeRelay(B);
+  pcs[B].accept = (socket) => socket.close(4404, 'device_offline');
+  tap({ ...waiting, device_id: B });
+  await check({ selected: [B] });
+  assert.equal(alerts[0]?.message, 'Your computer is offline.');
+});
+
+test('selection waits for unlock and navigation waits for successful selection', async (t) => {
+  const { auth, lock, check, asked } = await listener(t, 'locked');
+  tap({ ...waiting, device_id: B });
+  await check({ selected: [] });
+  const write = keychain.holdWrite('yu_selected_computer');
+  try {
+    lock('unlocked');
+    await until(() => write.reached);
+    assert.deepEqual(asked(), [B]);
+    assert.equal(auth().computer.id, A);
+    assert.deepEqual([pushed, replaced], [[], []]);
+  } finally { write.release(); }
+  await check({ current: B, routes: [TASKS], selected: [B] });
+});
+
+test('a computer removed while its switch waits for the unlock never opens tasks', async (t) => {
+  const { cloud, load, auth, lock, asked } = await listener(t);
+  await (await load('services/approvalKeys.ts')).saveKey({ owner: `cloud:${B}`, id: 'phone-id', tag: 'tag', method: 'face' });
+  const selection = keychain.holdWrite('yu_selected_computer');
+  let cleanup, removal;
+  try {
+    tap({ ...waiting, device_id: B });
+    await until(() => selection.reached);
+    // The computer is already off the stored list while the rest of its data is being cleared.
+    cleanup = keychain.holdWrite('approval_keys');
+    removal = auth().removeComputer(B);
+    await until(() => cleanup.reached);
+    assert.deepEqual((await cloud.getComputers()).map((c) => c.id), [A]);
+    lock('locked');
+    selection.release();
+    await until(() => auth().computer?.id === B);
+    await turn();
+    assert.deepEqual(pushed, []);
+    lock('unlocked');
+    await turn();
+    await turn();
+    assert.deepEqual(pushed, [], 'tasks opened for a removed computer');
+  } finally {
+    selection.release();
+    cleanup?.release();
+    await removal;
+  }
+  await turn();
+  assert.deepEqual([pushed, asked()], [[], [B]]);
+});
+
+test('the next connection restores a shared list whose write failed', async (t) => {
+  const { cloud } = await setup(t);
+  // The private record is written first, then the shared list. Refuse only the second write.
+  const own = keychain.holdWrite('computers');
+  const failed = assert.rejects(cloud.connectComputer(A), /refused the write/);
+  await until(() => own.reached);
+  const extension = keychain.holdWrite('computers');
+  own.release();
+  await until(() => extension.reached);
+  keychain.failing.writes = 1;
+  extension.release();
+  await failed;
+  assert.equal((await cloud.getComputers()).find((c) => c.id === A).authorized, true);
+  assertList();
+  const refreshes = () => server.log.filter((r) => r.path === '/v1/devices').length;
+  const before = refreshes();
+  await cloud.connectComputer(A);
+  assertList(entry(A));
+  assert.equal(refreshes(), before);
+  assert.deepEqual(pcs[A].seen.payloads.map((p) => 'bind_secret' in JSON.parse(p || '{}')), [true, false]);
+});

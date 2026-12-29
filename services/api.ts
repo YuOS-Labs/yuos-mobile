@@ -2,6 +2,7 @@
  * Client for the Yu agent web API of the selected computer: directly on the
  * local network (`yu agent serve`) or through the encrypted Yu cloud relay.
  */
+import { computerOwner } from '../lib/computerScope';
 import { savePairing, type Pairing } from './tokenStorage';
 import { relayRequest, relayRequestBytes } from './cloud';
 import { RelayError } from './relay/transport';
@@ -180,7 +181,7 @@ export function requestsForCurrentComputer() {
         throw new ComputerChangedError('The transfer stopped because you switched to another computer.');
       }
     },
-    computer: id ? `cloud:${id}` : `lan:${baseUrl}`,
+    computer: id ? computerOwner(id) : `lan:${baseUrl}`,
     request: <T>(path: string, init?: RequestInit) => request<T>(path, init, checkComputer).then(checkedResult),
     requestBytes: (path: string, init?: BytesInit) => requestBytes(path, init, checkComputer).then(checkedResult),
   };

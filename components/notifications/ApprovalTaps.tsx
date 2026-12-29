@@ -3,13 +3,20 @@ import { Alert } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
 import { relayErrorMessage } from '../../services/api';
+import { getComputers } from '../../services/cloud';
 import { RelayError } from '../../services/relay/transport';
 import { useLockStore } from '../../stores/lockStore';
 import { useAuthStore } from '../../stores/authStore';
 
+/** Makes the notification's computer current. Never falls back to the one in use. */
 async function selectTarget(device: unknown) {
-  const { computer, selectComputer } = useAuthStore.getState();
-  if (typeof device === 'string' && device !== computer?.id) {
+  if (typeof device !== 'string' || !device.trim()) return;
+  const { computer, computers, selectComputer } = useAuthStore.getState();
+  if (!computers.some((c) => c.id === device)) {
+    Alert.alert('Computer', relayErrorMessage(new RelayError('phone_authorization_required')));
+    return;
+  }
+  if (device !== computer?.id) {
     try {
       await selectComputer(device);
     } catch (e) {
@@ -19,7 +26,7 @@ async function selectTarget(device: unknown) {
     }
     if (useAuthStore.getState().computer?.id !== device) return;
   }
-  return useAuthStore.getState().computer?.id;
+  return device;
 }
 
 /** Opens the waiting requests when an approval notification is tapped. */
@@ -40,12 +47,11 @@ export function ApprovalTaps({ inAuth = false }: { inAuth?: boolean } = {}) {
       return;
     }
     if (status !== 'unlocked' || useLockStore.getState().status !== 'unlocked') return;
-    if (typeof data.device_id !== 'string' && !computerId) return;
     Notifications.clearLastNotificationResponse();
     const { account, isAuthenticated } = useAuthStore.getState();
     if (!account && !isAuthenticated) return;
     void selectTarget(data.device_id).then(setTarget);
-  }, [response, status, hasSession, restoring, computerId]);
+  }, [response, status, hasSession, restoring]);
 
   // AuthGate replaces the computer list with tabs after selection. Wait for
   // that redirect so it cannot overwrite the notification's destination.
@@ -56,8 +62,17 @@ export function ApprovalTaps({ inAuth = false }: { inAuth?: boolean } = {}) {
       return;
     }
     if (inAuth || status !== 'unlocked' || useLockStore.getState().status !== 'unlocked') return;
-    setTarget(undefined);
-    router.push('/(tabs)/today/tasks');
+    // The computer may have been removed since the tap. The stored list changes first;
+    // the store follows only after the rest of the computer's data is cleared.
+    let stale = false;
+    void getComputers().catch(() => []).then((computers) => {
+      // A lock runs this effect again after the unlock.
+      if (stale || useLockStore.getState().status !== 'unlocked') return;
+      setTarget(undefined);
+      if (useAuthStore.getState().computer?.id !== target || !computers.some((c) => c.id === target)) return;
+      router.push('/(tabs)/today/tasks');
+    });
+    return () => { stale = true; };
   }, [target, inAuth, status, hasSession, computerId]);
 
   return null;

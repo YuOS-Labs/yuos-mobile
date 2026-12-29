@@ -1,5 +1,6 @@
 // F-17: what the iOS notification extension can read. It needs the phone key, to open a push, and
-// the names of the computers, to say which one sent it. The account and the full computer records,
+// the id, name and public key of each authorized computer, to say which one sent it (F-11, M6 §5.4).
+// The account and the full computer records,
 // with their one-time binding secrets, are for the app alone.
 // The records are written by `services/cloud.ts` itself. The keychain stand-in records the access
 // group of each write and does not enforce it, and it has one slot per service and key whatever the
@@ -8,7 +9,7 @@
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { finding, restart, b64, random } from './support/harness.mjs';
-import { startCloud, ACCOUNT } from './support/fake-cloud.mjs';
+import { startCloud, computer, ACCOUNT } from './support/fake-cloud.mjs';
 import { publicKey } from './support/noise-ref.mjs';
 import * as keychain from './stubs/expo-secure-store.mjs';
 
@@ -19,7 +20,9 @@ const NOTIFICATION_GROUP = 'TEAMID0000.os.yu.mobile.notifications';
 
 // ── The account and its two computers ────────────────────────────────────────
 const IDS = ['dev-1', 'dev-2'];
-const publicKeys = Object.fromEntries(IDS.map((id) => [id, b64(publicKey(random(32)))]));
+const keys = Object.fromEntries(IDS.map((id) => [id, random(32)]));
+const publicKeys = Object.fromEntries(IDS.map((id) => [id, b64(publicKey(keys[id]))]));
+const pcs = Object.fromEntries(IDS.map((id) => [id, computer(keys[id])]));
 const device = (id) => ({ id, name: `PC ${id}`, online: true, pc_public_key: publicKeys[id] });
 const server = await startCloud({
   api: ({ method, path }) => {
@@ -27,6 +30,7 @@ const server = await startCloud({
     const claimed = /^\/v1\/pairings\/pair-([^/]+)\/claim$/.exec(path)?.[1];
     return { json: claimed ? device(claimed) : {} };
   },
+  relay: (socket, req) => pcs[new URL(req.url, 'http://relay').searchParams.get('device')].accept(socket),
 });
 after(() => server.close());
 
@@ -58,6 +62,18 @@ async function setUp() {
   return state;
 }
 
+/** Completes the real handshake with one computer, which uses up its binding secret. */
+async function authorize(state, id) {
+  await state.cloud.connectComputer(id);
+  state.cloud.closeRelay(id);
+  state.computers = state.computers.map((c) => {
+    if (c.id !== id) return c;
+    const { bindSecret, ...rest } = c;
+    return { ...rest, authorized: true };
+  });
+  await assertReads(state.cloud, state);
+}
+
 /** The app reads all of it back. */
 async function assertReads(cloud, { phoneKey, computers }) {
   assert.deepEqual(await cloud.getAccount(), SIGNED_IN, 'the app does not read its account');
@@ -80,13 +96,13 @@ function assertPrivate(what, values) {
   assert.deepEqual(outside.map(where), [], `${what} is stored outside the app's own group`);
 }
 
-/** The extension's list has these computers, each with its id and name and nothing else. */
-function assertNames(computers) {
+/** The extension's list has these computers, each with its id, name and public key and nothing else. */
+function assertShared(computers) {
   const item = extensionItem('computers');
   assert.ok(item, 'the extension has no list of computers');
   const byId = (a, b) => a.id.localeCompare(b.id);
-  assert.deepEqual(JSON.parse(item.value).sort(byId), computers.map(({ id, name }) => ({ id, name })).sort(byId),
-    'the extension must have the id and name of each computer and nothing else');
+  assert.deepEqual(JSON.parse(item.value).sort(byId), computers.map(({ id, name, pcPublicKey }) => ({ id, name, pc_public_key: pcPublicKey })).sort(byId),
+    'the extension must have the id, name and public key of each authorized computer and nothing else');
 }
 
 /** Runs `check` on what the first run of the app stored, and again after a restart. */
@@ -146,14 +162,19 @@ finding('F-17', 'full computer records with their binding secrets are stored for
   });
 });
 
-finding('F-17', 'the extension has the phone key and the names of the computers and nothing else', async () => {
+finding('F-17', 'the extension has the phone key and the authorized computers and nothing else', async () => {
   const state = await setUp();
-  await beforeAndAfterRestart(state, () => {
+  const check = (shared) => beforeAndAfterRestart(state, () => {
     assert.deepEqual(forExtension().map((item) => `${item.service} / ${item.key}`).sort(), ['yu.cloud / computers', 'yu.cloud / phone_key'],
       'the extension must have the phone key and the list of computers and nothing else');
     assert.equal(extensionItem('phone_key').value, state.phoneKey);
-    assertNames(state.computers);
+    assertShared(shared);
   });
+  await check([]); // Both are scanned and neither has completed a handshake.
+  await authorize(state, IDS[0]);
+  await check([state.computers[0]]);
+  await authorize(state, IDS[1]);
+  await check(state.computers);
 });
 
 finding('F-17', 'the phone key can be read after the first unlock and stays on this device', async () => {
@@ -164,15 +185,19 @@ finding('F-17', 'the phone key can be read after the first unlock and stays on t
 });
 
 finding('F-17', 'removing a computer takes it off the list of the extension', async () => {
-  const { cloud, account, computers } = await setUp();
-  assertNames(computers);
+  const state = await setUp();
+  for (const id of IDS) await authorize(state, id);
+  const { cloud, account, computers } = state;
+  assertShared(computers);
   await cloud.removeComputer(account, computers[0].id);
-  assertNames([computers[1]]);
+  assertShared([computers[1]]);
 });
 
 finding('F-17', 'signing out leaves the extension no account and no computers', async () => {
-  const { cloud, account, computers } = await setUp();
-  assertNames(computers);
+  const state = await setUp();
+  for (const id of IDS) await authorize(state, id);
+  const { cloud, account, computers } = state;
+  assertShared(computers);
   await cloud.signOut(account);
   // The phone key belongs to the device and may stay. An empty list is as good as none.
   const left = forExtension().filter((item) => item.key !== 'phone_key' && !(item.key === 'computers' && item.value === '[]'));
