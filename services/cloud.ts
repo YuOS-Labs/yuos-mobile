@@ -118,16 +118,18 @@ async function changeAccount(next: CloudAccount | null, isCurrent: () => boolean
     const before = await readBindings();
     if (!isCurrent()) return false;
     stopCleanup();
-    if (!next || next.accountId !== previous?.accountId) {
-      // Strip the old account's channels before making a different account visible.
-      await saveBindings(before, before.filter((b) => b.direct).map((b) => ({ ...b, cloud: null })));
-    }
+    const strip = () => saveBindings(before, before.filter((b) => b.direct).map((b) => ({ ...b, cloud: null })));
+    // Strip the old account's channels before making a different account visible.
+    if (next && next.accountId !== previous?.accountId) await strip();
+    // A sign-out removes the account first. If that fails, its computers and their data are untouched.
     await writeAccount(next);
     for (const b of before) if (b.cloud) cancelCloud(b.id, 'network');
     accountVersion++;
     lastScan.clear();
     listed.clear();
     deletedAt.clear();
+    // A failure here is reported. signOut() can be called again to finish it.
+    if (!next) await strip();
     return true;
   });
 }
@@ -205,13 +207,20 @@ export async function registerPush(account: CloudAccount) {
 export async function signOut(account: CloudAccount, isCurrent?: () => boolean) {
   const session = accountVersion;
   loginAttempt++;
-  await inRegistry(() => checkAccount(account, session));
+  const signedIn = await inRegistry(async () => {
+    // An earlier attempt may have removed the account and then failed to clear its channels.
+    if (!await readAccount()) return false;
+    await checkAccount(account, session);
+    return true;
+  });
   const current = () => session === accountVersion && isCurrent?.() !== false;
-  const phone = await getPhonePublicKey().catch(() => null);
-  if (!current()) return;
-  if (phone) await call('DELETE', '/v1/phones/me', { public_key: phone }, account.token).catch(() => {});
-  if (!current()) return;
-  await call('DELETE', '/v1/sessions/current', undefined, account.token).catch(() => {});
+  if (signedIn) {
+    const phone = await getPhonePublicKey().catch(() => null);
+    if (!current()) return;
+    if (phone) await call('DELETE', '/v1/phones/me', { public_key: phone }, account.token).catch(() => {});
+    if (!current()) return;
+    await call('DELETE', '/v1/sessions/current', undefined, account.token).catch(() => {});
+  }
   if (current()) await changeAccount(null, current);
 }
 

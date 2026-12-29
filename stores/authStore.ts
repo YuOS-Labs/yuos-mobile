@@ -428,7 +428,9 @@ export const useAuthStore = create<AuthState>((set, get) => {
           await persistSelection(get().computer?.id ?? null, version);
           throw error;
         }
-        if (get().computer?.id !== id) activate(cloudComputer(chosen));
+        // Opening the current computer again also resets its pages. Its details stay until they are read again.
+        const current = get().computer;
+        activate(current?.id === id ? { ...current, hostname: chosen.name } : cloudComputer(chosen));
         loadMeta();
       } finally {
         if (version === selectionVersion) selecting = null;
